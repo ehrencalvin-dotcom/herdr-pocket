@@ -15,6 +15,7 @@ const STATE = {
     { id: "w1:p2", ws: "w1", tab: "w1:t2", project: "idlegame", cwd: "/home/alex/src/idlegame", title: "Prio 1", status: "working", sessionId: "s2", since: Date.now(), lastActive: Date.now(), dialog: null, ctx: 71, model: "claude-sonnet-5-5", effort: "medium", mode: "auto", plan: [["A", "done"], ["B", "run"]], subs: 1, usage: { in: 2260, out: 818419, cr: 239602848, cw: 2098465, cost: 80.2276, msgs: 982, subMsgs: 30, models: [{ model: "claude-opus-5-5", in: 2250, out: 815461, cr: 239474363, cw: 2060333, cost: 80.22 }, { model: "claude-haiku-5-5", in: 10, out: 2958, cr: 128485, cw: 38132, cost: 0.0075 }] }, queue: [], hasHistory: true },
   ],
 };
+const BSTAT = { container: { state: "running", since: "2026-11-23T03:00:40Z" }, cdp: { ok: true, browser: "Chrome/158.0.1" }, mcp: { connected: true, status: "Connected", version: "0.0.84", cdp: "http://127.0.0.1:9222", outputDir: "/home/alex/.cache/playwright-mcp" }, latest: "0.0.86" };
 let srv: any;
 beforeAll(() => {
   srv = Bun.serve({
@@ -33,12 +34,15 @@ beforeAll(() => {
       if (u.pathname.endsWith("/wake")) return J({ pane: "w1:p2" });
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
       if (u.pathname === "/api/activity") return J({ entries: [] });
+      if (u.pathname === "/api/settings/browser") return J(BSTAT);
+      if (u.pathname === "/api/settings/browser/mcp") return J({ mcp: { ...BSTAT.mcp, version: body.version, cdp: body.cdp } });
+      if (u.pathname === "/api/settings/browser/restart") return J({ ok: true });
       if (u.pathname === "/api/settings") return J({ notify: { blocked: true, done: true, working: false }, quiet: true });
       if (u.pathname.endsWith("/dropped")) return J(body && body.send ? { ok: true } : { ok: true, text: "Hallo nochmal" });
       if (u.pathname.endsWith("/feed") && withWelcome) return J({ feed: [], screen: " ▐▛███▛█   Claude Code v2.1.330\n reflect · roher Text", dialog: null, pending: [] });
       if (u.pathname.endsWith("/feed") && withDrop) return J({ feed: [{ t: "user", v: "Vorher" }], screen: null, dialog: null, pending: [],
         dropped: { id: "d1", title: "Cache ist kalt, Nachricht nicht gesendet", text: "Seit 10h44m keine Antwort mehr.", cost: "1,03 $", msg: withDrop === "nomsg" ? null : "Hallo nochmal" } });
-      if (u.pathname.endsWith("/feed") && withBrowserFeed) return J({ feed: [{ t: "user", v: "Such was" }, { t: "tool", k: "mcp__claude-in-chrome__navigate", a: "https://example.org", s: "ok" }, { t: "tool", k: "Bash", a: "ls", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: null, pending: [] });
+      if (u.pathname.endsWith("/feed") && withBrowserFeed) return J({ feed: [{ t: "user", v: "Such was" }, { t: "tool", k: "mcp__claude-in-chrome__navigate", a: "https://example.org", s: "ok" }, { t: "tool", k: "Bash", a: "ls", s: "ok" }, { t: "tool", k: "mcp__browser__browser_click", a: "Anmelden", s: "run" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: null, pending: [] });
       if (u.pathname.endsWith("/feed") && withCompact) return J({ feed: [{ t: "user", v: "Vorher" }, { t: "compact", trigger: "auto", v: "Summary:\n1. **Ziel:** App bauen" }, { t: "user", v: "Weiter" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
       if (u.pathname.endsWith("/commands") && manyCmds) return J({ commands: Array.from({ length: 20 }, (_, i) => ({ name: "cmd" + i, desc: "" })) });
@@ -87,7 +91,7 @@ function ev2(w: any, file: any) {
   Object.defineProperty(ev, "clipboardData", { value: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "" } });
   return ev;
 }
-async function boot() {
+async function boot(pre?: (w: any) => void) {
   const w = new Window({ url: `http://127.0.0.1:${srv.port}/`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
   (w as any).WebSocket = FakeWS;
   (w as any).matchMedia = (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} });
@@ -98,6 +102,7 @@ async function boot() {
   (w as any).eval(await Bun.file(join(WEB, "api.js")).text());
   (w as any).__authLost = 0;
   (w as any).HerdrApi.authLost = () => { (w as any).__authLost++; };
+  pre?.(w);
   (w as any).eval(await Bun.file(join(WEB, "app.js")).text());
   for (let i = 0; i < 50 && !FakeWS.last; i++) await new Promise(r => setTimeout(r, 20));
   await new Promise(r => setTimeout(r, 20));
@@ -942,6 +947,10 @@ test("Browser-Schritte im Chat: eigene Zeile mit Live-Knopf", async () => {
   const bt = d.querySelector(".feed .btool")!;
   expect(bt.textContent).toContain("Öffnet");
   expect(bt.textContent).toContain("https://example.org");
+  const bts = d.querySelectorAll(".feed .btool");
+  expect(bts.length).toBe(2);
+  expect(bts[1].textContent).toContain("Klickt");
+  expect(bts[1].textContent).toContain("Anmelden");
   expect(d.querySelector(".thinking [data-open-browser]")).not.toBeNull();
   (bt.querySelector("[data-open-browser]") as any).click();
   await new Promise(r => setTimeout(r, 20));
@@ -1079,6 +1088,60 @@ test("Verworfene Nachricht ohne bekannten Text: nur Hinweis und Ausblenden", asy
   await w.happyDOM.abort(); w.close();
 });
 
+test("Browser-Tab: Knopf Tastatur fokussiert das Eingabefeld von Selkies, zweiter Tipp schließt", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: withBrowser(true) });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('.tabbar [data-tab="browser"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  const fd = (d.querySelector("#browserFrame iframe") as any).contentDocument;
+  const inp = fd.createElement("input");
+  inp.id = "keyboard-input-assist"; inp.setAttribute("aria-hidden", "true");
+  fd.body.appendChild(inp);
+  const btn = () => d.querySelector("#browserHead [data-browser-kbd]") as any;
+  expect(btn().textContent).toContain("Tastatur");
+  btn().click();
+  expect(fd.activeElement).toBe(inp);
+  expect(inp.hasAttribute("aria-hidden")).toBe(false);
+  expect(btn().getAttribute("aria-pressed")).toBe("true");
+  btn().click();
+  expect(fd.activeElement).not.toBe(inp);
+  expect(btn().getAttribute("aria-pressed")).toBe("false");
+  await w.happyDOM.abort(); w.close();
+});
+
+async function openSettings() {
+  const w = await boot();
+  (w.document.querySelector('[data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 150));
+  return w;
+}
+
+test("Einstellungen Browser: Status, Version übernehmen, Neustart erst nach zweitem Tippen", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  const g = d.getElementById("browserSetGroup")!;
+  expect(g.textContent).toContain("Chrome/158.0.1");
+  expect(g.textContent).toContain("verbunden");
+  expect((d.getElementById("bVer") as any).value).toBe("0.0.84");
+  (d.querySelector("[data-blatest]") as any).click();
+  expect((d.getElementById("bVer") as any).value).toBe("0.0.86");
+  calls.length = 0;
+  (d.querySelector("[data-bsave]") as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  expect(calls.find(c => c.p === "/api/settings/browser/mcp")!.body).toEqual({ version: "0.0.86", cdp: "http://127.0.0.1:9222" });
+  calls.length = 0;
+  (d.querySelector("[data-brestart]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.some(c => c.p === "/api/settings/browser/restart")).toBe(false);
+  expect(d.querySelector("[data-brestart]")!.textContent).toContain("Wirklich");
+  (d.querySelector("[data-brestart]") as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  expect(calls.some(c => c.p === "/api/settings/browser/restart")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Agent arbeitet und der Chat wird neu gezeichnet: das Eingabefeld bleibt dasselbe Element und behält den Fokus (iOS-Tastatur bleibt offen)", async () => {
   const w = await boot();
   const d = w.document;
@@ -1137,6 +1200,99 @@ test("Tipp mit 'Verstanden': kein zusätzliches 'Ausblenden', das macht dasselbe
     await new Promise(r => setTimeout(r, 100));
     expect([...d.querySelectorAll(".tipcard button")].map(b => b.textContent)).toEqual(["Verstanden", "Im Chat besprechen"]);
   } finally { withTip = false; tipNow = null; }
+});
+
+// Touch-Ereignis mit Fingern an Bildschirmpunkten (happy-dom kennt TouchEvent nicht vollständig)
+function touch(w: any, el: any, type: string, pts: [number, number][]) {
+  const ev = new w.Event(type, { bubbles: true, cancelable: true });
+  const list = pts.map(([x, y], i) => ({ identifier: i, clientX: x, clientY: y }));
+  Object.defineProperty(ev, "touches", { value: type === "touchend" ? [] : list });
+  Object.defineProperty(ev, "changedTouches", { value: list });
+  el.dispatchEvent(ev);
+  return ev;
+}
+async function openBrowserTouch() {
+  const w = await boot(w => { w.matchMedia = (q: string) => ({ matches: q.includes("coarse"), media: q, addEventListener() {}, removeEventListener() {} }); });
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: withBrowser(true) });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('.tabbar [data-tab="browser"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  return w;
+}
+
+test("Browser am Handy: feste Desktop-Größe, Wischen verschiebt nur den Ausschnitt, nichts geht an den Browser", async () => {
+  const w = await openBrowserTouch();
+  const d = w.document;
+  const f = d.querySelector("#browserFrame iframe") as any;
+  expect(f.style.width).toBe("1280px");
+  expect(f.style.height).toBe("800px");
+  const ov = d.querySelector("#browserFrame .btouch") as any;
+  expect(ov).not.toBeNull();
+  const fd = f.contentDocument; const seen: string[] = [];
+  for (const t of ["mousedown", "mouseup", "click"]) fd.addEventListener(t, () => seen.push(t));
+  const before = f.style.transform;
+  touch(w, ov, "touchstart", [[200, 300]]);
+  const mv = touch(w, ov, "touchmove", [[120, 240]]);
+  touch(w, ov, "touchend", [[120, 240]]);
+  expect(mv.defaultPrevented).toBe(true);
+  expect(f.style.transform).not.toBe(before);
+  expect(f.style.transform).toContain("translate(-80px, -60px)");
+  expect(seen).toEqual([]);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Browser am Handy: kurzer Tipp klickt an der passenden Stelle im Browser", async () => {
+  const w = await openBrowserTouch();
+  const d = w.document;
+  const f = d.querySelector("#browserFrame iframe") as any;
+  const ov = d.querySelector("#browserFrame .btouch") as any;
+  const fd = f.contentDocument; const seen: any[] = [];
+  for (const t of ["mousedown", "mouseup"]) fd.addEventListener(t, (e: any) => seen.push([t, e.clientX, e.clientY]));
+  // erst 100/50 verschieben, dann bei (30, 40) tippen: Punkt im Browser (130, 90) bei Zoom 1
+  touch(w, ov, "touchstart", [[200, 300]]); touch(w, ov, "touchmove", [[100, 250]]); touch(w, ov, "touchend", [[100, 250]]);
+  const r = ov.getBoundingClientRect();
+  touch(w, ov, "touchstart", [[r.left + 30, r.top + 40]]); touch(w, ov, "touchend", [[r.left + 30, r.top + 40]]);
+  expect(seen).toEqual([["mousedown", 130, 90], ["mouseup", 130, 90]]);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Browser am Handy: zwei Finger zoomen die Ansicht, der Knopf wechselt zwischen ganzer Seite und 1:1", async () => {
+  const w = await openBrowserTouch();
+  const d = w.document;
+  const f = d.querySelector("#browserFrame iframe") as any;
+  const ov = d.querySelector("#browserFrame .btouch") as any;
+  touch(w, ov, "touchstart", [[100, 100], [200, 100]]);
+  touch(w, ov, "touchmove", [[50, 100], [250, 100]]);
+  touch(w, ov, "touchend", [[50, 100], [250, 100]]);
+  expect(f.style.transform).toContain("scale(2)");
+  const zb = d.querySelector("[data-browser-zoom]") as any;
+  zb.click();
+  expect(f.style.transform).not.toContain("scale(2)");
+  expect(f.style.transform).not.toContain("scale(1)");
+  zb.click();
+  expect(f.style.transform).toContain("scale(1)");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Browser am Handy: zwei Finger gemeinsam wischen scrollt die Seite im Browser, die Ansicht bleibt", async () => {
+  const w = await openBrowserTouch();
+  const d = w.document;
+  const f = d.querySelector("#browserFrame iframe") as any;
+  const ov = d.querySelector("#browserFrame .btouch") as any;
+  const fd = f.contentDocument; const wheels: any[] = [], moves: any[] = [];
+  fd.addEventListener("wheel", (e: any) => wheels.push([e.deltaX, e.deltaY, e.deltaMode]));
+  fd.addEventListener("mousemove", (e: any) => moves.push([e.clientX, e.clientY]));
+  const before = f.style.transform;
+  // beide Finger 250 px nach oben: Seite scrollt nach unten, ganze Radschritte zu je 120 px (Selkies rät sonst die Schrittgröße)
+  touch(w, ov, "touchstart", [[100, 300], [200, 300]]);
+  for (let i = 1; i <= 5; i++) touch(w, ov, "touchmove", [[100, 300 - i * 50], [200, 300 - i * 50]]);
+  touch(w, ov, "touchend", [[100, 50], [200, 50]]);
+  expect(f.style.transform).toBe(before);
+  expect(wheels).toEqual([[0, 1, 2], [0, 1, 2]]);
+  // Zeiger steht vorher unter den Fingern (Mitte), damit das richtige Element scrollt
+  expect(moves[0]).toEqual([150, 300]);
+  await w.happyDOM.abort(); w.close();
 });
 
 const SLEEPER = { sessionId: "s9", cwd: "/home/alex/src/alt", project: "alt", title: "Alte Sitzung", ws: "w1", model: "claude-opus-5-5", effort: "high", mode: "auto", sleptAt: Date.now() - 3600_000, lastActive: Date.now() - 20 * 3600_000, auto: true };

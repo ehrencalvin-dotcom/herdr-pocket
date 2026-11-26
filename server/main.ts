@@ -17,6 +17,7 @@ import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
 import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
+import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
 import { pinKey, setPin, isPinned } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
 import { pickSleepers, addSleeper, dropAwake, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
@@ -39,6 +40,19 @@ const ORIGIN = CFG.origin;
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
 const MAX_IMG = 25 * 1024 * 1024;
+// Befehle für die Browser-Einstellungen (docker, claude, npm): ohne Shell, mit Pfad zu ~/.local/bin und nvm
+const nvmVersions = () => { try { return readdirSync(join(homedir(), ".nvm/versions/node")); } catch { return []; } };
+const TOOL_ENV = { ...process.env, PATH: toolPath(homedir(), process.env.PATH || "/usr/bin:/bin", nvmVersions()) };
+const run: Run = async (cmd, timeoutMs = 30_000) => {
+  try {
+    const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const t = setTimeout(() => p.kill(), timeoutMs);
+    const [o, e] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    const code = await p.exited; clearTimeout(t);
+    return { code, out: o + e };
+  } catch (e: any) { return { code: 127, out: String(e?.message || e) }; }
+};
+const MCP_OUT = join(homedir(), ".cache/playwright-mcp");
 
 ensureDir();
 // Ein Fehler in einem Hintergrund-Callback darf den Server nicht beenden
@@ -409,6 +423,16 @@ async function route(req: Request, url: URL): Promise<Response> {
     const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`);
     await Bun.write(path, f);
     return json({ path });
+  }
+  // Einstellungen: Browser-Integration (Chrome-Container, DevTools, MCP-Server in Claude Code)
+  if (req.method === "GET" && p === "/api/settings/browser") return json(await browserStatus(run));
+  if (req.method === "PUT" && p === "/api/settings/browser/mcp") {
+    try { const mcp = await setMcp(run, await body(), MCP_OUT); return json({ mcp }); }
+    catch (e) { if (e instanceof BrowserCtlError) return fail(400, e.message); throw e; }
+  }
+  if (req.method === "POST" && p === "/api/settings/browser/restart") {
+    try { await restartBrowser(run); return json({ ok: true }); }
+    catch (e) { if (e instanceof BrowserCtlError) return fail(502, e.message); throw e; }
   }
   if (req.method === "GET" && p === "/api/image") {
     const f = imagePath(IMG_DIR, url.searchParams.get("path") || "");

@@ -103,9 +103,12 @@ export function openBridge(target: string, origin: string, protocols: string[], 
   };
 }
 
-// Werkzeuge der Chrome-Erweiterung im Claude-Verlauf
-const TOOL_PREFIX = "mcp__claude-in-chrome__";
-export const browserTool = (name: string): string | null => (name.startsWith(TOOL_PREFIX) ? name.slice(TOOL_PREFIX.length) : null);
+// Browser-Werkzeuge im Claude-Verlauf: der MCP-Server "browser" (Playwright, per CDP am Chrome im Container)
+// und die frühere Chrome-Erweiterung (ältere Verläufe)
+const EXT_PREFIX = "mcp__claude-in-chrome__";
+const MCP_PREFIX = "mcp__browser__browser_";
+export const browserTool = (name: string): string | null =>
+  name.startsWith(MCP_PREFIX) ? name.slice(MCP_PREFIX.length) : name.startsWith(EXT_PREFIX) ? name.slice(EXT_PREFIX.length) : null;
 
 // Kurzbeschreibung eines Browser-Schritts für den Chat
 export function describeBrowser(tool: string, input: any): string {
@@ -114,6 +117,9 @@ export function describeBrowser(tool: string, input: any): string {
   let v = "";
   if (tool === "computer") v = s(i.action_summary) || [s(i.action), s(i.text)].filter(Boolean).join(" ");
   else if (tool === "browser_batch" && Array.isArray(i.actions)) v = i.actions.map((a: any) => s(a?.action_summary) || s(a?.input?.action_summary) || s(a?.tool) || s(a?.name)).filter(Boolean).join(", ");
-  else v = s(i.url) || s(i.query) || s(i.action_summary) || s(i.text) || "";
+  else if (tool === "fill_form" && Array.isArray(i.fields)) v = i.fields.map((f: any) => s(f?.name)).filter(Boolean).join(", ");
+  else if (tool === "type") v = [s(i.element), s(i.text)].filter(Boolean).join(": ");
+  else if (tool === "wait_for" && typeof i.time === "number") v = i.time + " s";
+  else v = s(i.url) || s(i.element) || s(i.query) || s(i.action_summary) || s(i.text) || s(i.key) || s(i.action) || "";
   return v.replace(/\s+/g, " ").slice(0, 120);
 }

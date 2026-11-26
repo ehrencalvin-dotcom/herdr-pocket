@@ -122,6 +122,18 @@ test("browserTool und describeBrowser: Schritte der Chrome-Erweiterung lesbar", 
   expect(describeBrowser("find", { query: "Suchfeld", tabId: 3 })).toBe("Suchfeld");
 });
 
+test("browserTool und describeBrowser: Schritte des Browser-MCP (Playwright) lesbar", () => {
+  expect(browserTool("mcp__browser__browser_navigate")).toBe("navigate");
+  expect(browserTool("mcp__browser__browser_take_screenshot")).toBe("take_screenshot");
+  expect(browserTool("mcp__browserx__browser_click")).toBeNull();
+  expect(describeBrowser("click", { element: "Suchfeld", ref: "e12" })).toBe("Suchfeld");
+  expect(describeBrowser("type", { element: "Suchfeld", ref: "e12", text: "Bohrmaschine" })).toBe("Suchfeld: Bohrmaschine");
+  expect(describeBrowser("fill_form", { fields: [{ name: "E-Mail", ref: "e1", type: "textbox", value: "x" }, { name: "Name", ref: "e2", type: "textbox", value: "y" }] })).toBe("E-Mail, Name");
+  expect(describeBrowser("press_key", { key: "Enter" })).toBe("Enter");
+  expect(describeBrowser("wait_for", { time: 3 })).toBe("3 s");
+  expect(describeBrowser("tabs", { action: "new" })).toBe("new");
+});
+
 test("Verlauf: browserAt ist der letzte Browser-Schritt, Beschreibung im Feed", () => {
   const line = (ts: string, name: string, input: any, id: string) => JSON.stringify({ type: "assistant", timestamp: ts, message: { content: [{ type: "tool_use", id, name, input }] } });
   const t = [
@@ -133,6 +145,7 @@ test("Verlauf: browserAt ist der letzte Browser-Schritt, Beschreibung im Feed", 
   expect(s.browserAt).toBe(Date.parse("2026-11-22T10:01:00Z"));
   expect(s.feed.map(x => (x as any).a)).toEqual(["https://example.org", "ls", "Tippt Suchbegriff"]);
   expect(parseTranscript(line("2026-11-22T10:00:00Z", "Bash", { command: "ls" }, "x")).browserAt).toBe(0);
+  expect(parseTranscript(line("2026-11-22T10:02:00Z", "mcp__browser__browser_click", { element: "Weiter", ref: "e3" }, "y")).browserAt).toBe(Date.parse("2026-11-22T10:02:00Z"));
 });
 
 test("Konfiguration: Browser optional, ungültige Adresse verhindert den Start", () => {

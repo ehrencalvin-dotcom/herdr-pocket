@@ -91,11 +91,14 @@
   const KIND_NAME = { claude: "Claude", codex: "Codex", opencode: "Lokale KI" };
   const KIND_LONG = { codex: "Codex · ChatGPT-Abo", opencode: "Lokale KI · Qwen 3.5 9B" };
   const isClaude = a => !a.kind || a.kind === "claude";
-  // Agent arbeitet und hat in den letzten 3 Minuten den Browser bedient (Claude in Chrome)
+  // Agent arbeitet und hat in den letzten 3 Minuten den Browser bedient (Browser-MCP oder früher Claude in Chrome)
   const BROWSER_WINDOW = 3 * 60 * 1000;
   const usesBrowser = a => !!(a && a.status === "working" && a.browserAt && Date.now() - a.browserAt < BROWSER_WINDOW);
-  const BROWSER_TOOL = "mcp__claude-in-chrome__";
-  const BROWSER_VERB = { navigate: "Öffnet", computer: "Bedient", browser_batch: "Mehrere Schritte", find: "Sucht", form_input: "Füllt aus", read_page: "Liest Seite", get_page_text: "Liest Text",
+  const browserTool = k => k.startsWith("mcp__browser__browser_") ? k.slice(22) : k.startsWith("mcp__claude-in-chrome__") ? k.slice(23) : null;
+  const BROWSER_VERB = { click: "Klickt", type: "Tippt", snapshot: "Liest Seite", take_screenshot: "Bildschirmfoto", fill_form: "Füllt aus", select_option: "Wählt aus",
+    press_key: "Taste", hover: "Zeigt auf", drag: "Zieht", wait_for: "Wartet", tabs: "Tabs", navigate_back: "Zurück", evaluate: "Skript", run_code: "Skript",
+    console_messages: "Konsole", network_requests: "Netzwerk", handle_dialog: "Dialog", resize: "Fenstergröße", close: "Schließt", install: "Installiert",
+    navigate: "Öffnet", computer: "Bedient", browser_batch: "Mehrere Schritte", find: "Sucht", form_input: "Füllt aus", read_page: "Liest Seite", get_page_text: "Liest Text",
     javascript_tool: "Skript", tabs_create_mcp: "Neuer Tab", tabs_close_mcp: "Schließt Tab", tabs_context_mcp: "Tabs", read_console_messages: "Konsole", read_network_requests: "Netzwerk",
     gif_creator: "Aufnahme", upload_image: "Lädt hoch", file_upload: "Lädt hoch", resize_window: "Fenstergröße", list_connected_browsers: "Browserwahl", select_browser: "Browserwahl", switch_browser: "Browserwahl" };
   const home = p => String(p || "").replace(/^\/home\/[^/]+/, "~");
@@ -339,8 +342,8 @@
     if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + '</div>';
     if (x.t === "text") return '<div class="msg-text">' + mdText(x.v) + '</div>';
     if (x.t === "compact") return '<details class="compact"><summary><span>Unterhaltung ' + (x.trigger === "manual" ? "komprimiert" : "automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
-    if (x.t === "tool" && x.k.startsWith(BROWSER_TOOL)) {
-      const tk = x.k.slice(BROWSER_TOOL.length);
+    const tk = x.t === "tool" ? browserTool(x.k) : null;
+    if (tk) {
       return '<div class="tool btool"><span class="k">' + GLOBE_SVG + esc(BROWSER_VERB[tk] || tk) + '</span><code>' + esc(x.a) + '</code>' + (x.s === "ok" ? '<span class="ok">✓</span>' : x.s === "err" ? '<span class="err">Fehler</span>' : '<span class="run">läuft</span>') +
         (S.browser ? '<button type="button" class="blive" data-open-browser title="Browser live ansehen">Live</button>' : "") + '</div>';
     }
@@ -543,7 +546,7 @@
     const m = $("#p-main");
     if (state.tab === "browser") return;
     if (state.tab === "activity") { m.innerHTML = activityPane(); return; }
-    if (state.tab === "settings") { m.innerHTML = settingsPane(); refreshPushStatus(); return; }
+    if (state.tab === "settings") { m.innerHTML = settingsPane(); refreshPushStatus(); loadInteg(); return; }
     if (state.shell) {
       const x = shellById(state.shell);
       if (x) { keepComposer(() => patchMain(m, shellPane(x), "s:" + x.id)); scrollTerm(); return; }
@@ -635,6 +638,8 @@
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
       '<div class="gh">Arbeitsspeicher</div>' +
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
+      '<div class="gh">Browser (MCP)</div>' +
+      '<div class="group" id="browserSetGroup">' + browserSetHTML() + '</div>' +
       '<div class="gh">Dieses Gerät</div>' +
       '<div class="group" id="pushGroup"><div class="row"><div class="lbl">Push-Nachrichten<small id="pushInfo">Prüfe …</small></div><span id="pushAction"></span></div>' +
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
@@ -645,6 +650,52 @@
     const n = sleepers().length;
     return '<div class="row col"><div class="lbl">Untätige Agents schlafen legen nach<small>Beendet Claude, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf' + (n ? " (gerade " + n + " schlafend)" : "") + '.</small></div>' +
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
+  }
+  // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
+  const integ = { voice: null, browser: null, tts: null, tg: null, store: null };
+  const field = (id, label, value, extra) => '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" value="' + esc(value || "") + '" autocomplete="off" autocapitalize="off" spellcheck="false"' + (extra || "") + '></div>';
+  function browserSetHTML() {
+    const b = integ.browser;
+    if (!b) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const c = b.container, m = b.mcp;
+    const since = c.since ? new Date(c.since).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    return '<div class="row"><div class="lbl">Chrome-Container<small>' + (c.state === "running" ? "läuft seit " + esc(since) : esc(c.state)) + '</small></div><button type="button" class="btn" data-brestart>Neu starten</button></div>' +
+      '<div class="row"><div class="lbl">DevTools-Port<small>' + (b.cdp.ok ? esc(b.cdp.browser || "erreichbar") : "nicht erreichbar") + '</small></div></div>' +
+      '<div class="row"><div class="lbl">MCP-Server in Claude Code<small>' + (m ? (m.connected ? "verbunden" : esc(m.status || "nicht verbunden")) + (m.version ? " · @playwright/mcp " + esc(m.version) : "") : "nicht eingetragen") + '</small></div><button type="button" class="btn" data-brefresh>Prüfen</button></div>' +
+      '<div class="row col">' +
+        field("bVer", "Version von @playwright/mcp", m && m.version) +
+        (b.latest ? '<div class="btnrow"><small class="muted">Neueste: ' + esc(b.latest) + '</small>' + (m && m.version === b.latest ? "" : '<button type="button" class="btn" data-blatest>Übernehmen</button>') + '</div>' : "") +
+        field("bCdp", "DevTools-Adresse", (m && m.cdp) || "http://127.0.0.1:9222", ' inputmode="url"') +
+        '<div class="btnrow"><button type="button" class="btn primary" data-bsave>MCP-Server neu eintragen</button></div>' +
+        '<small class="muted">Neue Agents nutzen das sofort, laufende erst nach einem Neustart.</small>' +
+      '</div>';
+  }
+  function paintInteg() {
+    const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
+  }
+  function loadInteg() {
+    API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+  }
+  const val = id => { const e = $("#" + id); return e ? e.value.trim() : ""; };
+  let restartArmed = 0;
+  function integClick(t) {
+    if (t.hasAttribute("data-blatest")) { $("#bVer").value = integ.browser.latest; return true; }
+    if (t.hasAttribute("data-brefresh")) { toast("Prüfe …"); API.get("/api/settings/browser").then(b => { integ.browser = b; paintInteg(); toast("Aktualisiert"); }, e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-bsave")) {
+      toast("Trage den MCP-Server ein …");
+      API.put("/api/settings/browser/mcp", { version: val("bVer"), cdp: val("bCdp") }).then(r => {
+        integ.browser = Object.assign({}, integ.browser, { mcp: r.mcp }); paintInteg(); toast("MCP-Server eingetragen");
+      }, e => toast(e.message));
+      return true;
+    }
+    if (t.hasAttribute("data-brestart")) {
+      // Zweimal tippen statt Bestätigungsdialog
+      if (Date.now() - restartArmed > 4000) { restartArmed = Date.now(); t.textContent = "Wirklich neu starten?"; t.classList.add("warn"); setTimeout(() => { if (t.isConnected) { t.textContent = "Neu starten"; t.classList.remove("warn"); } }, 4000); return true; }
+      restartArmed = 0; t.textContent = "Startet neu …"; t.disabled = true;
+      API.post("/api/settings/browser/restart").then(() => { toast("Chrome neu gestartet"); return API.get("/api/settings/browser"); }).then(b => { integ.browser = b; paintInteg(); }, e => { toast(e.message); paintInteg(); });
+      return true;
+    }
+    return false;
   }
   async function refreshPushStatus() {
     const info = $("#pushInfo"), actEl = $("#pushAction");
@@ -858,13 +909,138 @@
       f.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen; autoplay; keyboard-map");
       f.setAttribute("allowfullscreen", "");
       fr.appendChild(f);
+      if (TOUCH()) touchView(fr, f);
     }
+    { const fi = fr.querySelector("iframe.fixed"); if (fi) bClampApply(fr, fi); }
     const users = S.agents.filter(usesBrowser);
     const who = users.length === 0 ? '<span class="bwho idle">Gerade nutzt kein Agent den Browser</span>'
       : users.length === 1 ? '<button type="button" class="bwho" data-agent="' + esc(users[0].id) + '"><span class="dot working"></span><b>' + esc(users[0].project) + '</b><span>' + esc(users[0].title || "") + '</span></button>'
       : '<span class="bwho warn">' + users.length + ' Agents nutzen den Browser gleichzeitig:</span>' + users.map(a => '<button type="button" class="bwho" data-agent="' + esc(a.id) + '"><span class="dot working"></span><b>' + esc(a.project) + '</b></button>').join("");
     $("#browserHead").innerHTML = '<div class="brand"><b>Browser</b></div><div class="bwhos">' + who + '</div>' +
+      (TOUCH() ? '<button type="button" class="iconbtn" data-browser-zoom title="Ganze Seite oder 1:1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>' : "") +
+      '<button type="button" class="btn kbdbtn" data-browser-kbd aria-pressed="' + kbdOpen() + '" title="Handytastatur auf- und zumachen">' + KBD_SVG + '<span>Tastatur</span></button>' +
       '<button type="button" class="iconbtn" data-browser-reload title="Neu verbinden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>';
+  }
+  // Browser am Handy: feste Desktop-Größe, davon ein Ausschnitt. Wischen verschiebt den Ausschnitt, zwei Finger zoomen
+  // nur die Ansicht, ein kurzer Tipp wird als Klick an die passende Stelle weitergereicht. Selkies stellt den Container-Browser
+  // auf die Größe des Rahmens ein, die Seiten laufen also in Desktop-Größe statt in Handybreite.
+  const TOUCH = () => matchMedia("(pointer: coarse)").matches;
+  const BW = 1280, BH = 800;
+  let bview = (() => { const v = store.get("bview", null); return v && v.z > 0 ? v : { z: 1, x: 0, y: 0 }; })();
+  function bClampApply(box, f) {
+    const vw = box.clientWidth, vh = box.clientHeight;
+    const zmin = Math.max(0.1, Math.min(vw / BW, vh / BH) || 0);
+    const v = bview;
+    v.z = Math.min(3, Math.max(zmin, v.z));
+    const cw = BW * v.z, ch = BH * v.z;
+    v.x = cw <= vw ? -(vw - cw) / 2 : Math.min(cw - vw, Math.max(0, v.x));
+    v.y = ch <= vh ? -(vh - ch) / 2 : Math.min(ch - vh, Math.max(0, v.y));
+    f.style.transform = "translate(" + (-Math.round(v.x)) + "px, " + (-Math.round(v.y)) + "px) scale(" + Math.round(v.z * 1000) / 1000 + ")";
+  }
+  function bSave() { store.set("bview", bview); }
+  function bFit() { const box = $("#browserFrame"); return box ? Math.max(0.1, Math.min(box.clientWidth / BW, box.clientHeight / BH) || 0) : 0.3; }
+  function touchView(box, f) {
+    f.style.width = BW + "px"; f.style.height = BH + "px";
+    f.classList.add("fixed");
+    const ov = document.createElement("div"); ov.className = "btouch"; box.appendChild(ov);
+    bClampApply(box, f);
+    let g = null;
+    const pt = (t, r) => ({ x: t.clientX - r.left, y: t.clientY - r.top });
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    ov.addEventListener("touchstart", e => {
+      e.preventDefault();
+      const r = ov.getBoundingClientRect(), ts = [...e.touches].map(t => pt(t, r));
+      // Zwei Finger: erst nach etwas Bewegung entscheiden, ob gezoomt (Abstand ändert sich) oder gescrollt wird (beide gemeinsam)
+      if (ts.length >= 2) g = { kind: "two", d0: dist(ts[0], ts[1]), m0: mid(ts[0], ts[1]), last: mid(ts[0], ts[1]), z0: bview.z, x0: bview.x, y0: bview.y };
+      else if (ts.length === 1) g = { kind: "one", s: ts[0], last: ts[0], t0: Date.now(), x0: bview.x, y0: bview.y, moved: false };
+    }, { passive: false });
+    ov.addEventListener("touchmove", e => {
+      e.preventDefault();
+      if (!g) return;
+      const r = ov.getBoundingClientRect(), ts = [...e.touches].map(t => pt(t, r));
+      if (g.kind === "two" && ts.length >= 2) {
+        const m = mid(ts[0], ts[1]);
+        if (Math.abs(dist(ts[0], ts[1]) / g.d0 - 1) > 0.12) g.kind = "pinch";
+        else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12) {
+          g.kind = "scroll";
+          // Zeiger unter die Finger, damit das Element dort scrollt
+          bMouse(f, "mousemove", (g.m0.x + bview.x) / bview.z, (g.m0.y + bview.y) / bview.z, 0);
+          g.last = g.m0; g.ax = 0; g.ay = 0;
+        }
+      }
+      if (g.kind === "scroll" && ts.length >= 2) {
+        const m = mid(ts[0], ts[1]);
+        // Fingerweg im Browser (Pixel) sammeln, je 120 px ein ganzer Radschritt: so folgt die Seite etwa dem Finger
+        g.ax -= (m.x - g.last.x) / bview.z; g.ay -= (m.y - g.last.y) / bview.z; g.last = m;
+        const px = (m.x + bview.x) / bview.z, py = (m.y + bview.y) / bview.z;
+        while (Math.abs(g.ay) >= NOTCH) { const d = Math.sign(g.ay); bWheel(f, px, py, 0, d); g.ay -= d * NOTCH; }
+        while (Math.abs(g.ax) >= NOTCH) { const d = Math.sign(g.ax); bWheel(f, px, py, d, 0); g.ax -= d * NOTCH; }
+        return;
+      }
+      if (g.kind === "pinch" && ts.length >= 2) {
+        const z = g.z0 * dist(ts[0], ts[1]) / g.d0, m = mid(ts[0], ts[1]);
+        // Punkt unter den Fingern bleibt unter den Fingern
+        const cx = (g.m0.x + g.x0) / g.z0, cy = (g.m0.y + g.y0) / g.z0;
+        bview.z = z; bview.x = cx * z - m.x; bview.y = cy * z - m.y;
+      } else if (g.kind === "one" && ts.length === 1) {
+        const p = ts[0];
+        if (Math.hypot(p.x - g.s.x, p.y - g.s.y) > 8) g.moved = true;
+        g.last = p;
+        if (g.moved) { bview.x = g.x0 - (p.x - g.s.x); bview.y = g.y0 - (p.y - g.s.y); }
+      }
+      bClampApply(box, f);
+    }, { passive: false });
+    ov.addEventListener("touchend", e => {
+      e.preventDefault();
+      if (g && g.kind === "one" && !g.moved && Date.now() - g.t0 < 600) bClick(f, (g.s.x + bview.x) / bview.z, (g.s.y + bview.y) / bview.z);
+      if (!e.touches || !e.touches.length) { g = null; bSave(); }
+    }, { passive: false });
+    ov.addEventListener("touchcancel", () => { g = null; bSave(); });
+  }
+  // Klick in Selkies: Mausereignisse mit Koordinaten im Rahmen, Selkies rechnet sie in den Container-Bildschirm um
+  function bTarget(f, x, y) {
+    let doc, win;
+    try { doc = f.contentDocument; win = f.contentWindow; } catch (_) { return null; }
+    if (!doc || !win) return null;
+    return { win, el: (doc.elementFromPoint && doc.elementFromPoint(x, y)) || doc.body };
+  }
+  function bMouse(f, type, x, y, buttons) {
+    const t = bTarget(f, x, y); if (!t) return;
+    t.el.dispatchEvent(new t.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons, view: t.win }));
+  }
+  function bClick(f, x, y) { bMouse(f, "mousemove", x, y, 0); bMouse(f, "mousedown", x, y, 1); bMouse(f, "mouseup", x, y, 0); }
+  // Scrollen: ein ganzer Radschritt je Ereignis (deltaMode 2 zählt Selkies als genau einen Schritt, im Container 120 px).
+  // Pixelwerte vermeidet die App, weil Selkies daraus die Schrittgröße errät und viel zu weit scrollt.
+  const NOTCH = 120;
+  function bWheel(f, x, y, dx, dy) {
+    const t = bTarget(f, x, y); if (!t || (!dx && !dy)) return;
+    t.el.dispatchEvent(new t.win.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: x, clientY: y, screenX: x, screenY: y, deltaX: dx, deltaY: dy, deltaMode: 2, view: t.win }));
+  }
+  function toggleBZoom() {
+    const box = $("#browserFrame"), f = box && box.querySelector("iframe"); if (!f) return;
+    const fit = bFit();
+    bview.z = Math.abs(bview.z - fit) < 0.01 ? 1 : fit;
+    bClampApply(box, f); bSave();
+  }
+  // Handytastatur für den Browser: Selkies übersetzt Eingaben in sein verstecktes Feld "keyboard-input-assist" in Tastendrücke.
+  // Die Ansicht kommt von derselben Adresse, darum kann die App das Feld direkt fokussieren (im Tipp selbst, sonst öffnet iOS keine Tastatur).
+  const KBD_ID = "keyboard-input-assist";
+  const KBD_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>';
+  function kbdInput() { const f = $("#browserFrame iframe"); try { return (f && f.contentDocument && f.contentDocument.getElementById(KBD_ID)) || null; } catch (_) { return null; } }
+  function kbdOpen() { const i = kbdInput(); return !!i && i.ownerDocument.activeElement === i; }
+  function kbdSync() { const b = document.querySelector("[data-browser-kbd]"); if (b) b.setAttribute("aria-pressed", String(kbdOpen())); }
+  let kbdWas = null;
+  // Vor dem Tipp merken, ob die Tastatur offen war: der Tipp außerhalb des Rahmens nimmt dem Feld sonst den Fokus
+  document.addEventListener("pointerdown", e => { if (e.target.closest && e.target.closest("[data-browser-kbd]")) { kbdWas = kbdOpen(); e.preventDefault(); } }, true);
+  function toggleKbd() {
+    const i = kbdInput(), open = kbdWas === null ? kbdOpen() : kbdWas;
+    kbdWas = null;
+    if (!i) { toast("Browser lädt noch, gleich nochmal tippen"); return; }
+    if (!i.dataset.herdrKbd) { i.dataset.herdrKbd = "1"; i.addEventListener("focus", kbdSync); i.addEventListener("blur", () => setTimeout(kbdSync, 0)); }
+    if (open) i.blur();
+    else { i.removeAttribute("aria-hidden"); i.value = ""; i.focus({ preventScroll: true }); }
+    kbdSync();
   }
   function openBrowser() { if (S.browser) setTab("browser"); }
   function renderAll() { markSeen(); renderConn(); renderList(); renderMain(); renderSide(); renderBrowser(); }
@@ -1069,6 +1245,8 @@
     const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser]");
     if (!t) return;
     if (t.hasAttribute("data-open-browser")) { e.stopPropagation(); openBrowser(); return; }
+    if (t.hasAttribute("data-browser-kbd")) { toggleKbd(); return; }
+    if (t.hasAttribute("data-browser-zoom")) { toggleBZoom(); return; }
     if (t.hasAttribute("data-browser-reload")) { $("#browserFrame").innerHTML = ""; renderBrowser(); return; }
     if (t.dataset.approve) { e.stopPropagation(); answer(t.dataset.approve, 1, t.dataset.hash); return; }
     if (t.dataset.deny) { e.stopPropagation(); answer(t.dataset.deny, "esc", t.dataset.hash); return; }
@@ -1235,6 +1413,7 @@
       API.put("/api/settings", settings).catch(err => toast(err.message));
       return;
     }
+    if (integClick(t)) return;
     if (t.hasAttribute("data-push-on")) { enablePush().catch(err => toast(err.message || "Push ging nicht")); return; }
     if (t.hasAttribute("data-push-test")) { act(() => API.post("/api/push/test"), "Testnachricht gesendet"); return; }
     if (t.hasAttribute("data-chip")) {
