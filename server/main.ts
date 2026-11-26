@@ -20,7 +20,8 @@ import { imagePath } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { JobStore, JobError, sendTelegram, runMessage, type Spawn } from "./jobs.ts";
-import { IntegError, telegramOf, telegramView, saveTelegram } from "./integ.ts";
+import { IntegError, telegramOf, telegramView, saveTelegram, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
+import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
@@ -109,6 +110,10 @@ const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
 }, () => broadcastJobs());
 setInterval(() => jobs.tick(), 30_000);
 function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
+
+// Gespräche je Agent; nach 10 Minuten ohne Nachricht beendet
+const talks = new Map<string, Talk>();
+setInterval(() => { for (const [k, t] of talks) if (Date.now() - t.last > 10 * 60_000) { t.close(); talks.delete(k); } }, 60_000);
 
 // Geteilte Inhalte (Teilen-Menü des Handys): bis zur Wahl des Agents eine Stunde aufgehoben
 const shares = new Map<string, { at: number; title: string; text: string; url: string; files: { path: string; name: string; img: boolean }[] }>();
@@ -525,6 +530,64 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (!f) return fail(404, "Datei nicht gefunden");
     const name = f.split("/").pop()!;
     return new Response(Bun.file(f), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name), "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
+  }
+  // ---------- Gespräch ----------
+  if (req.method === "POST" && (r = m(/^\/api\/talk\/([^/]+)$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const b = await body();
+    let text = String(b.text || "").trim();
+    if (b.event === "agent_done") text = "[Der Agent ist gerade fertig geworden. Sag mir kurz und gesprochen, was dabei herausgekommen ist.]";
+    else if (b.event === "start") text = "[Das Gespräch beginnt. Begrüße mich in einem kurzen Satz und sag in ein bis zwei Sätzen, woran der Agent gerade ist.]";
+    if (!text) return fail(400, "Leere Nachricht");
+    const info = await session(a);
+    let t = talks.get(a.id);
+    if (!t || t.closed || b.reset) {
+      t?.close();
+      t = new Talk(startClaude("/tmp", TOOL_ENV), talkModel(STATE_DIR), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
+      talks.set(a.id, t);
+    } else {
+      const news = feedSince(info?.feed || [], t.seen);
+      if (news) text = "[Neuer Stand des Agents (" + a.status + "):\n" + news + "]\n\n" + text;
+    }
+    t.seen = info?.feed.length || 0;
+    const talk = t, enc = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(ctl) {
+        const send = (o: unknown) => { try { ctl.enqueue(enc.encode(JSON.stringify(o) + "\n")); } catch {} };
+        try {
+          await talk.say(text, async e => {
+            if (e.t === "done") {
+              for (const task of e.tasks) {
+                const cur = agentOf(a.id);
+                try {
+                  if (cur && cur.status === "working") { queue.push(a.id, task); scheduleState(); }
+                  else await actions.sendPrompt(a.id, task);
+                  send({ t: "handoff", v: task });
+                } catch (err: any) { send({ t: "error", v: "Auftrag nicht übergeben: " + (err?.message || err) }); }
+              }
+            }
+            send(e);
+          }, () => req.signal.aborted);
+        } catch (err: any) { send({ t: "error", v: String(err?.message || err) }); }
+        try { ctl.close(); } catch {}
+      },
+    });
+    return new Response(stream, { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+  }
+  if (req.method === "DELETE" && (r = m(/^\/api\/talk\/([^/]+)$/))) {
+    talks.get(r[1])?.close(); talks.delete(r[1]); return json({ ok: true });
+  }
+  if (req.method === "POST" && p === "/api/tts") {
+    const t = ttsOf(STATE_DIR); if (!t) return fail(503, "Keine Stimme eingerichtet");
+    const text = String((await body()).text || "").trim().slice(0, 4000); if (!text) return fail(400, "Kein Text");
+    try { const res = await speech(t, text); return new Response(res.body, { headers: { "content-type": res.headers.get("content-type") || "audio/mpeg", "cache-control": "no-store" } }); }
+    catch (e) { if (e instanceof IntegError) return fail(502, e.message); throw e; }
+  }
+  if (req.method === "GET" && p === "/api/settings/tts") return json(ttsView(STATE_DIR));
+  if (req.method === "PUT" && p === "/api/settings/tts") {
+    try { saveTts(STATE_DIR, await body()); } catch (e) { if (e instanceof IntegError) return fail(400, e.message); throw e; }
+    for (const t of talks.values()) t.close(); talks.clear();
+    return json(ttsView(STATE_DIR));
   }
   // ---------- Telegram ----------
   if (req.method === "GET" && p === "/api/settings/telegram") return json(telegramView(STATE_DIR));

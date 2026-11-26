@@ -824,6 +824,7 @@
         '<div class="dhead gutter">' + BACK +
           '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
           '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
+          (isClaude(a) ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
           (SPEAK && isClaude(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
         '</div>' +
@@ -944,6 +945,8 @@
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Spracheingabe</div>' +
       '<div class="group" id="voiceGroup">' + voiceSetHTML() + '</div>' +
+      '<div class="gh">Gespräch und Stimme</div>' +
+      '<div class="group" id="ttsGroup">' + ttsSetHTML() + '</div>' +
       '<div class="gh">Telegram (für Aufträge)</div>' +
       '<div class="group" id="tgGroup">' + tgSetHTML() + '</div>' +
       '<div class="gh">Anhänge</div>' +
@@ -963,6 +966,22 @@
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
   const integ = { voice: null, browser: null, tts: null, tg: null, store: null };
+  const TTS_VOICES = ["marin", "cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"];
+  function ttsSetHTML() {
+    const v = integ.tts;
+    if (!v || !v.model) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    return '<div class="row col">' +
+      '<div class="lbl">Live-Gespräch mit einem Agent<small>Kopfhörer-Knopf im Chat. Claude denkt (über dein Abo), die Stimme kommt von ' + (v.keyHint ? "einem OpenAI-kompatiblen Dienst, Schlüssel " + esc(v.keyHint) : "der Browser-Stimme, solange kein Schlüssel hinterlegt ist") + '.</small></div>' +
+      '<div class="field"><label>Claude im Gespräch</label><div class="chips">' + [["haiku", "Haiku: am schnellsten"], ["sonnet", "Sonnet"], ["opus", "Opus: am klügsten"]].map(([k, l]) => '<button type="button" data-tts-model="' + k + '" aria-pressed="' + (v.talkModel === k) + '">' + l + '</button>').join("") + '</div></div>' +
+      '<div class="field"><label>Stimme</label><div class="chips">' + TTS_VOICES.map(k => '<button type="button" data-tts-voice="' + k + '" aria-pressed="' + (v.voice === k) + '">' + k + '</button>').join("") + '</div></div>' +
+      field("tBase", "Adresse (OpenAI-kompatibel)", v.baseUrl, ' inputmode="url"') +
+      field("tModel", "Sprachmodell", v.model) +
+      field("tInstr", "Sprechweise", v.instructions) +
+      field("tKey", "API-Schlüssel", "", ' type="password" placeholder="' + esc(v.keyHint ? "gespeichert: " + v.keyHint + ", leer lassen zum Behalten" : "OpenAI-API-Schlüssel (sk-…)") + '"') +
+      '<div class="btnrow"><button type="button" class="btn primary" data-tsave>Speichern</button><button type="button" class="btn" data-ttest>Probehören</button>' +
+      (v.keyHint ? '<button type="button" class="btn" data-tclear>Schlüssel löschen</button>' : "") + '</div>' +
+    '</div>';
+  }
   function tgSetHTML() {
     const v = integ.tg;
     if (!v) return '<div class="row"><div class="lbl">Lade …</div></div>';
@@ -1016,14 +1035,21 @@
   function paintInteg() {
     const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
     const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
+    const tg = $("#ttsGroup"); if (tg) tg.innerHTML = ttsSetHTML();
     const gg = $("#tgGroup"); if (gg) gg.innerHTML = tgSetHTML();
     const sg = $("#storeGroup"); if (sg) sg.innerHTML = storeSetHTML();
   }
   function loadInteg() {
     API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
     API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+    API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/telegram").then(v => { integ.tg = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
+  }
+  function saveTtsSet(extra) {
+    const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice, talkModel: integ.tts.talkModel }, extra || {});
+    const key = val("tKey"); if (key) body.key = key;
+    return API.put("/api/settings/tts", body).then(v => { integ.tts = v; paintInteg(); toast("Gespeichert"); });
   }
   const val = id => { const e = $("#" + id); return e ? e.value.trim() : ""; };
   function saveVoiceSet(extra) {
@@ -1033,6 +1059,11 @@
   }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.dataset.ttsModel) { integ.tts.talkModel = t.dataset.ttsModel; saveTtsSet().catch(e => toast(e.message)); return true; }
+    if (t.dataset.ttsVoice) { integ.tts.voice = t.dataset.ttsVoice; saveTtsSet().catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-tsave")) { saveTtsSet().catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-tclear")) { saveTtsSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-ttest")) { saveTtsSet().then(() => window.HerdrTalk && window.HerdrTalk.sample("Hallo, so klinge ich im Gespräch. Frag mich einfach, was dein Agent gerade macht.")).catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-gsave") || t.hasAttribute("data-gtest")) {
       const body = { chat: val("gChat") }; const tk = val("gToken"); if (tk) body.token = tk;
       const test = t.hasAttribute("data-gtest");
@@ -1687,6 +1718,7 @@
     const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser], [data-preview]");
     if (!t) return;
     if (t.dataset.preview) { e.stopPropagation(); openPreview(Number(t.dataset.preview)); return; }
+    if (t.hasAttribute("data-talk")) { const a = byId(state.agent); if (a && window.HerdrTalk) window.HerdrTalk.open(a); return; }
     if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
     if (window.HerdrJobs && window.HerdrJobs.click(t)) return;
     if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
@@ -2132,7 +2164,7 @@
     if (a && pa && a.status !== pa.status) loadFeed(a.id);
   }
   function onMessage(m) {
-    if (m.type === "state") onState(m.data);
+    if (m.type === "state") { onState(m.data); if (window.HerdrTalk) window.HerdrTalk.onState(m.data); }
     else if (m.type === "jobs") { if (window.HerdrJobs) window.HerdrJobs.load(); }
     else if (m.type === "feed") { if (m.pane === state.agent) { loadFeed(m.pane); if (state.view === "changes") loadChanges(m.pane); } else delete feeds[m.pane]; }
     else if (m.type === "activity") {

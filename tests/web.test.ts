@@ -47,11 +47,14 @@ beforeAll(() => {
       if (u.pathname === "/api/settings/voice" && req.method === "GET") return J(VOICE);
       if (u.pathname === "/api/settings/voice" && req.method === "PUT") return J({ ...VOICE, baseUrl: body.baseUrl, model: body.model, language: body.language, keyHint: body.key ? "sk-n…9999" : VOICE.keyHint, keySource: body.key ? "app" : VOICE.keySource });
       if (u.pathname === "/api/settings/voice/test") return J({ ok: true, ms: 231 });
+      if (u.pathname === "/api/settings/tts") return J(req.method === "PUT" ? { ...TTS, ...body, keyHint: body.key ? "sk-n…9999" : TTS.keyHint } : TTS);
       if (u.pathname === "/api/settings/telegram") return J(req.method === "PUT" ? { chat: body.chat, keyHint: body.token ? "1234…abcd" : null } : { chat: "", keyHint: null });
       if (u.pathname === "/api/settings/storage") return J({ days: body && body.days !== undefined ? body.days : 30, uploads: { count: 3, bytes: 4_500_000 }, images: { count: 12, bytes: 21_000_000 } });
       if (u.pathname === "/api/jobs" && req.method === "GET") return J({ jobs: JOBS, telegram: true });
       if (u.pathname === "/api/projects") return J({ root: "/home/alex/src", projects: ["idlegame", "smarthome"] });
       if (u.pathname.startsWith("/api/share/")) return J(SHARE);
+      if (u.pathname.startsWith("/api/talk/")) return new Response(JSON.stringify({ t: "delta", v: "Hallo! Der Agent baut gerade den Login. " }) + "\n" + JSON.stringify({ t: "done", text: "Hallo! Der Agent baut gerade den Login.", tasks: [] }) + "\n", { headers: { "content-type": "application/x-ndjson" } });
+      if (u.pathname === "/api/tts") return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "audio/mpeg" } });
       if (u.pathname === "/api/settings/browser") return J(BSTAT);
       if (u.pathname === "/api/settings/browser/mcp") return J({ mcp: { ...BSTAT.mcp, version: body.version, cdp: body.cdp } });
       if (u.pathname === "/api/settings/browser/restart") return J({ ok: true });
@@ -90,6 +93,7 @@ class FakeWS {
   push(d: any) { this.onmessage?.({ data: JSON.stringify(d) }); }
 }
 
+const TTS = { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "marin", instructions: "warm", talkModel: "sonnet", keyHint: null };
 const JOBS = [{ id: "j1", name: "Morgen-Briefing", cwd: "/home/alex/src/idlegame", prompt: "Mails sichten", cron: "0 7 * * 1-5", model: "sonnet", effort: "medium", telegram: true, email: "", enabled: true, created: 1, when: "werktags 07:00", next: Date.now() + 3600_000, running: null, last: { at: Date.now() - 86400_000, ok: true, ms: 42_000, cost: 0.31, text: "3 neue Mails, nichts Dringendes." } }];
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
@@ -143,6 +147,7 @@ async function boot(pre?: (w: any) => void, path = "/") {
   pre?.(w);
   (w as any).eval(await Bun.file(join(WEB, "app.js")).text());
   (w as any).eval(await Bun.file(join(WEB, "jobs.js")).text());
+  (w as any).eval(await Bun.file(join(WEB, "talk.js")).text());
   for (let i = 0; i < 50 && !FakeWS.last; i++) await new Promise(r => setTimeout(r, 20));
   await new Promise(r => setTimeout(r, 20));
   FakeWS.last!.push({ type: "state", data: STATE });
@@ -1819,5 +1824,151 @@ test("Geteilter Inhalt: Agent wählen, dann stehen Text und Anhänge im Eingabef
   (d.querySelector("[data-send]") as any).click();
   await new Promise(r => setTimeout(r, 60));
   expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body.text).toBe("Schau dir das an\nhttps://example.org/x /home/alex/bilder/herdr-app-1.png /home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Gespräch: Kopfhörer-Knopf im Chat öffnet die Ansicht, ohne Mikrofon mit klarer Meldung, Beenden schließt", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  (d.querySelector("[data-talk]") as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(d.querySelector(".talk")).not.toBeNull();
+  expect(d.querySelector(".talk .t")!.textContent).toContain("idlegame");
+  expect(d.querySelector(".talk .tstatus")!.textContent).toContain("Mikrofon");
+  (d.querySelector(".talk [data-talk-close]") as any).click();
+  expect(d.querySelector(".talk")).toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Gespräch: Sätze werden beim Streamen sauber getrennt, Aufnahme wird 16-kHz-WAV", async () => {
+  const w = await boot();
+  const { takeSentences, wav } = (w as any).HerdrTalk._test;
+  expect(takeSentences("Hallo! Wie geht", false)).toEqual([["Hallo!"], " Wie geht"]);
+  expect(takeSentences("Version 3.5 ist da", false)).toEqual([[], "Version 3.5 ist da"]);
+  expect(takeSentences("Rest ohne Punkt", true)).toEqual([["Rest ohne Punkt"], ""]);
+  const b = wav([new (w as any).Float32Array(48000)], 48000);
+  expect(b.size).toBe(44 + 16000 * 2);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Einstellungen: Stimme, Telegram und Anhänge", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  expect(d.getElementById("ttsGroup")!.textContent).toContain("Browser-Stimme");
+  expect(d.getElementById("storeGroup")!.textContent).toContain("3 Dateien (4,5 MB), 12 Bilder (21,0 MB)");
+  calls.length = 0;
+  (d.querySelector('[data-tts-model="haiku"]') as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkModel: "haiku", voice: "marin" });
+  (d.getElementById("gToken") as any).value = "123:abc";
+  (d.getElementById("gChat") as any).value = "42";
+  (d.querySelector("[data-gsave]") as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/telegram")!.body).toEqual({ chat: "42", token: "123:abc" });
+  (d.querySelector('[data-store-days="7"]') as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/storage")!.body).toEqual({ days: 7 });
+  await w.happyDOM.abort(); w.close();
+});
+
+// ---------- Reinreden im Gespräch ----------
+const FRAME = 2048 / 48000 * 1000;
+// Folge von Lautstärken je Block: [rms, Wiedergabe läuft]
+function feedVad(v: any, seq: [number, boolean][]) {
+  const out: string[] = [];
+  seq.forEach(([r, p], i) => { const e = v.push(r, p); if (e) out.push(i + ":" + e); });
+  return out;
+}
+const blocks = (ms: number, f: (i: number) => [number, boolean]) => Array.from({ length: Math.round(ms / FRAME) }, (_, i) => f(i));
+// Stimme mit Silbenpausen: jeder vierte Block deutlich leiser
+const voice = (lvl: number, playing: boolean, echo = 0) => (i: number): [number, boolean] => [Math.hypot(i % 4 === 3 ? lvl * 0.3 : lvl, echo), playing];
+
+test("Erkennung: Reinreden in die laufende Wiedergabe kommt durch, trotz Silbenpausen und Rest-Echo", async () => {
+  const w = await boot();
+  const { makeVad } = (w as any).HerdrTalk._test;
+  const v = makeVad(FRAME);
+  const seq = [
+    ...blocks(1000, () => [0.003, false]),                  // Raum still
+    ...blocks(2000, i => [0.01 + 0.02 * Math.abs(Math.sin(i / 3)), true]),  // Begrüßung, Rest-Echo
+    ...blocks(1000, voice(0.08, true, 0.02)),               // Nutzer redet rein
+  ];
+  const ev = feedVad(v, seq);
+  expect(ev.length).toBe(1);
+  const [at, kind] = ev[0].split(":");
+  expect(kind).toBe("start");
+  // Innerhalb von 400 ms nach Beginn des Reinredens
+  expect((Number(at) - Math.round(3000 / FRAME)) * FRAME).toBeLessThan(400);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Erkennung: das Echo der eigenen Stimme löst nicht aus und schraubt die Schwelle danach nicht hoch", async () => {
+  const w = await boot();
+  const { makeVad } = (w as any).HerdrTalk._test;
+  const v = makeVad(FRAME);
+  // Lautes Sprach-Echo mit Silbenrhythmus, mehrere Sätze mit kurzen Lücken dazwischen
+  const echo = blocks(6000, i => [i % 30 < 2 ? 0.004 : 0.03 + 0.09 * Math.abs(Math.sin(i / 2.5)), i % 30 >= 2]);
+  expect(feedVad(v, [...blocks(500, () => [0.003, false]), ...echo])).toEqual([]);
+  // Nach der Wiedergabe gilt wieder die leise Schwelle: normales Sprechen startet schnell
+  const after = feedVad(v, [...blocks(1500, () => [0.003, false]), ...blocks(400, voice(0.05, false))]);
+  expect(after[0]).toMatch(/:start$/);
+  expect(v.threshold(false)).toBeLessThan(0.02);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Erkennung: Ende nach 750 ms Stille, zu kurze Geräusche werden verworfen", async () => {
+  const w = await boot();
+  const { makeVad } = (w as any).HerdrTalk._test;
+  const v = makeVad(FRAME);
+  const ev = feedVad(v, [...blocks(500, () => [0.003, false]), ...blocks(1500, voice(0.06, false)), ...blocks(1000, () => [0.003, false])]);
+  expect(ev.map(e => e.split(":")[1])).toEqual(["start", "end"]);
+  const v2 = makeVad(FRAME);
+  const ev2 = feedVad(v2, [...blocks(500, () => [0.003, false]), ...blocks(200, () => [0.08, false]), ...blocks(1000, () => [0.003, false])]);
+  expect(ev2.map(e => e.split(":")[1])).toEqual(["start", "short"]);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Echo-Abschrift: was nur die eigene Stimme war, wird erkannt", async () => {
+  const w = await boot();
+  const { isEcho } = (w as any).HerdrTalk._test;
+  expect(isEcho("der Agent baut gerade den Login", "Hallo! Der Agent baut gerade den Login und testet ihn.")).toBe(true);
+  expect(isEcho("Stopp, sag mir lieber was zu den Tests", "Hallo! Der Agent baut gerade den Login.")).toBe(false);
+  expect(isEcho("ja", "")).toBe(false);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Gespräch: Reinreden in die Begrüßung stoppt die Wiedergabe und hört zu", async () => {
+  let proc: any = null, paused = 0;
+  const w = await boot(win => {
+    // Mikrofon, Audio-Kontext und Lautsprecher als Attrappen
+    win.AudioContext = class { sampleRate = 48000; state = "running"; destination = {}; resume() { return Promise.resolve(); } close() { return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {} }; }
+      createScriptProcessor() { proc = { connect() {}, onaudioprocess: null }; return proc; }
+      createGain() { return { gain: { value: 1 }, connect() {} }; } };
+    Object.defineProperty(win.navigator, "mediaDevices", { value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) }, configurable: true });
+    win.Audio = class { src = ""; onplaying: any; onended: any; onerror: any; setAttribute() {} play() { setTimeout(() => this.onplaying && this.onplaying(), 1); return Promise.resolve(); } pause() { paused++; } };
+    win.URL.createObjectURL = () => "blob:x"; win.URL.revokeObjectURL = () => {};
+  });
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  (d.querySelector("[data-talk]") as any).click();
+  // Begrüßung kommt an und wird vorgelesen
+  for (let i = 0; i < 40 && d.querySelector(".talk")!.getAttribute("data-state") !== "speaking"; i++) await new Promise(r => setTimeout(r, 20));
+  expect(d.querySelector(".talk")!.getAttribute("data-state")).toBe("speaking");
+  expect(proc && proc.onaudioprocess).toBeTruthy();
+  await new Promise(r => setTimeout(r, 20));
+  const frame = (lvl: number) => ({ inputBuffer: { getChannelData: () => new (w as any).Float32Array(2048).fill(lvl) } });
+  // Rest-Echo der Begrüßung, dann redet der Nutzer rein (mit Silbenpausen)
+  for (let i = 0; i < 25; i++) proc.onaudioprocess(frame(0.015 + (i % 3) * 0.005));
+  expect(d.querySelector(".talk")!.getAttribute("data-state")).toBe("speaking");
+  for (let i = 0; i < 12; i++) proc.onaudioprocess(frame(i % 4 === 3 ? 0.02 : 0.09));
+  expect(d.querySelector(".talk")!.getAttribute("data-state")).toBe("hearing");
+  expect(paused).toBeGreaterThan(0);
+  expect(d.querySelector(".tline.ai.cut")).not.toBeNull();
+  (d.querySelector(".talk [data-talk-close]") as any).click();
   await w.happyDOM.abort(); w.close();
 });
