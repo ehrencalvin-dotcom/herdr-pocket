@@ -346,8 +346,12 @@
   const withPaths = (key, v) => v.replace(/\[(?:Bild|Datei) (\d+)\](?=(\S?))/g, (m, n, next) => { const p = imgs[key] && imgs[key][n]; return p ? p + (next ? " " : "") : m; });
 
   // Feed
-  function itemHTML(x) {
+  function itemHTML(x, speakable) {
     if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + '</div>';
+    if (x.t === "text" && speakable && SPEAK) {
+      const k = hashStr(x.v); speakTexts[k] = x.v;
+      return '<div class="msg-text">' + mdText(x.v) + '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen">' + SPEAK_SVG + '</button></div>';
+    }
     if (x.t === "text") return '<div class="msg-text">' + mdText(x.v) + '</div>';
     if (x.t === "compact") return '<details class="compact"><summary><span>Unterhaltung ' + (x.trigger === "manual" ? "komprimiert" : "automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
     const tk = x.t === "tool" ? browserTool(x.k) : null;
@@ -474,7 +478,9 @@
     if (!F.feed.length && a.welcome) h += welcomeHTML(a);
     else if (!F.feed.length && F.screen) h += '<div class="screenfeed">' + esc(F.screen) + '</div>';
     if (!F.feed.length && !F.screen) h += '<div class="empty">Noch kein Verlauf. Schreib die erste Nachricht.</div>';
-    F.feed.forEach(x => { if (x.t === "tool" || x.t === "diff") grp.push(x); else { flush(); h += itemHTML(x); } });
+    // Vorlese-Knopf an der letzten Antwort jeder Runde (danach kommt deine nächste Nachricht oder nichts mehr)
+    const endsTurn = i => { for (let j = i + 1; j < F.feed.length; j++) { const t = F.feed[j].t; if (t === "user" || t === "compact") return true; if (t === "text") return false; } return a.status !== "working"; };
+    F.feed.forEach((x, i) => { if (x.t === "tool" || x.t === "diff") grp.push(x); else { flush(); h += itemHTML(x, x.t === "text" && endsTurn(i)); } });
     // Die letzte Gruppe gehört zur laufenden Runde, auch wenn gerade kein Werkzeug läuft (Claude denkt zwischen zwei Schritten)
     flush(a.status === "working" && F.feed.length && (F.feed[F.feed.length - 1].t === "tool" || F.feed[F.feed.length - 1].t === "diff"));
     if (a.status === "working") h += thinkingHTML(a, F);
@@ -671,6 +677,75 @@
       } }, { l: "Abbrechen" }]);
   }
 
+  // Vorlesen mit der Sprachausgabe des Browsers: Knopf an jeder Antwort, auf Wunsch automatisch, wenn der Agent fertig ist
+  const SPEAK = "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined";
+  const SPEAK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
+  let speaking = null;
+  const speakTexts = {};
+  const autoRead = store.get("autoRead", {});
+  const readKey = a => a.sessionId || a.id;
+  const hashStr = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return "t" + (h >>> 0).toString(36); };
+  function speechText(s) {
+    return String(s || "")
+      .replace(/```[\s\S]*?```/g, " Codeblock. ")
+      .split("\n").filter(l => !/^\s*\|/.test(l)).join("\n")
+      .replace(/https?:\/\/\S+/g, "Link")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*|[*#>]/g, "")
+      .replace(/^\s*[-•]\s+/gm, "")
+      .replace(/\s*[–—]\s*/g, ", ")
+      .replace(/\n{2,}/g, ". ").replace(/\s+/g, " ").replace(/\.\s*\./g, ".").trim().slice(0, 6000);
+  }
+  function deVoice() {
+    const v = speechSynthesis.getVoices();
+    return v.find(x => /^de[-_]DE/i.test(x.lang) && x.localService) || v.find(x => /^de/i.test(x.lang)) || null;
+  }
+  // Safari bricht lange Äußerungen ab: in Stücke bis etwa 220 Zeichen an Satzgrenzen teilen
+  function chunks(t) {
+    const out = []; let cur = "";
+    for (const s of t.match(/[^.!?;:]+[.!?;:]*\s*/g) || [t]) {
+      if ((cur + s).length > 220 && cur) { out.push(cur.trim()); cur = ""; }
+      cur += s;
+      while (cur.length > 260) { out.push(cur.slice(0, 220)); cur = cur.slice(220); }
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  }
+  function speak(text, key) {
+    if (!SPEAK) { toast("Vorlesen geht in diesem Browser nicht"); return; }
+    speechSynthesis.cancel();
+    const parts = chunks(speechText(text));
+    if (!parts.length) return;
+    speaking = key; markSpeak();
+    const v = deVoice();
+    parts.forEach((c, i) => {
+      const u = new SpeechSynthesisUtterance(c);
+      u.lang = "de-DE"; if (v) u.voice = v; u.rate = 1.05;
+      if (i === parts.length - 1) u.onend = u.onerror = () => { if (speaking === key) { speaking = null; markSpeak(); } };
+      speechSynthesis.speak(u);
+    });
+  }
+  function stopSpeak() { if (SPEAK) speechSynthesis.cancel(); speaking = null; markSpeak(); }
+  function markSpeak() { document.querySelectorAll("[data-speak]").forEach(b => { b.classList.toggle("on", b.dataset.speak === speaking); b.title = b.dataset.speak === speaking ? "Vorlesen stoppen" : "Vorlesen"; }); }
+  // Ein Agent hört auf zu arbeiten: letzte Antwort bzw. die Frage vorlesen, wenn für ihn eingeschaltet und die App offen ist
+  function autoSpeak(prev) {
+    if (!SPEAK || document.visibilityState !== "visible") return;
+    S.agents.forEach(a => {
+      if (!autoRead[readKey(a)]) return;
+      const o = prev.agents.find(x => x.id === a.id);
+      if (!o || o.status !== "working" || a.status === "working") return;
+      if (a.status === "blocked" && a.dialog) {
+        const d = a.dialog;
+        speak(a.project + (d.kind === "question" ? " fragt: " + d.question + ". " + (d.options || []).map((x, i) => (i + 1) + ": " + x).join(". ") : " wartet auf Freigabe: " + (d.detail || d.question)), "auto:" + a.id);
+        return;
+      }
+      API.get("/api/agents/" + enc(a.id) + "/feed").then(F => {
+        const t = [...(F.feed || [])].reverse().find(x => x.t === "text");
+        if (t) speak(a.project + ". " + t.v, hashStr(t.v));
+      }).catch(() => {});
+    });
+  }
+
   function ringSVG(p) {
     const r = 7, c = 2 * Math.PI * r;
     return '<svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="var(--surface-2)" stroke-width="3"/><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="' + (c * p / 100).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 9 9)"/></svg>';
@@ -748,6 +823,7 @@
         '<div class="dhead gutter">' + BACK +
           '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
           '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
+          (SPEAK && isClaude(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
         '</div>' +
         '<div class="gutter" style="padding-block:8px 0;background:var(--bg)"><div class="segw"><button type="button" data-view="chat" aria-pressed="' + (state.view === "chat") + '">Chat</button><button type="button" data-view="changes" aria-pressed="' + (state.view === "changes") + '">Änderungen</button><button type="button" data-view="term" aria-pressed="' + (state.view === "term") + '">Terminal</button></div></div>' +
@@ -1543,6 +1619,16 @@
     if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
     if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
     if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) f.src = f.src; return; }
+    if (t.dataset.speak) { if (speaking === t.dataset.speak) stopSpeak(); else speak(speakTexts[t.dataset.speak] || "", t.dataset.speak); return; }
+    if (t.hasAttribute("data-autoread")) {
+      const a = byId(state.agent); if (!a) return;
+      const k = readKey(a), on = !autoRead[k];
+      if (on) autoRead[k] = 1; else delete autoRead[k];
+      store.set("autoRead", autoRead); t.setAttribute("aria-pressed", String(on));
+      // iOS gibt die Sprachausgabe erst nach einem Tippen frei: gleich hier etwas sagen
+      if (on) speak("Vorlesen an. Ich lese die Antworten von " + a.project + " vor, sobald Claude fertig ist.", "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
+      return;
+    }
     if (t.hasAttribute("data-git-reload")) { loadGit(state.agent, true); return; }
     if (t.dataset.gfile != null) {
       const k = state.agent + "\0" + t.dataset.gfile;
@@ -1945,6 +2031,7 @@
   function onState(next) {
     const prev = S;
     S = next; loaded = true;
+    if (prev.agents.length) autoSpeak(prev);
     noteDialogs();
     // Ein Agent ist weg: Ansicht schließen
     if (state.agent && !byId(state.agent) && prev.agents.some(a => a.id === state.agent)) { if (!isDesk()) app.dataset.mview = "list"; state.agent = null; }

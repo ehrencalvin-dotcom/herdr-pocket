@@ -714,6 +714,12 @@ input, textarea, select { font-size: 16px !important; }
 .tshit .tsx b { font-weight: 600; color: var(--muted); }
 .tshit mark { background: var(--accent-soft); color: inherit; border-radius: 3px; padding: 0 1px; }
 
+/* Vorlesen */
+.msg-text .speakbtn { display: inline-flex; vertical-align: middle; margin-left: 6px; width: 26px; height: 26px; border-radius: 50%; align-items: center; justify-content: center; color: var(--muted); border: 1px solid var(--line); background: var(--surface); }
+.msg-text .speakbtn svg { width: 14px; height: 14px; }
+.msg-text .speakbtn.on { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+.readtg[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-radius: 50%; }
+
 /* Teilen: Agent wählen */
 .sharelist { display: grid; gap: 8px; }
 .sharepick { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }

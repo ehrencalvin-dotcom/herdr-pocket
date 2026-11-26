@@ -1632,6 +1632,36 @@ test("Suche in allen Verläufen: Knopf ab 3 Zeichen, Enter sucht, Treffer markie
   await w.happyDOM.abort(); w.close();
 });
 
+test("Vorlesen: Knopf an der Antwort liest bereinigten Text, Schalter liest automatisch, wenn der Agent fertig ist", async () => {
+  const spoken: string[] = [];
+  const w = await boot(w => {
+    w.SpeechSynthesisUtterance = class { text: string; constructor(t: string) { this.text = t; } };
+    w.speechSynthesis = { speak(u: any) { spoken.push(u.text); }, cancel() {}, getVoices: () => [] };
+  });
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p1"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  const btns = [...d.querySelectorAll(".feed [data-speak]")];
+  // Nur die letzte Antwort der Runde hat einen Knopf
+  expect(btns.length).toBe(1);
+  (btns[0] as any).click();
+  expect(spoken.join(" ")).toContain("Übersicht:");
+  expect(spoken.join(" ")).not.toContain("|");
+  expect(d.querySelector(".feed [data-speak]")!.classList.contains("on")).toBe(true);
+  spoken.length = 0;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  (d.querySelector("[data-autoread]") as any).click();
+  expect(d.querySelector("[data-autoread]")!.getAttribute("aria-pressed")).toBe("true");
+  expect(spoken[0]).toContain("Vorlesen an");
+  spoken.length = 0;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "done" } : a) } });
+  await new Promise(r => setTimeout(r, 80));
+  expect(spoken.join(" ")).toContain("idlegame.");
+  expect(spoken.join(" ")).toContain("Übersicht:");
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Dateien anhängen: kein Bild wird [Datei N], beim Senden der Pfad, im Verlauf der Name zum Herunterladen", async () => {
   const w = await boot();
   const d = w.document;
