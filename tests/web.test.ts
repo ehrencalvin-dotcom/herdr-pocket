@@ -15,6 +15,7 @@ const STATE = {
     { id: "w1:p2", ws: "w1", tab: "w1:t2", project: "idlegame", cwd: "/home/alex/src/idlegame", title: "Prio 1", status: "working", sessionId: "s2", since: Date.now(), lastActive: Date.now(), dialog: null, ctx: 71, model: "claude-sonnet-5-5", effort: "medium", mode: "auto", plan: [["A", "done"], ["B", "run"]], subs: 1, usage: { in: 2260, out: 818419, cr: 239602848, cw: 2098465, cost: 80.2276, msgs: 982, subMsgs: 30, models: [{ model: "claude-opus-5-5", in: 2250, out: 815461, cr: 239474363, cw: 2060333, cost: 80.22 }, { model: "claude-haiku-5-5", in: 10, out: 2958, cr: 128485, cw: 38132, cost: 0.0075 }] }, queue: [], hasHistory: true },
   ],
 };
+const VOICE = { baseUrl: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo", language: "de", keyHint: "gsk_…1234", keySource: "dienst" };
 const BSTAT = { container: { state: "running", since: "2026-11-23T03:00:40Z" }, cdp: { ok: true, browser: "Chrome/158.0.1" }, mcp: { connected: true, status: "Connected", version: "0.0.84", cdp: "http://127.0.0.1:9222", outputDir: "/home/alex/.cache/playwright-mcp" }, latest: "0.0.86" };
 let srv: any;
 beforeAll(() => {
@@ -33,7 +34,11 @@ beforeAll(() => {
       if (u.pathname === "/api/state") return J(STATE);
       if (u.pathname.endsWith("/wake")) return J({ pane: "w1:p2" });
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
+      if (u.pathname === "/api/transcribe") return J({ text: "Hallo aus Groq" });
       if (u.pathname === "/api/activity") return J({ entries: [] });
+      if (u.pathname === "/api/settings/voice" && req.method === "GET") return J(VOICE);
+      if (u.pathname === "/api/settings/voice" && req.method === "PUT") return J({ ...VOICE, baseUrl: body.baseUrl, model: body.model, language: body.language, keyHint: body.key ? "sk-n…9999" : VOICE.keyHint, keySource: body.key ? "app" : VOICE.keySource });
+      if (u.pathname === "/api/settings/voice/test") return J({ ok: true, ms: 231 });
       if (u.pathname === "/api/settings/browser") return J(BSTAT);
       if (u.pathname === "/api/settings/browser/mcp") return J({ mcp: { ...BSTAT.mcp, version: body.version, cdp: body.cdp } });
       if (u.pathname === "/api/settings/browser/restart") return J({ ok: true });
@@ -1111,12 +1116,120 @@ test("Browser-Tab: Knopf Tastatur fokussiert das Eingabefeld von Selkies, zweite
   await w.happyDOM.abort(); w.close();
 });
 
+test("Sprachnachricht: Mikrofon nimmt auf, zweites Tippen schickt an /api/transcribe und setzt den Text ins Feld", async () => {
+  const w = await boot();
+  const d = w.document;
+  const tracks: any[] = [];
+  (w as any).navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => { const t = { stopped: false, stop() { this.stopped = true; } }; tracks.push(t); return [t]; } }) };
+  class FakeMR {
+    static isTypeSupported(t: string) { return t === "audio/mp4"; }
+    mimeType = "audio/mp4"; state = "inactive"; ondataavailable: any; onstop: any;
+    start() { this.state = "recording"; }
+    stop() { this.state = "inactive"; this.ondataavailable?.({ data: new (w as any).Blob(["abc"], { type: "audio/mp4" }) }); setTimeout(() => this.onstop?.(), 0); }
+  }
+  (w as any).MediaRecorder = FakeMR;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, voice: true } });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  (d.getElementById("msg") as any).value = "Vorher";
+  calls.length = 0;
+  (d.querySelector("[data-mic]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(d.querySelector("[data-mic]")!.classList.contains("rec")).toBe(true);
+  expect((d.getElementById("msg") as any).placeholder).toContain("Aufnahme");
+  await new Promise(r => setTimeout(r, 800));
+  (d.querySelector("[data-mic]") as any).click();
+  await new Promise(r => setTimeout(r, 150));
+  expect(calls.some(c => c.p === "/api/transcribe" && c.m === "POST")).toBe(true);
+  expect((d.getElementById("msg") as any).value).toBe("Vorher Hallo aus Groq");
+  expect(d.querySelector("[data-mic]")!.classList.contains("rec")).toBe(false);
+  expect(tracks.every(t => t.stopped)).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Sprachnachricht: Senden während der Aufnahme beendet sie, wartet auf den Text und schickt alles zusammen", async () => {
+  const w = await boot();
+  const d = w.document;
+  (w as any).navigator.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) };
+  class FakeMR {
+    static isTypeSupported(t: string) { return t === "audio/mp4"; }
+    mimeType = "audio/mp4"; ondataavailable: any; onstop: any;
+    start() {}
+    stop() { this.ondataavailable?.({ data: new (w as any).Blob(["abc"], { type: "audio/mp4" }) }); setTimeout(() => this.onstop?.(), 0); }
+  }
+  (w as any).MediaRecorder = FakeMR;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, voice: true } });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  (d.getElementById("msg") as any).value = "Vorher";
+  (d.querySelector("[data-mic]") as any).click();
+  await new Promise(r => setTimeout(r, 800));
+  calls.length = 0;
+  (d.querySelector("[data-send]") as any).click();
+  await new Promise(r => setTimeout(r, 200));
+  const order = calls.filter(c => c.p === "/api/transcribe" || c.p === "/api/agents/w1:p2/prompt").map(c => c.p);
+  expect(order).toEqual(["/api/transcribe", "/api/agents/w1:p2/prompt"]);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body).toEqual({ text: "Vorher Hallo aus Groq" });
+  expect((d.getElementById("msg") as any).value).toBe("");
+  expect(d.querySelector("[data-mic]")!.classList.contains("rec")).toBe(false);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("iPhone-App vom Home-Bildschirm: Agent öffnen ändert die Adresse nicht (iOS würde sonst die Mikrofon-Erlaubnis zurücknehmen)", async () => {
+  const w = await boot(w => {
+    Object.defineProperty(w.navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", configurable: true });
+    Object.defineProperty(w.navigator, "standalone", { value: true, configurable: true });
+  });
+  const d = w.document;
+  const before = w.location.href;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(w.location.href).toBe(before);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Im normalen Browser steht der offene Agent weiter in der Adresse", async () => {
+  const w = await boot();
+  (w.document.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(w.location.hash).toBe("#agent-w1-p2");
+  await w.happyDOM.abort(); w.close();
+});
+
 async function openSettings() {
   const w = await boot();
   (w.document.querySelector('[data-tab="settings"]') as any).click();
   await new Promise(r => setTimeout(r, 150));
   return w;
 }
+
+test("Einstellungen Spracheingabe: zeigt Anbieter, Modell und nur den Anfang des Schlüssels, Speichern schickt neuen Schlüssel", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  expect((d.getElementById("vBase") as any).value).toBe("https://api.groq.com/openai/v1");
+  expect((d.getElementById("vModel") as any).value).toBe("whisper-large-v3-turbo");
+  expect((d.getElementById("vKey") as any).value).toBe("");
+  expect((d.getElementById("vKey") as any).placeholder).toContain("gsk_…1234");
+  expect(d.getElementById("voiceGroup")!.textContent).toContain("aus dem Dienst");
+  // Vorlage OpenAI füllt Adresse und Modell
+  (d.querySelector('[data-vpreset="openai"]') as any).click();
+  expect((d.getElementById("vBase") as any).value).toBe("https://api.openai.com/v1");
+  (d.getElementById("vKey") as any).value = "sk-neu-9999";
+  calls.length = 0;
+  (d.querySelector("[data-vsave]") as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  const put = calls.find(c => c.p === "/api/settings/voice" && c.m === "PUT")!;
+  expect(put.body).toEqual({ baseUrl: "https://api.openai.com/v1", model: "whisper-1", language: "de", key: "sk-neu-9999" });
+  expect((d.getElementById("vKey") as any).value).toBe("");
+  expect(d.getElementById("voiceGroup")!.textContent).toContain("aus der App");
+  calls.length = 0;
+  (d.querySelector("[data-vtest]") as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  expect(calls.some(c => c.p === "/api/settings/voice/test")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
 
 test("Einstellungen Browser: Status, Version übernehmen, Neustart erst nach zweitem Tippen", async () => {
   const w = await openSettings();

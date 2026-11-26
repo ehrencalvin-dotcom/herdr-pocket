@@ -521,7 +521,7 @@
     const ok = old.querySelector(".keys"), nk = nc.querySelector(".keys");
     if (ok && nk && ok.innerHTML !== nk.innerHTML) ok.innerHTML = nk.innerHTML;
     const ota = old.querySelector("#msg"), nta = nc.querySelector("#msg");
-    if (ota && nta) ota.placeholder = nta.placeholder;
+    if (ota && nta) { ota.dataset.ph = nta.placeholder; if (!voice && !voiceBusy) ota.placeholder = nta.placeholder; }
     return true;
   }
   function keepComposer(fn) {
@@ -534,7 +534,8 @@
     const kept = fn() === true;
     const nt = $("#msg");
     const key = state.shell ? "s:" + state.shell : state.agent;
-    const mic = document.querySelector("[data-mic]"); if (mic) mic.classList.toggle("rec", !!rec);
+    const mic = document.querySelector("[data-mic]"); if (mic) mic.classList.toggle("rec", !!(rec || voice));
+    if (voice || voiceBusy) markVoice();
     if (nt && key && !kept) { nt.value = drafts[key] || ""; autoGrow(nt); if (hadFocus) { nt.focus(); try { nt.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
     const nfs = $("#feedScroll");
     if (nfs) nfs.scrollTop = atBottom ? nfs.scrollHeight : top;
@@ -591,7 +592,7 @@
           '<div class="inrow">' +
             '<button type="button" class="round" data-photo title="Bild anhängen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="15" rx="3"/><circle cx="9" cy="11" r="2"/><path d="m21 17-5-5-9 8"/></svg></button>' +
             '<div class="msgwrap"><textarea id="msg" rows="1" placeholder="' + (a.status === "blocked" && a.dialog && a.dialog.freeText ? "Eigene Antwort" : "Nachricht") + '"></textarea>' + CLEARX + '</div>' +
-            (IOS_APP ? "" : '<button type="button" class="round" data-mic title="Diktieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>') +
+            (IOS_APP && !S.voice ? "" : '<button type="button" class="round" data-mic title="' + (S.voice ? "Sprachnachricht" : "Diktieren") + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>') +
             SEND +
           '</div>' +
         '</div>', a.id));
@@ -638,6 +639,8 @@
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
       '<div class="gh">Arbeitsspeicher</div>' +
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
+      '<div class="gh">Spracheingabe</div>' +
+      '<div class="group" id="voiceGroup">' + voiceSetHTML() + '</div>' +
       '<div class="gh">Browser (MCP)</div>' +
       '<div class="group" id="browserSetGroup">' + browserSetHTML() + '</div>' +
       '<div class="gh">Dieses Gerät</div>' +
@@ -653,7 +656,23 @@
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
   const integ = { voice: null, browser: null, tts: null, tg: null, store: null };
+  const VPRESET = { groq: ["https://api.groq.com/openai/v1", "whisper-large-v3-turbo"], openai: ["https://api.openai.com/v1", "whisper-1"] };
   const field = (id, label, value, extra) => '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" value="' + esc(value || "") + '" autocomplete="off" autocapitalize="off" spellcheck="false"' + (extra || "") + '></div>';
+  function voiceSetHTML() {
+    const v = integ.voice;
+    if (!v) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const src = v.keySource === "app" ? "aus der App" : v.keySource === "dienst" ? "aus dem Dienst" : "";
+    return '<div class="row col">' +
+      '<div class="lbl">Sprachnachrichten umwandeln<small>' + (v.keyHint ? "Schlüssel " + esc(v.keyHint) + " " + src : "Noch kein Schlüssel, das Mikrofon nutzt das Diktat des Geräts") + '</small></div>' +
+      '<div class="chips"><button type="button" data-vpreset="groq">Groq</button><button type="button" data-vpreset="openai">OpenAI</button></div>' +
+      field("vBase", "Adresse (OpenAI-kompatibel)", v.baseUrl, ' inputmode="url"') +
+      field("vModel", "Modell", v.model) +
+      field("vLang", "Sprache", v.language, ' placeholder="leer: erkennt der Anbieter"') +
+      field("vKey", "API-Schlüssel", "", ' type="password" placeholder="' + esc(v.keyHint ? "gespeichert: " + v.keyHint + ", leer lassen zum Behalten" : "API-Schlüssel") + '"') +
+      '<div class="btnrow"><button type="button" class="btn primary" data-vsave>Speichern</button><button type="button" class="btn" data-vtest>Testen</button>' +
+      (v.keySource === "app" ? '<button type="button" class="btn" data-vclear>App-Schlüssel löschen</button>' : "") + '</div>' +
+    '</div>';
+  }
   function browserSetHTML() {
     const b = integ.browser;
     if (!b) return '<div class="row"><div class="lbl">Lade …</div></div>';
@@ -671,14 +690,30 @@
       '</div>';
   }
   function paintInteg() {
+    const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
     const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
   }
   function loadInteg() {
+    API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
     API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
   }
   const val = id => { const e = $("#" + id); return e ? e.value.trim() : ""; };
+  function saveVoiceSet(extra) {
+    const body = { baseUrl: val("vBase"), model: val("vModel"), language: val("vLang") };
+    const key = val("vKey"); if (key) body.key = key;
+    return API.put("/api/settings/voice", Object.assign(body, extra || {})).then(v => { integ.voice = v; paintInteg(); S.voice = !!v.keyHint; toast("Gespeichert"); });
+  }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.hasAttribute("data-vpreset")) { const p = VPRESET[t.dataset.vpreset]; $("#vBase").value = p[0]; $("#vModel").value = p[1]; return true; }
+    if (t.hasAttribute("data-vsave")) { saveVoiceSet().catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-vclear")) { saveVoiceSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-vtest")) {
+      toast("Teste …");
+      // Ungespeicherte Änderungen zuerst speichern, sonst testet man den alten Stand
+      saveVoiceSet().then(() => API.post("/api/settings/voice/test")).then(r => toast("Klappt (" + r.ms + " ms)"), e => toast(e.message));
+      return true;
+    }
     if (t.hasAttribute("data-blatest")) { $("#bVer").value = integ.browser.latest; return true; }
     if (t.hasAttribute("data-brefresh")) { toast("Prüfe …"); API.get("/api/settings/browser").then(b => { integ.browser = b; paintInteg(); toast("Aktualisiert"); }, e => toast(e.message)); return true; }
     if (t.hasAttribute("data-bsave")) {
@@ -820,15 +855,18 @@
       app.dataset.mview = "main";
       if (t === "activity") loadActivity();
     }
-    try { if (t === "browser") history.replaceState(null, "", "#browser"); else if (location.hash === "#browser") history.replaceState(null, "", "#"); } catch (_) {}
+    if (t === "browser") setHash("#browser"); else if (location.hash === "#browser") setHash("#");
     markTabs(); renderAll();
   }
+  // Offene Ansicht in der Adresse, damit Neuladen und Links passen. Nicht in der iPhone-App vom Home-Bildschirm:
+  // dort nimmt iOS bei jeder Änderung der Adresse die Mikrofon-Erlaubnis zurück (WebKit-Bug 215884).
+  function setHash(h) { if (IOS_APP) return; try { history.replaceState(null, "", h); } catch (_) {} }
   function openAgent(id) {
     if (!byId(id)) { toast("Agent läuft nicht mehr"); return; }
     state.shell = null; state.agent = id; state.view = isClaude(byId(id)) ? "chat" : "term"; state.planOpen = false;
     if (!isListTab(state.tab)) state.tab = state.list;
     markTabs(); app.dataset.mview = "main";
-    try { history.replaceState(null, "", "#agent-" + id.replace(/:/g, "-")); } catch (_) {}
+    setHash("#agent-" + id.replace(/:/g, "-"));
     renderAll(); loadFeed(id);
   }
   function openShell(id) {
@@ -838,7 +876,7 @@
   }
   function goBack() {
     state.agent = null; state.shell = null; app.dataset.mview = "list";
-    try { history.replaceState(null, "", "#"); } catch (_) {}
+    setHash("#");
     renderAll();
   }
 
@@ -1072,8 +1110,12 @@
     refreshState(); loadFeed(id);
   }
   async function send() {
-    const ta = $("#msg"); if (!ta) return;
+    if (!$("#msg")) return;
     const key = state.shell ? "s:" + state.shell : state.agent;
+    // Senden während einer Sprachnachricht: Aufnahme beenden, auf den Text warten und dann alles zusammen schicken
+    const job = voice && voice.key === key ? (voice.stop(), voice.done) : voiceBusy && voiceJob ? voiceJob : null;
+    if (job) { toast("Sprachnachricht wird umgewandelt …"); if (!(await job) || state.agent !== key) return; }
+    const ta = $("#msg"); if (!ta) return;
     if (uploading[key] && uploading[key].length) { toast("Bild lädt noch …"); await Promise.all(uploading[key]); }
     const v = withPaths(key, ta.value.trim()); if (!v) { ta.focus(); return; }
     try {
@@ -1186,9 +1228,66 @@
     } catch (e) { toast(e.message); }
   }
 
+  // Sprachnachricht: im Browser aufnehmen, der Server lässt sie von Groq Whisper abschreiben (wie Riffado).
+  // Tippen startet, nochmal tippen stoppt und wandelt um; der Text kommt ans Ende des Eingabefelds.
+  // voiceJob: laufende Umwandlung, liefert true, wenn der Text im Feld steht (oder nichts gesagt wurde), false bei Fehler
+  let voice = null, voiceBusy = false, voiceFailed = null, voiceJob = null;
+  const fmtSecs = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  function markVoice() {
+    const b = document.querySelector("[data-mic]"); if (b) { b.classList.toggle("rec", !!voice); b.classList.toggle("busy", voiceBusy); }
+    const ta = $("#msg"); if (!ta) return;
+    if (!ta.dataset.ph) ta.dataset.ph = ta.placeholder;
+    ta.placeholder = voice ? "Aufnahme " + fmtSecs(Math.floor((Date.now() - voice.start) / 1000)) + ", nochmal tippen zum Beenden" : voiceBusy ? "Wird in Text umgewandelt …" : voiceFailed && voiceFailed.key === state.agent ? "Umwandeln ging nicht, Mikrofon tippen sendet die Aufnahme nochmal" : ta.dataset.ph;
+  }
+  async function voiceToggle() {
+    if (voice) { voice.stop(); return; }
+    if (voiceBusy) { toast("Die letzte Aufnahme wird noch umgewandelt"); return; }
+    const key = state.agent; if (!key) return;
+    if (voiceFailed && voiceFailed.key === key) { const f = voiceFailed; voiceFailed = null; sendVoice(f.blob, key); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { toast("Aufnehmen geht in diesem Browser nicht"); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    catch (e) { toast(e && e.name === "NotAllowedError" ? "Mikrofon nicht erlaubt (Einstellungen > Safari > Mikrofon)" : "Kein Mikrofon (" + ((e && e.message) || e) + ")"); return; }
+    const type = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm"].find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    let mr;
+    try { mr = new MediaRecorder(stream, type ? { mimeType: type } : undefined); }
+    catch (e) { stream.getTracks().forEach(t => t.stop()); toast("Aufnehmen ging nicht"); return; }
+    const chunks = [];
+    let done;
+    const v = voice = { start: Date.now(), key, done: new Promise(r => { done = r; }), stop: () => { try { mr.stop(); } catch (_) {} } };
+    mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    mr.onstop = () => {
+      clearInterval(v.tick); stream.getTracks().forEach(t => t.stop());
+      if (voice === v) voice = null;
+      const blob = new Blob(chunks, { type: mr.mimeType || type || "audio/webm" });
+      if (Date.now() - v.start < 700 || !blob.size) { markVoice(); toast("Zu kurz, nichts aufgenommen"); done(true); return; }
+      done(sendVoice(blob, key));
+    };
+    v.tick = setInterval(markVoice, 500);
+    try { mr.start(1000); } catch (e) { clearInterval(v.tick); voice = null; stream.getTracks().forEach(t => t.stop()); toast("Aufnehmen ging nicht"); done(true); }
+    markVoice();
+  }
+  function sendVoice(blob, key) {
+    voiceBusy = true; markVoice();
+    const ext = (/(webm|mp4|ogg|wav|mpeg|aac)/.exec(blob.type || "") || [, "mp4"])[1];
+    const form = new FormData(); form.append("audio", blob, "aufnahme." + ext);
+    return voiceJob = API.upload("/api/transcribe", form).then(r => {
+      const text = (r.text || "").trim();
+      if (!text) { toast("Nichts verstanden"); return true; }
+      const add = v => (v ? v.replace(/\s*$/, " ") : "") + text;
+      const ta = $("#msg");
+      if (ta && state.agent === key) { ta.value = add(ta.value); autoGrow(ta); drafts[key] = ta.value; }
+      else drafts[key] = add(drafts[key] || "");
+      store.set("drafts", drafts);
+      return true;
+    }, err => { voiceFailed = { blob, key }; toast(err.message); return false; }).finally(() => { voiceBusy = false; voiceJob = null; markVoice(); });
+  }
+
   // Diktieren über die Spracherkennung des Browsers (iPhone: Apple-Diktat). Tippen startet, nochmal tippen stoppt.
+  // Nur noch ohne Groq-Schlüssel auf dem Server; mit Schlüssel nimmt der Knopf eine Sprachnachricht auf.
   let rec = null, recWatch = 0;
   function dictate(btn) {
+    if (S.voice) { voiceToggle(); return; }
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     const ta = $("#msg");
     if (!ta) return;

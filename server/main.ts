@@ -17,6 +17,8 @@ import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
 import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
+import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
+import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
 import { pinKey, setPin, isPinned } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
@@ -40,6 +42,8 @@ const ORIGIN = CFG.origin;
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
 const MAX_IMG = 25 * 1024 * 1024;
+// Sprachnachrichten: Anbieter aus den Einstellungen der App, sonst Groq mit dem Schlüssel aus dieser Datei (je Anfrage frisch gelesen)
+const GROQ_KEY_FILE = process.env.HERDR_APP_GROQ_KEY_FILE;
 // Befehle für die Browser-Einstellungen (docker, claude, npm): ohne Shell, mit Pfad zu ~/.local/bin und nvm
 const nvmVersions = () => { try { return readdirSync(join(homedir(), ".nvm/versions/node")); } catch { return []; } };
 const TOOL_ENV = { ...process.env, PATH: toolPath(homedir(), process.env.PATH || "/usr/bin:/bin", nvmVersions()) };
@@ -134,7 +138,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: i?.model ?? welcome?.modelId ?? null, effort: i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, usage: usageView(readJson("usage.json", null)) };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
 }
 
 // WebSocket-Verteilung
@@ -423,6 +427,34 @@ async function route(req: Request, url: URL): Promise<Response> {
     const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`);
     await Bun.write(path, f);
     return json({ path });
+  }
+  if (req.method === "POST" && p === "/api/transcribe") {
+    const prov = voiceProvider(STATE_DIR, GROQ_KEY_FILE);
+    if (!prov) return fail(503, "Kein Schlüssel für die Spracheingabe hinterlegt (Einstellungen)");
+    const form = await req.formData().catch(() => null);
+    const f = form?.get("audio");
+    if (!(f instanceof Blob) || !f.size) return fail(400, "Keine Aufnahme");
+    if (f.size > MAX_AUDIO) return fail(413, "Aufnahme ist größer als 25 MB");
+    try { return json({ text: await transcribe(f, prov) }); }
+    catch (e) { if (e instanceof TranscribeError) return fail(e.status, e.message); throw e; }
+  }
+  // Einstellungen: Spracheingabe (Anbieter, Modell, Sprache, Schlüssel)
+  if (req.method === "GET" && p === "/api/settings/voice") return json(voiceView(STATE_DIR, GROQ_KEY_FILE));
+  if (req.method === "PUT" && p === "/api/settings/voice") {
+    try { saveVoice(STATE_DIR, await body()); } catch (e) { if (e instanceof VoiceError) return fail(400, e.message); throw e; }
+    scheduleState();
+    return json(voiceView(STATE_DIR, GROQ_KEY_FILE));
+  }
+  // Probe: eine Sekunde Stille umwandeln lassen, prüft Adresse, Modell und Schlüssel
+  if (req.method === "POST" && p === "/api/settings/voice/test") {
+    const prov = voiceProvider(STATE_DIR, GROQ_KEY_FILE);
+    if (!prov) return fail(400, "Kein Schlüssel hinterlegt");
+    const n = 16000, w = Buffer.alloc(44 + n * 2);
+    w.write("RIFF", 0); w.writeUInt32LE(36 + n * 2, 4); w.write("WAVEfmt ", 8); w.writeUInt32LE(16, 16); w.writeUInt16LE(1, 20); w.writeUInt16LE(1, 22);
+    w.writeUInt32LE(16000, 24); w.writeUInt32LE(32000, 28); w.writeUInt16LE(2, 32); w.writeUInt16LE(16, 34); w.write("data", 36); w.writeUInt32LE(n * 2, 40);
+    const t0 = Date.now();
+    try { await transcribe(new Blob([w], { type: "audio/wav" }), prov); return json({ ok: true, ms: Date.now() - t0 }); }
+    catch (e) { if (e instanceof TranscribeError) return fail(e.status, e.message); throw e; }
   }
   // Einstellungen: Browser-Integration (Chrome-Container, DevTools, MCP-Server in Claude Code)
   if (req.method === "GET" && p === "/api/settings/browser") return json(await browserStatus(run));

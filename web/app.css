@@ -440,6 +440,9 @@ input, textarea, select { font-size: 16px !important; }
 /* Mikrofon während des Diktierens: rot und pulsierend */
 .round.rec { background: #d14343; color: #fff; animation: recpulse 1.2s ease-in-out infinite; }
 @keyframes recpulse { 0%, 100% { box-shadow: 0 0 0 0 rgb(209 67 67 / 0.5); } 50% { box-shadow: 0 0 0 8px rgb(209 67 67 / 0); } }
+/* Sprachnachricht wird umgewandelt */
+.round.busy { color: var(--accent); animation: voicebusy 1s ease-in-out infinite; }
+@keyframes voicebusy { 50% { opacity: 0.4; } }
 /* Tipp des Plugins "You should know" im Chat */
 .tipcard { border: 1px solid color-mix(in srgb, #b58cf0 55%, var(--line)); background: color-mix(in srgb, #b58cf0 10%, var(--surface)); border-radius: var(--r); padding: 12px 14px; display: grid; gap: 8px; }
 .tipcard .tiph { font-size: 12.5px; font-weight: 700; color: #b58cf0; display: flex; gap: 6px; align-items: center; text-transform: uppercase; letter-spacing: 0.04em; }
