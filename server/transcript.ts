@@ -10,7 +10,7 @@ export type FeedItem =
   | { t: "tool"; k: string; a: string; s: "ok" | "run" | "err" }
   | { t: "diff"; f: string; add: number; del: number; lines: string[] };
 export type PlanStep = [string, "done" | "run" | "todo"];
-export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; mode: string | null; changes: FeedItem[]; browserAt: number };
+export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null };
 
 const MAX_DIFF_LINES = 40;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -182,7 +182,10 @@ export function parseTranscript(text: string): SessionInfo {
     plan = [...tasks.values()].map(t => [t.title, t.status === "completed" ? "done" : t.status === "in_progress" ? "run" : "todo"]);
   }
   const pending = queue.filter((c): c is string => !!c && !!c.trim() && !isInternal(c));
-  return { last, pending, feed, plan, subs: openAgents.size, ctx, model, effort, mode, changes: feed.filter(x => x.t === "diff"), browserAt };
+  // Letztes Werkzeug noch ohne Ergebnis (z. B. eine offene Frage): herdr erkennt hochgescrollte Fragen nicht als "wartet"
+  const lastTool = [...feed].reverse().find(x => x.t === "tool") as Extract<FeedItem, { t: "tool" }> | undefined;
+  const openTool = lastTool && lastTool.s === "run" ? lastTool.k : null;
+  return { last, pending, feed, plan, subs: openAgents.size, ctx, model, effort, mode, changes: feed.filter(x => x.t === "diff"), browserAt, openTool };
 }
 
 // Große Verläufe nur ab dem Ende lesen (ab einer Zeilengrenze), damit der Server nicht blockiert

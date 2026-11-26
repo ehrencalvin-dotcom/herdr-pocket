@@ -1,0 +1,26 @@
+
+ ▐▛███▛█   Claude Code v2.1.330
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/src/demo
+
+
+❯ Rufe sofort das Tool AskUserQuestion auf mit zwei Fragen, beide multiSelect true. Frage 1: Welche Farben magst du?
+  Header Farben, Optionen Rot, Gruen, Blau. Frage 2: Welche Obstsorten magst du? Header Obst, Optionen Apfel, Birne,
+  Kirsche. Danach nenne nur die Antworten.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Farben  ☐ Obst  ✔ Submit  →
+
+Welche Farben magst du?
+
+❯ 1. [ ] Rot
+         Die Farbe Rot
+  2. [ ] Grün
+         Die Farbe Grün
+  3. [ ] Blau
+         Die Farbe Blau
+  4. [ ] Type something
+     Next
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel

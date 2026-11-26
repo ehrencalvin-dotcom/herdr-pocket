@@ -232,6 +232,17 @@ test("Ordner-Vertrauen beantworten: mit Pfeiltasten zur Option, dann Enter", asy
   expect(calls.filter(c => c.m === "pane.send_keys").map(c => c.p.keys)).toEqual([["down", "enter"]]);
 });
 
+test("Ordner-Vertrauen automatisch: wählt 'Yes, I trust this folder', andere Dialoge bleiben unberührt", async () => {
+  const trust = await Bun.file(import.meta.dir + "/fixtures/screens/screen-trust.txt").text();
+  const t = fake(() => trust);
+  expect(await new Actions(t.fn as any, () => snap("blocked")).autoTrust("w1:p1")).toBe(true);
+  expect(t.calls.filter(c => c.m === "pane.send_keys").map(c => c.p.keys)).toEqual([["down", "enter"]]);
+  const perm = await Bun.file(import.meta.dir + "/fixtures/screens/screen-bash.txt").text();
+  const p = fake(() => perm);
+  expect(await new Actions(p.fn as any, () => snap("blocked")).autoTrust("w1:p1")).toBe(false);
+  expect(p.calls.filter(c => c.m === "pane.send_keys").length).toBe(0);
+});
+
 test("MCP-Anmeldung: eingefügte Adresse wird getippt und abgeschickt, auch wenn der Agent 'arbeitet'", async () => {
   const auth = await Bun.file(import.meta.dir + "/fixtures/screens/screen-mcp-auth.txt").text();
   const { calls, fn } = fake(() => auth);
@@ -270,4 +281,44 @@ test("startAgent: Startauftrag landet in der Warteschlange, wenn das Terminal bl
   const pane = await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "opus", effort: "high", prompt: "Los geht's" } as any);
   expect(pane).toBe("w1:p9");
   expect(pending).toEqual([["w1:p9", "Los geht's"]]);
+});
+
+const multi = await Bun.file(import.meta.dir + "/fixtures/screens/screen-question-multiselect.txt").text();
+
+test("Mehrfachauswahl absenden: Cursor nach unten bis Submit, dann Enter", async () => {
+  const { calls, fn } = fake(() => multi);
+  const { parseDialog } = await import("../server/prompt.ts");
+  await new Actions(fn as any, () => snap("blocked"), 0).answer("w1:p1", parseDialog(multi)!.hash, "submit");
+  expect(calls.filter(c => c.m === "pane.send_keys").at(-1)).toEqual({ m: "pane.send_keys", p: { pane_id: "w1:p1", keys: ["down", "down", "down", "down", "down", "enter"] } });
+});
+
+test("Absenden bei Einfachauswahl: 400, nichts gesendet", async () => {
+  const { calls, fn } = fake(() => question);
+  const { parseDialog } = await import("../server/prompt.ts");
+  const e: any = await new Actions(fn as any, () => snap("blocked"), 0).answer("w1:p1", parseDialog(question)!.hash, "submit").catch(e => e);
+  expect(e.status).toBe(400);
+  expect(calls.some(c => c.m === "pane.send_keys")).toBe(false);
+});
+
+test("answerText bei Mehrfachauswahl: Cursor zur Freitext-Zeile, Text tippen, kein Enter", async () => {
+  const { calls, fn } = fake(() => multi);
+  const { parseDialog } = await import("../server/prompt.ts");
+  await new Actions(fn as any, () => snap("blocked"), 0).answerText("w1:p1", parseDialog(multi)!.hash, "Lila");
+  const sent = calls.filter(c => c.m === "pane.send_keys" || c.m === "pane.send_input");
+  expect(sent).toEqual([
+    { m: "pane.send_keys", p: { pane_id: "w1:p1", keys: ["down", "down", "down", "down"] } },
+    { m: "pane.send_input", p: { pane_id: "w1:p1", text: "Lila", keys: [] } },
+  ]);
+});
+
+test("Hochgescrollte Frage: erst Strg+Ende schicken, sonst verschluckt Claude die erste Taste", async () => {
+  const behind = await Bun.file(import.meta.dir + "/fixtures/screens/screen-question-multiselect-behind.txt").text();
+  const { calls, fn } = fake(() => behind);
+  const { parseDialog } = await import("../server/prompt.ts");
+  await new Actions(fn as any, () => snap("blocked"), 0).answer("w1:p1", parseDialog(behind)!.hash, 2);
+  const sent = calls.filter(c => c.m === "pane.send_keys" || c.m === "pane.send_input");
+  expect(sent).toEqual([
+    { m: "pane.send_input", p: { pane_id: "w1:p1", text: "\x1b[1;5F", keys: [] } },
+    { m: "pane.send_keys", p: { pane_id: "w1:p1", keys: ["2"] } },
+  ]);
 });

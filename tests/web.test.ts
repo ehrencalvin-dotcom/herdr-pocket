@@ -33,6 +33,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
       if (u.pathname === "/api/activity") return J({ entries: [] });
       if (u.pathname === "/api/settings") return J({ notify: { blocked: true, done: true, working: false }, quiet: true });
+      if (u.pathname.endsWith("/feed") && withWelcome) return J({ feed: [], screen: " ▐▛███▛█   Claude Code v2.1.330\n reflect · roher Text", dialog: null, pending: [] });
       if (u.pathname.endsWith("/feed") && withBrowserFeed) return J({ feed: [{ t: "user", v: "Such was" }, { t: "tool", k: "mcp__claude-in-chrome__navigate", a: "https://example.org", s: "ok" }, { t: "tool", k: "Bash", a: "ls", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: null, pending: [] });
       if (u.pathname.endsWith("/feed") && withCompact) return J({ feed: [{ t: "user", v: "Vorher" }, { t: "compact", trigger: "auto", v: "Summary:\n1. **Ziel:** App bauen" }, { t: "user", v: "Weiter" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
@@ -74,6 +75,7 @@ let blockSend = false;
 let tipNow: any = null;
 let withCompact = false;
 let withBrowserFeed = false;
+let withWelcome = false;
 const TIP = { tag: "Heads up", line: "Die Grenze verschiebt Stufe 2 auf Tag 9.", explanation: "**Kürzere Abwesenheit**\n* Bisher 6 Stunden.\n* Jetzt 2 Stunden.", options: [{ key: "1", label: "Understood" }, { key: "2", label: "Chat in main session" }, { key: "0", label: "Dismiss" }] };
 function ev2(w: any, file: any) {
   const ev = new w.Event("paste", { bubbles: true, cancelable: true });
@@ -974,6 +976,51 @@ test("Desktop: Browser steht beschriftet neben Agents und Spaces und ist dort au
   await w.happyDOM.abort(); w.close();
 });
 
+test("Freigabe mit Countdown: Uhr läuft lokal herunter, in Karte und Liste", async () => {
+  const a = STATE.agents[0] as any, old = a.dialog;
+  a.dialog = { hash: "cd00000000000000", kind: "permission", title: "", question: "Do you want to proceed?", detail: "npm run deploy", options: ["Yes", "No"], descs: ["", ""], freeText: null, autoBlock: 38, deny: 2 };
+  try {
+    const w = await boot();
+    const d = w.document;
+    expect(d.querySelector('.card[data-agent="w1:p1"] .autoblock')!.textContent).toContain("0:38");
+    (d.querySelector('[data-agent="w1:p1"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const cd = d.querySelector(".feed .perm .autoblock") as any;
+    expect(cd.textContent).toContain("automatisch abgelehnt");
+    expect(cd.textContent).toContain("0:38");
+    await new Promise(r => setTimeout(r, 2100));
+    expect((d.querySelector(".feed .perm .autoblock") as any).textContent).not.toContain("0:38");
+    await w.happyDOM.abort(); w.close();
+  } finally { a.dialog = old; }
+});
+
+test("Mehrfachauswahl: Kästchen, Absenden-Knopf, Umschalten bei gleichem Hash wird neu gezeichnet", async () => {
+  const a = STATE.agents[0] as any, old = a.dialog;
+  const dlg = { hash: "msel000000000000", kind: "question", title: "Farben", question: "Welche Farben magst du?", detail: "", options: ["Rot", "Gruen", "Blau", "Type something", "Chat about this"], descs: ["Warm", "Frisch", "Ruhig", "", ""], freeText: 4,
+    multi: true, checked: [false, true, false, false, false], submitAt: 4, cursor: 1, tabs: [{ label: "Farben", done: true }], step: 0 };
+  a.dialog = dlg;
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p1"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const card = () => d.querySelector(".feed .perm.ask-q") as any;
+    const on = () => [...card().querySelectorAll("button[data-opt].on")].map((x: any) => x.dataset.opt);
+    expect(on()).toEqual(["2"]);
+    expect(card().textContent).not.toContain("Type something");
+    const sub = card().querySelector('button[data-opt="submit"]');
+    expect(sub.textContent).toContain("Auswahl absenden");
+    FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map((x: any) => x.id === "w1:p1" ? { ...x, dialog: { ...dlg, checked: [true, true, false, false, false] } } : x) } });
+    await new Promise(r => setTimeout(r, 800));
+    expect(on()).toEqual(["1", "2"]);
+    calls.length = 0;
+    card().querySelector('button[data-opt="submit"]').click();
+    await new Promise(r => setTimeout(r, 50));
+    expect(calls.find(c => c.p.endsWith("/answer"))?.body).toEqual({ hash: "msel000000000000", option: "submit" });
+    await w.happyDOM.abort(); w.close();
+  } finally { a.dialog = old; }
+});
+
 test("Agent arbeitet und der Chat wird neu gezeichnet: das Eingabefeld bleibt dasselbe Element und behält den Fokus (iOS-Tastatur bleibt offen)", async () => {
   const w = await boot();
   const d = w.document;
@@ -996,4 +1043,28 @@ test("Agent arbeitet und der Chat wird neu gezeichnet: das Eingabefeld bleibt da
   await new Promise(r => setTimeout(r, 120));
   expect(d.getElementById("msg") === ta).toBe(false);
   await w.happyDOM.abort(); w.close();
+});
+
+test("Neue Sitzung ohne Nachricht: aufgeräumte Startkarte statt Terminaltext, Modell aus dem Startbildschirm", async () => {
+  withWelcome = true;
+  try {
+    const w = await boot();
+    const d = w.document;
+    const W = { version: "2.1.330", model: "Haiku 5.5", modelId: "claude-haiku-5-5", effort: "low", plan: "Claude Ultra", cwd: "~/src/neu" };
+    const next = { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "idle", title: "", project: "neu", cwd: "/home/alex/src/neu", hasHistory: false, welcome: W, model: "claude-haiku-5-5", effort: "low", plan: [], subs: 0, usage: null } : a) };
+    FakeWS.last!.push({ type: "state", data: next });
+    await new Promise(r => setTimeout(r, 30));
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 150));
+    const card = d.querySelector(".welcomecard")!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain("neu");
+    expect(card.textContent).toContain("Haiku 5.5");
+    expect(card.textContent).toContain("Claude Code 2.1.330");
+    expect(card.textContent).toContain("erste Nachricht");
+    expect(d.querySelector(".screenfeed")).toBeNull();
+    expect(d.querySelector(".feed")!.textContent).not.toContain("reflect");
+    expect(d.querySelector(".dhead b")!.textContent).toBe("neu");
+    await w.happyDOM.abort(); w.close();
+  } finally { withWelcome = false; }
 });

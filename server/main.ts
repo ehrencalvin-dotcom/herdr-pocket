@@ -18,7 +18,7 @@ import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
 import { pinKey, setPin, isPinned } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
-import { parseAuth, parsePanel, parseSpinner } from "./prompt.ts";
+import { parseAuth, parsePanel, parseSpinner, parseWelcome, type Welcome } from "./prompt.ts";
 import { listCommands, type Cmd } from "./commands.ts";
 import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings } from "./store.ts";
 import { call } from "./herdr.ts";
@@ -80,17 +80,33 @@ function tipMtimeNow() { try { return TIP_FILE ? statSync(TIP_FILE).mtimeMs : 0;
 const readVisible = async (id: string): Promise<string> => (await call("pane.read", { pane_id: id, source: "visible" }).catch(() => null))?.read?.text ?? "";
 
 const cmdCache = new Map<string, { at: number; list: Cmd[] }>();
+// Startbildschirm neuer Claude-Sitzungen (noch kein Verlauf): Modell und Effort stehen nur dort, 10 s zwischengespeichert
+const welcomeCache = new Map<string, { at: number; w: Welcome | null }>();
+async function welcomeOf(id: string): Promise<Welcome | null> {
+  const c = welcomeCache.get(id);
+  if (c && Date.now() - c.at < 10_000) return c.w;
+  const w = parseWelcome(await readVisible(id));
+  welcomeCache.set(id, { at: Date.now(), w });
+  return w;
+}
+// Fenstertitel "Claude Code" sagt nichts, dann lieber den Projektnamen zeigen
+const plainTitle = (t: string) => /^[^\p{L}]*claude( code)?[^\p{L}]*$/iu.test(t) ? "" : t;
 async function stateJson() {
   const s = poller.snapshot;
-  const agents = await Promise.all(s.agents.map(async a => {
+  const agents = await Promise.all(s.agents.map(async (a: Agent) => {
     const i = await session(a);
-    const dialog = a.status === "blocked" ? await actions.dialog(a.id).catch(() => null) : null;
+    // Hochgescrollte Frage: herdr meldet "fertig", im Verlauf ist das Werkzeug aber noch offen. Dann selbst nachsehen.
+    const hidden = a.status !== "blocked" && a.status !== "working" && !!i?.openTool;
+    if (hidden) maybeBlocked.add(a.id); else maybeBlocked.delete(a.id);
+    const dialog = a.status === "blocked" || hidden ? await actions.dialog(a.id).catch(() => null) : null;
+    if (hidden && dialog) a = { ...a, status: "blocked" };
     const tip = tipInfo(TIP_FILE, a.sessionId);
     const lastActive = i?.last || mtimeOf(a) || null;
     // Token-Verbrauch der Sitzung samt Subagents; liest nur, was seit dem letzten Mal dazugekommen ist
     const tp = a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
+    const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
-    return { ...a, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: i?.model ?? null, effort: i?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
+    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: i?.model ?? welcome?.modelId ?? null, effort: i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
   return { ...s, agents, browser: !!BROWSER, usage: usageView(readJson("usage.json", null)) };
 }
@@ -113,15 +129,23 @@ function scheduleState() {
 poller.addEventListener("snapshot", scheduleState);
 // Wartende Agents: ändert sich die Frage ohne Statuswechsel (Teilfragen), sofort neu verteilen
 const dialogWatch = new DialogWatch();
+// Agents, bei denen herdr nicht "wartet" meldet, aber ein Werkzeug offen ist (siehe stateJson)
+const maybeBlocked = new Set<string>();
 let dialogBusy = false;
+const trusted = new Set<string>();
 setInterval(async () => {
   if (dialogBusy) return; dialogBusy = true;
   try {
-    const blocked = poller.snapshot.agents.filter(a => a.status === "blocked");
+    const blocked = poller.snapshot.agents.filter(a => a.status === "blocked" || maybeBlocked.has(a.id));
     dialogWatch.keepOnly(blocked.map(a => a.id));
     let changed = false;
     for (const a of blocked) {
       const d = await actions.dialog(a.id).catch(() => null);
+      // Ordner-Vertrauen nicht erst nachfragen: sofort bestätigen (ein Versuch je Frage)
+      if (d && d.kind === "trust" && !trusted.has(a.id + d.hash)) {
+        trusted.add(a.id + d.hash);
+        if (await actions.autoTrust(a.id).catch(() => false)) { console.log("Ordner-Vertrauen bestätigt:", a.id, d.detail); changed = true; continue; }
+      }
       if (dialogWatch.update(a.id, d ? d.hash : null)) { changed = true; broadcast({ type: "feed", pane: a.id }); }
     }
     if (changed) scheduleState();
@@ -178,11 +202,16 @@ async function route(req: Request, url: URL): Promise<Response> {
 
   if (req.method === "GET" && p === "/api/state") return json(await stateJson());
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/feed$/))) {
-    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const a0 = agentOf(r[1]); if (!a0) return fail(404, "Agent nicht gefunden");
+    let a: Agent = a0;
     const i = await session(a);
     let screen: string | null = null;
     if (!i) screen = (await call("pane.read", { pane_id: a.id, source: "recent", lines: 80 }).catch(() => null))?.read?.text ?? null;
-    const dialog = a.status === "blocked" ? await actions.dialog(a.id).catch(() => null) : null;
+    // Hochgescrollte Frage: herdr meldet "fertig", im Verlauf ist das Werkzeug aber noch offen. Dann selbst nachsehen.
+    const hidden = a.status !== "blocked" && a.status !== "working" && !!i?.openTool;
+    if (hidden) maybeBlocked.add(a.id); else maybeBlocked.delete(a.id);
+    const dialog = a.status === "blocked" || hidden ? await actions.dialog(a.id).catch(() => null) : null;
+    if (hidden && dialog) a = { ...a, status: "blocked" };
     // Tipp-Optionen stehen nur auf dem Bildschirm (ändern sich z. B. nach "Learn more")
     const tipInfoNow = tipInfo(TIP_FILE, a.sessionId);
     const visible = await readVisible(a.id);
@@ -250,7 +279,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/answer$/))) {
     const b = await body();
     if (typeof b.text === "string") { await actions.answerText(r[1], String(b.hash || ""), b.text); setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500); return json({ ok: true }); }
-    await actions.answer(r[1], String(b.hash || ""), b.option === "esc" ? "esc" : Number(b.option));
+    await actions.answer(r[1], String(b.hash || ""), b.option === "esc" || b.option === "submit" ? b.option : Number(b.option));
     setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500);
     return json({ ok: true });
   }

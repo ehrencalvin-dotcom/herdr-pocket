@@ -152,3 +152,99 @@ test("Einzelne Frage: Reiter oben ist der Titel, keine Reiterliste", async () =>
   expect(d.question).toBe("Testfrage 2: Welche Farbe soll der Senden-Knopf haben?");
   expect(d.tabs).toBeUndefined();
 });
+
+test("Freigabe mit Countdown: gleicher Dialog trotz tickender Uhr, Optionen ohne Scroll-Hinweis", async () => {
+  const s = await read("screen-bash-countdown.txt");
+  const a = parseDialog(s)!, b = parseDialog(s.replace("0:38", "0:37"))!;
+  expect(a.kind).toBe("permission");
+  expect(a.hash).toBe(b.hash);
+  expect(a.options).toEqual(["Yes", "No"]);
+  expect(a.question).toBe("Do you want to proceed?");
+  expect(a.detail).not.toContain("automatically block");
+  expect(a.detail).toContain("Claude Code can't be sure");
+  expect(a.autoBlock).toBe(38);
+  // Oberer Teil ist weggescrollt: die erste sichtbare Zeile ist kein Titel
+  expect(a.title).toBe("");
+  expect(a.detail.split("\n")[0]).toContain("ol { margin: 46px");
+});
+
+test("Mehrfachauswahl: Kästchen werden zu checked, Submit ist keine Beschreibung, Hash bleibt beim Umschalten gleich", async () => {
+  const s = await read("screen-question-multiselect.txt");
+  const d = parseDialog(s)!;
+  expect(d.kind).toBe("question");
+  expect(d.multi).toBe(true);
+  expect(d.options.slice(0, 5)).toEqual(["Rot", "Gruen", "Blau", "Gelb", "Type something"]);
+  expect(d.checked!.slice(0, 5)).toEqual([false, true, false, false, false]);
+  expect(d.descs[4]).toBe("");
+  expect(d.freeText).toBe(5);
+  expect(d.submitAt).toBe(5);
+  expect(d.cursor).toBe(1);
+  expect(d.title).toBe("Farben");
+  const off = parseDialog(s.replace("[✔] Gruen", "[ ] Gruen").replace("☒ Farben", "☐ Farben"))!;
+  expect(off.checked![1]).toBe(false);
+  expect(off.hash).toBe(d.hash);
+});
+
+test("Mehrfachauswahl: Cursor auf Submit und eigener Text in der Freitext-Zeile", async () => {
+  const s = (await read("screen-question-multiselect.txt")).replace("❯ 1. [ ] Rot", "  1. [ ] Rot").replace("  5. [ ] Type something", "  5. [✔] Lila").replace("     Submit", "❯    Submit");
+  const d = parseDialog(s)!;
+  expect(d.cursor).toBe(0);
+  expect(d.options[4]).toBe("Lila");
+  expect(d.checked![4]).toBe(true);
+  expect(d.freeText).toBe(5);
+});
+
+test("Einfachauswahl hat kein multi", async () => {
+  const d = parseDialog(await read("screen-question.txt"))!;
+  expect(d.multi).toBeUndefined();
+});
+
+test("Mehrfachauswahl mit Teilfragen: Zeile heißt Next statt Submit", async () => {
+  const d = parseDialog(await read("screen-question-multiselect-next.txt"))!;
+  expect(d.multi).toBe(true);
+  expect(d.submitAt).toBe(4);
+  expect(d.freeText).toBe(4);
+  expect(d.descs[3]).toBe("");
+  expect(d.tabs!.map(t => t.label)).toEqual(["Farben", "Obst"]);
+  expect(d.step).toBe(0);
+});
+
+test("markCurrentTab: farbig hinterlegter Reiter bekommt ein Zeichen, Teilfrage richtig erkannt", async () => {
+  const { markCurrentTab } = await import("../server/prompt.ts");
+  const text = (await read("screen-question-multiselect-next.txt")).replace("☐ Farben", "☒ Farben");
+  const row = (cur: string) => "\x1b[0m\x1b[38;2;153;153;153m← \x1b[0m" + ["☒ Farben", "☐ Obst", "✔ Submit"].map(t => t === cur ? "\x1b[38;2;0;0;0m\x1b[48;2;177;185;249m " + t + "  \x1b[0m" : t + "  ").join("") + "→\r";
+  // Farben ist angehakt, aber noch dran: ohne Markierung hielte man Obst für dran
+  expect(parseDialog(text)!.step).toBe(1);
+  const d = parseDialog(markCurrentTab(text, "x\n" + row("☒ Farben") + "\ny"))!;
+  expect(d.step).toBe(0);
+  expect(d.title).toBe("Farben");
+  expect(d.tabs!.map(t => t.label)).toEqual(["Farben", "Obst"]);
+  const d2 = parseDialog(markCurrentTab(text, row("☐ Obst")))!;
+  expect(d2.step).toBe(1);
+  expect(markCurrentTab(text, "ohne Reiter")).toBe(text);
+});
+
+test("Frage hochgescrollt (Waiting for your answer statt Fußzeile): trotzdem erkannt, behind gesetzt", async () => {
+  const s = await read("screen-question-multiselect-behind.txt");
+  const d = parseDialog(s)!;
+  expect(d.kind).toBe("question");
+  expect(d.multi).toBe(true);
+  expect(d.behind).toBe(true);
+  expect(d.submitAt).toBe(4);
+  expect(d.options).toEqual(["Rot", "Grün", "Blau", "Type something"]);
+  // Variante: Hinweis steht hinten in der Submit-Zeile, Linie darunter fehlt
+  const lines = s.trimEnd().split("\n");
+  const v = lines.slice(0, -1).join("\n").replace(/^(\s*Submit)\s*$/m, "$1                               Waiting for your answer (ctrl+End) ↓");
+  const d2 = parseDialog(v)!;
+  expect(d2.behind).toBe(true);
+  expect(d2.submitAt).toBe(4);
+  expect(d2.hash).toBe(d.hash);
+});
+
+test("parseWelcome: Version, Modell, Effort, Abo und Ordner aus dem Startbildschirm von Claude Code", async () => {
+  const { parseWelcome } = await import("../server/prompt.ts");
+  const s = await Bun.file(import.meta.dir + "/fixtures/screens/screen-welcome.txt").text();
+  expect(parseWelcome(s)).toEqual({ version: "2.1.330", model: "Haiku 5.5", modelId: "claude-haiku-5-5", effort: "low", plan: "Claude Ultra", cwd: "~/src/zz-herdr-testprojekt" });
+  expect(parseWelcome(s.replace("Haiku 5.5 with low effort · Claude Ultra", "Opus 5.5 · API Usage Billing"))).toMatchObject({ model: "Opus 5.5", modelId: "claude-opus-5-5", effort: null, plan: "API Usage Billing" });
+  expect(parseWelcome("Normaler Bildschirm ohne Logo")).toBeNull();
+});

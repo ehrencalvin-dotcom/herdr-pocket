@@ -155,6 +155,11 @@ svg { display: block; }
 .perm .opts button { text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; }
 .perm .opts button kbd { font-family: var(--font-mono); font-size: 12px; background: var(--surface-2); border-radius: 6px; padding: 1px 7px; color: var(--muted); }
 .perm .opts button:first-child { border-color: var(--accent); }
+.perm .opts.multi button:first-child { border-color: var(--line); }
+.perm .opts.multi button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.perm .opts.multi button kbd { font-size: 16px; padding: 0 4px; background: none; }
+.perm .opts.multi button.on kbd { color: var(--accent); }
+.perm.ask-q .opts button.primary { justify-content: center; text-align: center; font-weight: 600; background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .msg-user.pending { opacity: 0.6; outline: 1px dashed currentColor; outline-offset: -1px; }
 .msg-user.pending small { display: block; margin-top: 4px; font-size: 12px; opacity: 0.85; }
 .thinking { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--working); font-size: 14px; font-weight: 500; }
@@ -578,3 +583,15 @@ input, textarea, select { font-size: 16px !important; }
   .app[data-tab="browser"] #p-list { display: flex; }
   #p-browser { grid-column: 2 / -1; }
 }
+/* Countdown bis zur automatischen Ablehnung */
+.autoblock { font-size: 13px; color: var(--blocked); margin: 8px 0 2px; }
+.autoblock .cd { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Startkarte einer neuen Sitzung ohne Nachricht */
+.welcomecard { margin: 12px auto; max-width: 420px; display: grid; justify-items: center; gap: 6px; text-align: center; padding: 16px 16px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.welcomecard b { font-size: 18px; }
+.welcomecard small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.welcomecard .wmeta { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
+.welcomecard .wmeta span { font-size: 12.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); }
+.welcomecard p { margin: 6px 0 0; }
+.welcomecard .wver { font-size: 12px; }

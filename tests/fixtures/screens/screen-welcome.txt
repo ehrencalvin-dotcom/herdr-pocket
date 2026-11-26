@@ -1,0 +1,38 @@
+
+ ▐▛███▛█   Claude Code v2.1.330
+▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra
+ ▝▝   ▝▝   ~/src/zz-herdr-testprojekt
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+reflect · "Example learned rule"
+[ Save to ~/.claude/CLAUDE.md ] [ This repo instead ] [ Edit ] [ Skip ]
+reflect · "Example learned rule"
+[ Save to ~/.claude/CLAUDE.md ] [ This repo instead ] [ Edit ] [ Skip ]
+reflect · +3 more · /reflect-queue
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Try "create a util logging.py that…"
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ⏸ manual mode on

@@ -1,0 +1,23 @@
+● Ich baue die Folien.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ │ ol { margin: 46px 0 0; padding: 0; list-style: none; counter-reset: c; display: grid; gap: 26px }
+ │ ol li { counter-increment: c; font-size: 34px; font-weight: 600; line-height: 1.3; padding-left: 76px; position:
+ relative }
+   .gh { position: absolute; bottom: 90px; left: 90px; font-size: 30px; font-weight: 600; color: #e7e9ef }
+ </style></head><body>${S.join("")}</body></html>`;
+ (async () => {
+   await b.close();
+ })().catch(e => { console.error(e); process.exit(1); });
+ EOF
+ O=$HOME/bilder/linkedin; node $S/li/slides.cjs $S/li $R $O && ls -la $O | awk '{print $5, $9}'
+ Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal.
+ Read the command, and don't go ahead if you can't tell what it does.
+ ⚠ Claude Code will automatically block this request in 0:38, to avoid holding up an unattended session
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+                                                                                                    ↑ 83 more lines
+
+ Esc to cancel · Tab to amend · ctrl+e to explain

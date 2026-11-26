@@ -4,7 +4,12 @@ import { createHash } from "crypto";
 // kind: "permission" = Freigabe (Bash, Write ...), "question" = Auswahlfrage von Claude (AskUserQuestion)
 // descs: Beschreibung je Option (nur bei Fragen), freeText: Nummer der Option "Type something." oder null
 // "trust" = Ordner-Vertrauen beim ersten Start in einem Ordner: Optionen ohne Nummern, Auswahl per Pfeiltasten ab cursor
-export type Dialog = { hash: string; kind: "permission" | "question" | "trust"; title: string; question: string; detail: string; options: string[]; descs: string[]; freeText: number | null; cursor?: number; tabs?: { label: string; done: boolean }[]; step?: number };
+export type Dialog = { hash: string; kind: "permission" | "question" | "trust"; title: string; question: string; detail: string; options: string[]; descs: string[]; freeText: number | null; cursor?: number; tabs?: { label: string; done: boolean }[]; step?: number; autoBlock?: number;
+  // Mehrfachauswahl (multiSelect): Ziffern schalten Kästchen um, "Submit" (bei Teilfragen "Next") steht ohne Nummer hinter Option submitAt.
+  // cursor: Option mit ❯, 0 = auf "Submit"
+  multi?: boolean; checked?: boolean[]; submitAt?: number;
+  // behind: Claude hat die Ansicht hochgescrollt ("Waiting for your answer (ctrl+End) ↓"), die erste Taste würde nur zurückscrollen
+  behind?: boolean };
 
 const OPTION = /^\s*(?:❯\s*)?(\d+)\.\s+(.*\S)\s*$/;
 const RULE = /^\s*[─━]{10,}\s*$/;
@@ -14,6 +19,14 @@ const QFOOTER = /Enter to select/;
 const REVIEW = /^\s*Review your answers\s*$/;
 const TABS = /^\s*←.*Submit.*→\s*$/;
 const FREE = /^Type something\.?$/i;
+const BOX = /^\[([ ✔✓x×])\]\s+/;
+const SUBMIT_ROW = /^\s*(❯\s*)?(Submit|Next)\s*$/;
+// Countdown bei unbeaufsichtigten Sitzungen, ändert sich jede Sekunde und darf den Dialog deshalb nicht verändern
+const AUTOBLOCK = /automatically (?:block|deny|reject)s? this request in (\d+):(\d\d)/i;
+// Scroll-Hinweis bei langen Dialogen ("↑ 83 more lines"), eigene Zeile oder am Zeilenende
+const SCROLLHINT = /\s*[↑↓]\s*\d+ more lines?\s*$/;
+// Neue Ausgabe während einer offenen Frage: Claude scrollt die Ansicht, die Fußzeile fehlt dann
+const BEHIND = /\s*Waiting for your answer \(ctrl\+End\) ↓\s*/;
 
 // Ordner-Vertrauen: "Accessing workspace:", Pfad, zwei Optionen ohne Nummern, "Enter to confirm"
 function parseTrust(lines: string[]): Dialog | null {
@@ -32,8 +45,32 @@ function parseTrust(lines: string[]): Dialog | null {
   return { hash, kind: "trust", title: "", question: "Diesem Ordner vertrauen?", detail, options, descs: ["", ""], freeText: null, cursor };
 }
 
+// Reiterzeile bei Teilfragen: welcher Reiter dran ist, zeigt das Terminal nur mit Hintergrundfarbe.
+// Aus der ANSI-Fassung den hinterlegten Reiter suchen und im reinen Text mit "▸" davor markieren.
+const ESC_SEQ = /\x1b\[[0-9;?]*[A-Za-z]/g;
+export function markCurrentTab(text: string, ansi: string): string {
+  const row = ansi.split("\n").find(l => TABS.test(l.replace(ESC_SEQ, "").replace(/\r$/, "")));
+  if (!row) return text;
+  const seg = [...row.matchAll(/\x1b\[[0-9;]*\b48;[0-9;]*m([^\x1b]*)/g)].map(m => m[1].trim()).find(t => /^[☐☒✔✓■□]\s*\S/.test(t));
+  if (!seg) return text;
+  return text.split("\n").map(l => (TABS.test(l) && l.includes(seg) ? l.replace(seg, "▸" + seg) : l)).join("\n");
+}
+
 export function parseDialog(screen: string): Dialog | null {
-  const lines = screen.split("\n");
+  let autoBlock: number | undefined, scrolled = false, behind = false;
+  const lines = screen.split("\n").flatMap(l => {
+    if (BEHIND.test(l)) {
+      behind = true;
+      const rest = l.replace(BEHIND, " ");
+      // Hinweis mitten in der Linie: bleibt eine Linie; hinten an einer Zeile: nur den Hinweis weg
+      if (/^[\s─━]*$/.test(rest)) return rest.trim() ? ["─".repeat(20)] : [];
+      l = rest.replace(/\s+$/, "");
+    }
+    const m = l.match(AUTOBLOCK);
+    if (m) { autoBlock = Number(m[1]) * 60 + Number(m[2]); return []; }
+    if (SCROLLHINT.test(l)) { scrolled = true; const rest = l.replace(SCROLLHINT, ""); return rest.trim() ? [rest] : []; }
+    return [l];
+  });
   const trust = parseTrust(lines);
   if (trust) return trust;
   // Letzte Option "1." suchen, von dort die Optionen einsammeln
@@ -46,7 +83,8 @@ export function parseDialog(screen: string): Dialog | null {
   let footerAt = lines.findIndex((l, k) => k > first && FOOTER.test(l));
   // Bestätigungsseite nach mehreren Teilfragen: keine Fußzeile, aber "Review your answers" und die Reiterzeile mit Submit
   let review = false;
-  if (footerAt < 0) {
+  if (footerAt < 0 && behind) footerAt = lines.length;
+  else if (footerAt < 0) {
     let top0 = first - 1;
     while (top0 >= 0 && !RULE.test(lines[top0])) top0--;
     const above = lines.slice(top0 + 1, first);
@@ -54,11 +92,16 @@ export function parseDialog(screen: string): Dialog | null {
     review = true;
     footerAt = lines.length;
   }
-  const kind: Dialog["kind"] = review || QFOOTER.test(lines[footerAt] || "") ? "question" : "permission";
+  // Ohne Fußzeile (hochgescrollt): Frage, wenn es Kästchen oder "Type something" gibt
+  const looksQuestion = behind && footerAt === lines.length && lines.slice(first).some(l => { const m = l.match(OPTION); return !!m && (BOX.test(m[2]) || FREE.test(m[2])); });
+  const kind: Dialog["kind"] = review || looksQuestion || QFOOTER.test(lines[footerAt] || "") ? "question" : "permission";
   const options: string[] = [];
   const descs: string[] = [];
+  let submitAt = 0, cursor = 0, onSubmit = false;
   for (let i = first; i < footerAt; i++) {
     const l = lines[i];
+    if (kind === "question" && options.length && SUBMIT_ROW.test(l)) { submitAt = options.length; onSubmit = /❯/.test(l); continue; }
+    if (/^\s*❯\s*\d+\./.test(l)) cursor = options.length + 1;
     // Bei Fragen trennt eine Linie "Type something." von "Chat about this": weiterlesen, wenn danach die nächste Nummer kommt
     if (RULE.test(l)) {
       const next = lines.slice(i + 1, footerAt).find(x => x.trim());
@@ -75,6 +118,11 @@ export function parseDialog(screen: string): Dialog | null {
     }
   }
   if (options.length < 2) return null;
+  // Mehrfachauswahl: "[ ] Rot" / "[✔] Gruen"; der Zustand gehört nicht in den Hash, damit Umschalten keinen neuen Dialog macht
+  const boxed = options.map(o => o.match(BOX));
+  const multi = kind === "question" && boxed.filter(Boolean).length >= 2;
+  const checked = boxed.map(b => !!b && b[1] !== " ");
+  if (multi) boxed.forEach((b, k) => { if (b) options[k] = options[k].slice(b[0].length); });
 
   // Block über den Optionen bis zur letzten durchgezogenen Linie
   let top = first - 1;
@@ -82,15 +130,19 @@ export function parseDialog(screen: string): Dialog | null {
   const block = lines.slice(top + 1, first).map(l => l.trim()).filter(Boolean);
   let question = block.length ? block[block.length - 1] : "";
   // Fragen haben oben einen Reiter wie "☐ Test"
-  let title = block[0] && block[0] !== question ? block[0].replace(/^[☐☒✔✓■□]\s*/, "") : "";
+  let title = block[0] && block[0] !== question ? block[0].replace(/^▸?[☐☒✔✓■□]\s*/, "") : "";
   // Mehrere Teilfragen: Reiterzeile "← ☒ Codex ☐ Conda-Envs ✔ Submit →"; beantwortete sind abgehakt, die erste offene ist dran
   let tabs: { label: string; done: boolean }[] | undefined, step: number | undefined;
   if (kind === "question" && block[0] && TABS.test(block[0])) {
-    tabs = [...block[0].matchAll(/([☐☒✔✓■□])\s*(.+?)(?=\s+[☐☒✔✓■□]|\s*→)/g)]
-      .map(m => ({ label: m[2].trim(), done: m[1] !== "☐" && m[1] !== "□" }))
+    const found = [...block[0].matchAll(/(▸?)([☐☒✔✓■□])\s*(.+?)(?=\s+▸?[☐☒✔✓■□]|\s*→)/g)]
+      .map(m => ({ label: m[3].trim(), done: m[2] !== "☐" && m[2] !== "□", cur: !!m[1] }))
       .filter(t => t.label !== "Submit");
+    tabs = found.map(({ label, done }) => ({ label, done }));
+    // Der aktuelle Reiter ist nur farbig hinterlegt (markCurrentTab setzt "▸"). Ohne Markierung: der erste offene.
+    // Bei Mehrfachauswahl heißt ☒ nur "schon etwas angehakt", deshalb ist die Markierung dort wichtig.
+    const marked = found.findIndex(t => t.cur);
     const open = tabs.findIndex(t => !t.done);
-    step = open >= 0 ? open : tabs.length - 1;
+    step = marked >= 0 ? marked : open >= 0 ? open : tabs.length - 1;
     title = tabs[step]?.label || "";
   }
   // Lange Fragen bricht das Terminal um: alles unter dem Reiter gehört zur Frage
@@ -110,13 +162,20 @@ export function parseDialog(screen: string): Dialog | null {
     const before = raw.slice(0, dashed[0]).map(l => l.trim()).filter(Boolean).slice(1).filter(l => !/^Tip:/.test(l));
     detailLines = before.concat(detailLines);
   } else {
-    detailLines = block.slice(1, -1).filter(l => !/^Tip:/.test(l) && !DASHED.test(l));
+    // Weggescrollt: die erste sichtbare Zeile ist Inhalt, kein Titel
+    detailLines = block.slice(scrolled && kind === "permission" ? 0 : 1, -1).filter(l => !/^Tip:/.test(l) && !DASHED.test(l));
   }
   const detail = detailLines.join("\n");
   const hash = createHash("sha256").update([kind, title, detail, question, options.join("|"), descs.join("|")].join("\n")).digest("hex").slice(0, 16);
-  const fi = kind === "question" ? options.findIndex(o => FREE.test(o)) : -1;
+  let fi = kind === "question" ? options.findIndex(o => FREE.test(o)) : -1;
+  // Eigener Text steht schon in der Freitext-Zeile: das ist die Zeile direkt vor "Submit"
+  if (fi < 0 && multi && submitAt && boxed[submitAt - 1]) fi = submitAt - 1;
+  if (scrolled && kind === "permission") title = "";
   const d: Dialog = { hash, kind, title, question, detail: kind === "question" ? "" : detail, options, descs, freeText: fi >= 0 ? fi + 1 : null };
   if (tabs) { d.tabs = tabs; d.step = step; }
+  if (behind) d.behind = true;
+  if (multi) { d.multi = true; d.checked = checked; d.submitAt = submitAt || undefined; d.cursor = onSubmit ? 0 : cursor || 1; }
+  if (autoBlock !== undefined) d.autoBlock = autoBlock;
   return d;
 }
 
@@ -213,4 +272,22 @@ export function parseSpinner(screen: string): Spinner | null {
     return { secs, tokens, note };
   }
   return null;
+}
+
+// Startbildschirm von Claude Code, solange noch keine Nachricht geschickt wurde:
+//  ▐▛███▛█   Claude Code v2.1.330
+// ▝▜██████▀  Haiku 5.5 with low effort · Claude Ultra
+//  ▝▝   ▝▝   ~/src/projekt
+export type Welcome = { version: string; model: string; modelId: string; effort: string | null; plan: string | null; cwd: string };
+export function parseWelcome(screen: string): Welcome | null {
+  const lines = screen.split("\n");
+  const i = lines.findIndex(l => /Claude Code v\d/.test(l));
+  if (i < 0) return null;
+  const clean = (l?: string) => (l || "").replace(/^[\s▐▛█▜▝▘▀▄▌▙▟▞▚▗▖▔▁]+/, "").trim();
+  const version = /Claude Code v([\d.]+)/.exec(lines[i])![1];
+  const info = clean(lines[i + 1]);
+  const m = /^(.+?)(?: with (\S+) effort)?(?: · (.+))?$/.exec(info);
+  const model = (m?.[1] || info).trim();
+  if (!model) return null;
+  return { version, model, modelId: "claude-" + model.toLowerCase().replace(/\s+/g, "-").replace(/\./g, "-"), effort: m?.[2] || null, plan: m?.[3] || null, cwd: clean(lines[i + 2]) };
 }

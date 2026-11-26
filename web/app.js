@@ -150,7 +150,7 @@
       ask = '<div class="ask"><code>' + esc(a.dialog.question) + '</code><div class="btnrow"><span class="btn primary">Beantworten</span></div></div>';
     } else if (a.status === "blocked" && a.dialog) {
       const hh = ' data-hash="' + esc(a.dialog.hash) + '"';
-      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question) + '</code><div class="btnrow"><span class="btn primary" data-approve="' + esc(a.id) + '"' + hh + '>Erlauben</span><span class="btn" data-deny="' + esc(a.id) + '"' + hh + '>Ablehnen</span></div></div>';
+      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question) + '</code>' + autoBlockHTML(a.dialog) + '<div class="btnrow"><span class="btn primary" data-approve="' + esc(a.id) + '"' + hh + '>Erlauben</span><span class="btn" data-deny="' + esc(a.id) + '"' + hh + '>Ablehnen</span></div></div>';
     }
     return '<button type="button" class="card' + (a.status === "blocked" ? " is-blocked" : "") + '" data-agent="' + a.id + '"' + cur + '>' +
       (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
@@ -346,6 +346,15 @@
     return '<div class="perm panelcard"><div class="q">Menü im Terminal<small>' + esc(p.footer || "Mit den Pfeiltasten bedienen, Esc schließt") + '</small></div><pre>' + esc(p.text) + '</pre>' +
       '<div class="btnrow">' + K.map(([k, l]) => '<button type="button" class="btn" data-pkey="' + k + '">' + l + '</button>').join("") + '</div></div>';
   }
+  // Countdown "wird automatisch abgelehnt": Ende einmal je Dialog merken, die Uhr läuft dann lokal, ohne neu zu zeichnen
+  const autoEnd = {};
+  const mmss = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  function autoBlockHTML(d) {
+    if (d.autoBlock == null) return "";
+    const end = autoEnd[d.hash] || (autoEnd[d.hash] = Date.now() + d.autoBlock * 1000);
+    const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+    return '<div class="autoblock">⚠ Wird in <span class="cd" data-end="' + end + '">' + mmss(left) + '</span> automatisch abgelehnt</div>';
+  }
   function dialogHTML(d) {
     if (d.kind === "trust") {
       // Erster Start in einem Ordner: Claude fragt, ob es dem Ordner vertrauen darf
@@ -353,16 +362,23 @@
         '<div class="opts"><button type="button" class="primary" data-opt="2" data-hash="' + esc(d.hash) + '">Ja, vertrauen</button><button type="button" data-opt="1" data-hash="' + esc(d.hash) + '">Nein, beenden</button></div></div>';
     }
     if (d.kind === "question") {
-      const opts = d.options.map((o, i) => ({ o, i, desc: (d.descs || [])[i] || "" })).filter(x => x.i + 1 !== d.freeText);
+      // Mehrfachauswahl: Freitext-Zeile nur verstecken, solange dort noch kein eigener Text steht
+      const hideFree = i => i + 1 === d.freeText && (!d.multi || /^Type something\.?$/i.test(d.options[i]));
+      const opts = d.options.map((o, i) => ({ o, i, desc: (d.descs || [])[i] || "" })).filter(x => !hideFree(x.i));
       // Mehrere Teilfragen: Fortschritt und Reiter (beantwortete abgehakt), statt der rohen Reiterzeile aus dem Terminal
       const tabs = d.tabs && d.tabs.length > 1
         ? '<div class="qstep">Frage ' + (d.step + 1) + ' von ' + d.tabs.length + '</div><div class="qtabs">' + d.tabs.map((t, i) => '<span class="' + (i === d.step ? "cur" : t.done ? "done" : "") + '">' + (t.done && i !== d.step ? "✓ " : "") + esc(t.label) + '</span>').join("") + '</div>'
         : "";
       return '<div class="perm ask-q">' + tabs + '<div class="q">' + esc(d.question || "Frage") + (d.title && !tabs ? '<small>' + esc(d.title) + '</small>' : "") + '</div>' +
-        '<div class="opts">' + opts.map(x => '<button type="button" data-opt="' + (x.i + 1) + '" data-hash="' + esc(d.hash) + '"><kbd>' + (x.i + 1) + '</kbd><span class="ot">' + esc(x.o) + (x.desc ? '<small>' + esc(x.desc) + '</small>' : "") + '</span></button>').join("") + '</div>' +
-        (d.freeText ? '<div class="hint">Oder eigene Antwort unten ins Eingabefeld schreiben und senden.</div>' : "") + '</div>';
+        '<div class="opts' + (d.multi ? ' multi' : "") + '">' + opts.map(x => {
+          const box = d.multi && d.checked && x.i + 1 <= (d.submitAt || d.options.length);
+          const on = box && d.checked[x.i];
+          return '<button type="button" class="' + (on ? "on" : "") + '" data-opt="' + (x.i + 1) + '" data-hash="' + esc(d.hash) + '"' + (box ? ' aria-pressed="' + on + '"' : "") + '><kbd>' + (box ? (on ? "☑" : "☐") : x.i + 1) + '</kbd><span class="ot">' + esc(x.o) + (x.desc ? '<small>' + esc(x.desc) + '</small>' : "") + '</span></button>';
+        }).join("") + '</div>' +
+        (d.multi ? '<div class="opts"><button type="button" class="primary" data-opt="submit" data-hash="' + esc(d.hash) + '">' + (d.tabs && d.step < d.tabs.length - 1 ? "Weiter zur nächsten Frage" : "Auswahl absenden") + '</button></div>' : "") +
+        (d.freeText ? '<div class="hint">' + (d.multi ? "Mehrere antippen, dann absenden. Eigene Antwort unten ins Eingabefeld schreiben und senden, sie wird mit angehakt." : "Oder eigene Antwort unten ins Eingabefeld schreiben und senden.") + '</div>' : "") + '</div>';
     }
-    return '<div class="perm"><div class="q">' + esc(d.question || "Freigabe nötig") + (d.title ? '<small>' + esc(d.title) + '</small>' : "") + '</div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") +
+    return '<div class="perm"><div class="q">' + esc(d.question || "Freigabe nötig") + (d.title ? '<small>' + esc(d.title) + '</small>' : "") + '</div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") + autoBlockHTML(d) +
       '<div class="opts">' + d.options.map((o, i) => '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(d.hash) + '"><kbd>' + (i + 1) + '</kbd>' + esc(o) + '</button>').join("") + '</div></div>';
   }
   function fmtDur(s) {
@@ -382,6 +398,15 @@
       (bits.length ? '<small>' + bits.join(" · ") + '</small>' : "") +
       (usesBrowser(a) && S.browser ? '<button type="button" class="btn blivebtn" data-open-browser>' + GLOBE_SVG + 'Browser live ansehen</button>' : "") + '</div>';
   }
+  // Neue Claude-Sitzung ohne Nachricht: Startkarte statt des rohen Terminals (das bleibt im Tab Terminal)
+  function welcomeHTML(a) {
+    const w = a.welcome;
+    return '<div class="welcomecard">' +
+      '<b>' + esc(a.project) + '</b><small>' + esc(home(a.cwd)) + '</small>' +
+      '<div class="wmeta"><span>' + esc(w.model) + '</span>' + (w.effort ? '<span>' + esc(EFF[w.effort] || w.effort) + '</span>' : "") + '<span>' + esc((MODE[a.mode] || MODE.default).s) + '</span></div>' +
+      '<p>Bereit. Schreib die erste Nachricht, dann legt Claude los.</p>' +
+      '<small class="wver">Claude Code ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
+  }
   function feedHTML(a) {
     const F = feeds[a.id];
     if (!F) return '<div class="loading">Lade Verlauf …</div>';
@@ -394,7 +419,8 @@
       h += '<details class="work"' + (run ? " open" : "") + '><summary><b>' + (run ? "Arbeitet gerade" : "Hat gearbeitet") + '</b>' + grp.length + ' Schritte' + (nd ? ' · ' + nd + (nd === 1 ? " Datei" : " Dateien") + ' geändert' : "") + CHEV + '</summary><div>' + grp.map(itemHTML).join("") + '</div></details>';
       grp = [];
     };
-    if (!F.feed.length && F.screen) h += '<div class="screenfeed">' + esc(F.screen) + '</div>';
+    if (!F.feed.length && a.welcome) h += welcomeHTML(a);
+    else if (!F.feed.length && F.screen) h += '<div class="screenfeed">' + esc(F.screen) + '</div>';
     if (!F.feed.length && !F.screen) h += '<div class="empty">Noch kein Verlauf. Schreib die erste Nachricht.</div>';
     F.feed.forEach(x => { if (x.t === "tool" || x.t === "diff") grp.push(x); else { flush(); h += itemHTML(x); } });
     // Die letzte Gruppe gehört zur laufenden Runde, auch wenn gerade kein Werkzeug läuft (Claude denkt zwischen zwei Schritten)
@@ -511,7 +537,7 @@
           : '<pre class="term" id="term">' + esc(screens[a.id] || "Lade …") + '</pre>') +
         '<div class="composer gutter">' +
           '<div class="keys">' +
-            (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '">' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") : "") +
+            (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '">' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
             '<button type="button" data-key="Enter">⏎ Enter</button><button type="button" data-key="Esc">Esc</button><button type="button" data-key="/compact">/compact</button><button type="button" data-key="/clear">/clear</button>' +
             // Pfeile wirken nur im Terminal sichtbar (Verlauf, Menüs), im Chat passiert scheinbar nichts
             (state.view === "term" ? '<button type="button" data-key="↑">↑</button><button type="button" data-key="↓">↓</button>' : "") +
@@ -731,6 +757,7 @@
   // Laufzeit im Chat jede Sekunde weiterzählen, ohne den Verlauf neu zu zeichnen
   setInterval(() => {
     document.querySelectorAll(".thinking .dur").forEach(el => { el.textContent = fmtDur((Date.now() - Number(el.dataset.start)) / 1000); });
+    document.querySelectorAll(".autoblock .cd").forEach(el => { el.textContent = mmss(Math.max(0, Math.round((Number(el.dataset.end) - Date.now()) / 1000))); });
   }, 1000);
   setInterval(() => {
     const a = state.agent && byId(state.agent);
@@ -810,7 +837,8 @@
     if (!hash || hash !== a.dialog.hash || !seen || Date.now() - seen.at < SETTLE_MS) { toast("Neuer Dialog, bitte erst lesen"); return; }
     try {
       await API.post("/api/agents/" + enc(id) + "/answer", { hash, option });
-      toast(option === "esc" ? "Abgelehnt" : a.dialog.kind === "question" ? "Gesendet" : "Erlaubt");
+      const msg = option === "esc" ? "Abgelehnt" : option === "submit" ? "Abgesendet" : a.dialog.multi ? "" : a.dialog.kind === "question" ? "Gesendet" : "Erlaubt";
+      if (msg) toast(msg);
     } catch (e) {
       toast(e.status === 409 ? "Frage hat sich geändert, Ansicht aktualisiert" : e.message);
     }
@@ -1035,7 +1063,7 @@
       if (state.view === "term") pollScreen();
       return;
     }
-    if (t.dataset.opt) { answer(state.agent, Number(t.dataset.opt), t.dataset.hash); return; }
+    if (t.dataset.opt) { answer(state.agent, t.dataset.opt === "submit" ? "submit" : Number(t.dataset.opt), t.dataset.hash); return; }
     if (t.hasAttribute("data-plan")) { state.planOpen = !state.planOpen; renderMain(); return; }
     if (t.hasAttribute("data-usage")) { const a = byId(state.agent); if (a && a.usage) usageSheet(a.usage); return; }
     if (t.hasAttribute("data-ctx")) {
@@ -1293,7 +1321,7 @@
     renderConn(); renderList(); renderBrowser();
     const a = byId(state.agent);
     const pa = prev.agents.find(x => x.id === state.agent);
-    const keyOf = x => x ? JSON.stringify([x.status, x.ctx, x.mode, x.model, x.effort, x.plan, x.subs, x.queue, x.title, x.dialog && x.dialog.hash]) : "";
+    const keyOf = x => x ? JSON.stringify([x.status, x.ctx, x.mode, x.model, x.effort, x.plan, x.subs, x.queue, x.title, x.dialog && x.dialog.hash, x.dialog && x.dialog.checked, x.dialog && x.dialog.options]) : "";
     if (state.tab === "agents" || state.tab === "spaces") {
       if (!a || keyOf(a) !== keyOf(pa) || (state.shell && !shellById(state.shell))) renderMain();
     }

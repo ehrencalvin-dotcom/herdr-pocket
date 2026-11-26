@@ -144,3 +144,11 @@ test("Eingereihte, noch nicht aufgenommene Nachrichten stehen in pending", () =>
   const t2 = [q("enqueue"), q("remove", "<agent-message from=\"a\">", "absorbed_mid_turn"), q("enqueue", "Anmeldedaten"), q("dequeue")].join("\n");
   expect(parseTranscript(t2).pending).toEqual([]);
 });
+
+test("openTool: offenes Werkzeug am Ende (z. B. Frage), null sobald ein Ergebnis da ist", () => {
+  const ask = JSON.stringify({ type: "assistant", timestamp: "2026-11-22T00:00:00Z", message: { model: "m", content: [{ type: "tool_use", id: "q1", name: "AskUserQuestion", input: { questions: [] } }] } });
+  expect(parseTranscript(ask).openTool).toBe("AskUserQuestion");
+  const res = JSON.stringify({ type: "user", timestamp: "2026-11-22T00:00:01Z", message: { content: [{ type: "tool_result", tool_use_id: "q1", content: "ok" }] } });
+  expect(parseTranscript(ask + "\n" + res).openTool).toBe(null);
+  expect(parseTranscript("").openTool).toBe(null);
+});

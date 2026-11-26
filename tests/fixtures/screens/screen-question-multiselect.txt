@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.330
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~/src/demo
+
+
+❯ Rufe sofort das Tool AskUserQuestion auf: genau eine Frage mit multiSelect true, Frage: Welche Farben magst
+  du?, Header: Farben, Optionen Rot, Gruen, Blau, Gelb mit kurzen Beschreibungen. Sonst nichts.
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+←  ☒ Farben  ✔ Submit  →
+
+Welche Farben magst du?
+
+❯ 1. [ ] Rot
+         Kräftige, warme Farbe, etwa für Akzente und Warnungen
+  2. [✔] Gruen
+         Frische, natürliche Farbe, oft für Erfolg und Bestätigung
+  3. [ ] Blau
+         Ruhige, neutrale Farbe, häufig für Links und Hintergründe
+  4. [ ] Gelb
+         Helle, auffällige Farbe, gut für Hervorhebungen
+  5. [ ] Type something
+     Submit
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  6. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+
+

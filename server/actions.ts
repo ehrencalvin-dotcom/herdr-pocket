@@ -1,7 +1,7 @@
 // Steuerbefehle an herdr. Alles, was in einen Agent oder eine Shell schreibt, läuft hier durch.
 import { parseTip } from "./tip.ts";
 import { call as herdrCall, HerdrError } from "./herdr.ts";
-import { parseDialog, denyOption, parseAuth, parsePanel, type Dialog } from "./prompt.ts";
+import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
 
 type CallFn = (method: string, params: object, opts?: object) => Promise<any>;
@@ -41,7 +41,11 @@ export class Actions {
   private sleep(ms: number) { return ms ? Bun.sleep(ms) : Promise.resolve(); }
   private async screen(pane: string): Promise<string> {
     const r = await this.callFn("pane.read", { pane_id: pane, source: "visible" });
-    return r?.read?.text ?? "";
+    const text: string = r?.read?.text ?? "";
+    // Teilfragen: welcher Reiter dran ist, steht nur in den Farben
+    if (!/^\s*←.*→\s*$/m.test(text)) return text;
+    const a = await this.callFn("pane.read", { pane_id: pane, source: "visible", format: "ansi" }).catch(() => null);
+    return a?.read?.text ? markCurrentTab(text, a.read.text) : text;
   }
   private wrap<T>(p: Promise<T>): Promise<T> {
     return p.catch(e => {
@@ -94,12 +98,34 @@ export class Actions {
     return this.wrap(this.callFn("pane.send_input", { pane_id: pane, text, keys: ["enter"] }));
   }
 
+  // Hochgescrollte Ansicht: erst Strg+Ende (herdr kennt die Taste nicht, deshalb als Escape-Folge), sonst verschluckt Claude die erste Taste
+  private async unscroll(pane: string, d: Dialog) {
+    if (!d.behind) return;
+    await this.callFn("pane.send_input", { pane_id: pane, text: "\x1b[1;5F", keys: [] });
+    await this.sleep(this.waitMs);
+  }
+
+  // Pfeiltasten von Option a nach Option b (0 = Zeile "Submit", die ohne Nummer hinter Option submitAt steht)
+  private moveTo(d: Dialog, a: number, b: number): string[] {
+    const at = d.submitAt || 0;
+    const row = (x: number) => (x === 0 ? at + 1 : at && x > at ? x + 1 : x);
+    const diff = row(b) - row(a);
+    return Array(Math.abs(diff)).fill(diff > 0 ? "down" : "up");
+  }
+
   // Freigabe-Schutz: nur antworten, wenn noch derselbe Dialog offen ist
-  async answer(pane: string, hash: string, option: number | "esc") {
+  async answer(pane: string, hash: string, option: number | "esc" | "submit") {
     return this.wrap((async () => {
       const d = parseDialog(await this.screen(pane));
       if (!d || d.hash !== hash) throw new ActionError(409, "Dialog hat sich geändert");
+      await this.unscroll(pane, d);
       if (option === "esc") { await this.callFn("pane.send_keys", { pane_id: pane, keys: ["esc"] }); return; }
+      if (option === "submit") {
+        // Mehrfachauswahl: mit Pfeiltasten auf "Submit" (steht ohne Nummer hinter Option submitAt), dann Enter
+        if (!d.multi || !d.submitAt) throw new ActionError(400, "Hier gibt es nichts abzusenden");
+        await this.callFn("pane.send_keys", { pane_id: pane, keys: [...this.moveTo(d, d.cursor ?? 1, 0), "enter"] });
+        return;
+      }
       if (!Number.isInteger(option) || option < 1 || option > d.options.length) throw new ActionError(400, "Option gibt es nicht");
       if (d.kind === "trust") {
         // Keine Nummern: vom Cursor mit Pfeiltasten zur Option, dann bestätigen
@@ -110,6 +136,16 @@ export class Actions {
       }
       await this.callFn("pane.send_keys", { pane_id: pane, keys: [String(option)] });
     })());
+  }
+
+  // Ordner-Vertrauen beim ersten Start in einem Ordner: die Frage ist überflüssig, also gleich mit "Ja" beantworten
+  async autoTrust(pane: string): Promise<boolean> {
+    const d = parseDialog(await this.screen(pane));
+    if (!d || d.kind !== "trust") return false;
+    const yes = d.options.findIndex(o => /^Yes, I trust this folder$/.test(o)) + 1;
+    if (!yes) return false;
+    await this.answer(pane, d.hash, yes);
+    return true;
   }
 
   // MCP-Anmeldung: Adresse aus der Adresszeile des Browsers ins Eingabefeld der Anmeldung tippen.
@@ -132,6 +168,14 @@ export class Actions {
       if (d.kind !== "question" || !d.freeText) throw new ActionError(400, "Diese Frage erlaubt keinen eigenen Text");
       const t = String(text || "").replace(/\s*\n\s*/g, " ").trim();
       if (!t) throw new ActionError(400, "Text fehlt");
+      await this.unscroll(pane, d);
+      if (d.multi) {
+        // Mehrfachauswahl: Ziffer würde nur umschalten. Cursor in die Freitext-Zeile, tippen; abgeschickt wird mit "Submit"
+        await this.callFn("pane.send_keys", { pane_id: pane, keys: this.moveTo(d, d.cursor ?? 1, d.freeText) });
+        await this.sleep(this.waitMs);
+        await this.callFn("pane.send_input", { pane_id: pane, text: t, keys: [] });
+        return;
+      }
       await this.callFn("pane.send_keys", { pane_id: pane, keys: [String(d.freeText)] });
       await this.sleep(this.waitMs);
       await this.callFn("pane.send_input", { pane_id: pane, text: t, keys: ["enter"] });
