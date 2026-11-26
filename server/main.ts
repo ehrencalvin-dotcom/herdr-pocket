@@ -34,6 +34,7 @@ import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
 import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
+import { searchTranscripts, SearchError } from "./search.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
 
@@ -74,6 +75,7 @@ const exec: Exec = async (cmd, o = {}) => {
     return { code, out, err };
   } catch (e: any) { return { code: 127, out: "", err: String(e?.message || e) }; }
 };
+const PROJECTS_DIR = join(homedir(), ".claude/projects");
 
 ensureDir();
 // Ein Fehler in einem Hintergrund-Callback darf den Server nicht beenden
@@ -606,6 +608,32 @@ async function route(req: Request, url: URL): Promise<Response> {
       try { it.summary = await summarize(exec, it, b.since); } catch (e: any) { errors.push(it.project + ": " + (e?.message || e)); }
     });
     return json({ ...b, errors });
+  }
+  // Volltextsuche über alle Verläufe; laufende und schlafende Sitzungen bekommen ihre Pane bzw. eine Markierung
+  if (req.method === "GET" && p === "/api/search") {
+    try {
+      const r2 = await searchTranscripts(PROJECTS_DIR, url.searchParams.get("q") || "");
+      return json({ ...r2, sessions: r2.sessions.map(s => ({ ...s, pane: poller.snapshot.agents.find(a => a.sessionId === s.sessionId)?.id ?? null, sleeping: sleeping.some(x => x.sessionId === s.sessionId) })) });
+    } catch (e) { if (e instanceof SearchError) return fail(e.status, e.message); throw e; }
+  }
+  // Beendete Sitzung aus der Suche fortsetzen (claude --resume im Projektordner, eigener Space mit Projektnamen)
+  if (req.method === "POST" && (r = m(/^\/api\/sessions\/([\w-]+)\/resume$/))) {
+    const sid = r[1];
+    const running = poller.snapshot.agents.find(a => a.sessionId === sid);
+    if (running) return json({ pane: running.id });
+    if (sleeping.some(x => x.sessionId === sid)) return fail(409, "Der Agent schläft, bitte aufwecken");
+    const cwd = String((await body()).cwd || "");
+    if (!cwd.startsWith("/") || normalize(cwd) !== cwd) return fail(400, "Ordner ungültig");
+    try { if (!statSync(cwd).isDirectory() || !statSync(transcriptPath(cwd, sid)).isFile()) throw 0; } catch { return fail(404, "Sitzung oder Ordner nicht gefunden"); }
+    if (waking.has(sid)) return fail(409, "Wird schon fortgesetzt");
+    waking.add(sid);
+    try {
+      const i = await readSession(cwd, sid);
+      const name = cwd.split("/").filter(Boolean).pop() || "Agent";
+      const pane = await actions.resume({ cwd, sessionId: sid, pane: null, ws: "", wsLabel: poller.snapshot.spaces.find(s => s.label === name)?.label ?? name }, { model: i?.model, effort: i?.effort, mode: i?.mode });
+      viewed.set(pane, Date.now());
+      return json({ pane });
+    } finally { waking.delete(sid); }
   }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
   if (req.method === "GET" && p === "/api/settings") return json(settings);

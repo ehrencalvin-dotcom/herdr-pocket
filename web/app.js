@@ -291,6 +291,7 @@
         h += '<div class="section-h"><span>' + ST[s] + '</span>' + (s === "done" ? '<button type="button" data-clear>Als gesehen markieren</button>' : "") + '</div><div class="list">' + g.map(a => cardHTML(a)).join("") + '</div>';
       });
       if (!all.length) h += '<div class="empty">' + (q || state.filter ? 'Kein Agent passt.' : "Gerade läuft kein Agent. Starte einen mit dem Plus.") + '</div>';
+      h += tsearchHTML();
     }
     $("#listBody").innerHTML = h;
   }
@@ -618,6 +619,56 @@
     try { const r = await API.post("/api/brief/summarize"); brief = r; if (r.errors && r.errors.length) toast("Nicht alles ging: " + r.errors[0]); }
     catch (e) { toast(e.message || "Zusammenfassen ging nicht"); }
     briefBusy = false; renderList();
+  }
+
+  // Volltextsuche über alle Verläufe (auch beendete): Treffer öffnet den Chat, weckt auf oder setzt die Sitzung fort
+  const tsearch = { q: "", busy: false, res: null, err: "" };
+  async function runSearch() {
+    const q = state.q.trim(); if (q.length < 3 || (tsearch.busy && tsearch.q === q)) return;
+    Object.assign(tsearch, { q, busy: true, res: null, err: "" }); renderList();
+    try { const r = await API.get("/api/search?q=" + enc(q)); if (tsearch.q === q) tsearch.res = r; }
+    catch (e) { if (tsearch.q === q) tsearch.err = e.message || "Suche ging nicht"; }
+    if (tsearch.q === q) { tsearch.busy = false; renderList(); }
+  }
+  const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const markQ = (s, q) => esc(s).replace(new RegExp(reEsc(esc(q)), "gi"), m => "<mark>" + m + "</mark>");
+  function tsearchHTML() {
+    const q = state.q.trim();
+    if (state.list !== "agents" || q.length < 3) return "";
+    const SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+    if (tsearch.q !== q) return '<button type="button" class="btn tsbtn" data-tsearch>' + SVG + '„' + esc(q) + '“ in allen Verläufen suchen</button>';
+    if (tsearch.busy) return '<div class="loading">Durchsuche alle Verläufe …</div>';
+    if (tsearch.err) return '<div class="empty">' + esc(tsearch.err) + '</div>';
+    const ss = (tsearch.res && tsearch.res.sessions) || [];
+    let h = '<div class="section-h"><span>In Verläufen</span><span class="tsn">' + (ss.length ? ss.length + (ss.length === 1 ? " Sitzung" : " Sitzungen") : "") + '</span></div>';
+    if (!ss.length) return h + '<div class="empty">Kein Verlauf enthält „' + esc(q) + '“.</div>';
+    h += '<div class="list">' + ss.map(s => {
+      const st = s.pane ? '<span class="pill working">läuft</span>' : s.sleeping ? '<span class="pill">schläft</span>' : '<span class="pill">beendet</span>';
+      return '<button type="button" class="card tshit" data-ts-open="' + esc(s.sessionId) + '"><span class="proj">' + esc(s.project) + '</span>' +
+        '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
+        s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
+    }).join("") + '</div>';
+    if (tsearch.res.truncated) h += '<div class="hint">Sehr viele Treffer, nicht alle durchsucht. Genauer suchen hilft.</div>';
+    return h;
+  }
+  function openHit(sid) {
+    const s = ((tsearch.res && tsearch.res.sessions) || []).find(x => x.sessionId === sid);
+    if (s) openSession(s);
+  }
+  // Sitzung aus Suche oder Kostenübersicht: laufend öffnen, schlafend aufwecken, sonst nach Rückfrage fortsetzen
+  async function openSession(s) {
+    const sid = s.sessionId;
+    if (s.pane && byId(s.pane)) { openAgent(s.pane); return; }
+    if (s.sleeping) { wake(sid, null); return; }
+    confirmSheet("Sitzung fortsetzen?", s.project + ": startet claude --resume in " + home(s.cwd) + ", mit dem Modell und Modus von damals.", [
+      { l: "Fortsetzen", kind: "primary", act: async () => {
+        try {
+          const r = await API.post("/api/sessions/" + enc(sid) + "/resume", { cwd: s.cwd });
+          toast("Wird fortgesetzt …");
+          for (let i = 0; i < 40 && !byId(r.pane); i++) { if (i % 4 === 3) refreshState(); await waitMs(250); }
+          if (byId(r.pane)) openAgent(r.pane); else toast("Fortgesetzt, erscheint gleich in der Liste");
+        } catch (e) { toast(e.message || "Fortsetzen ging nicht"); }
+      } }, { l: "Abbrechen" }]);
   }
 
   function ringSVG(p) {
@@ -1511,6 +1562,8 @@
     if (t.hasAttribute("data-brief-seen")) { brief = null; renderList(); API.post("/api/brief/seen").then(loadBrief).catch(err => toast(err.message)); return; }
     if (t.hasAttribute("data-brief-sum")) { briefSummarize(); return; }
     if (t.dataset.briefOpen) { openAgent(t.dataset.briefOpen); return; }
+    if (t.hasAttribute("data-tsearch")) { runSearch(); return; }
+    if (t.dataset.tsOpen) { openHit(t.dataset.tsOpen); return; }
     if (t.hasAttribute("data-open-browser")) { e.stopPropagation(); openBrowser(); return; }
     if (t.hasAttribute("data-browser-kbd")) { toggleKbd(); return; }
     if (t.hasAttribute("data-browser-zoom")) { toggleBZoom(); return; }
@@ -1713,6 +1766,7 @@
     }
   });
   document.addEventListener("keydown", e => {
+    if (e.target.id === "q" && e.key === "Enter" && !e.isComposing) { e.preventDefault(); runSearch(); return; }
     if (e.target.id === "msg" && (e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.altKey && !e.metaKey && delImgToken(e.target, e.key === "Backspace")) { e.preventDefault(); return; }
     if (e.isComposing || e.altKey) return;
     const inMsg = e.target.id === "msg", ta = inMsg ? e.target : null;

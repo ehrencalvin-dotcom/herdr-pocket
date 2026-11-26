@@ -702,6 +702,18 @@ input, textarea, select { font-size: 16px !important; }
 .bbtns .btn { flex: 1; }
 .bbtns .btn[disabled] { opacity: 0.6; }
 
+/* Suche in allen Verläufen */
+.tsbtn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: 14px; font-weight: 500; color: var(--accent); }
+.tsbtn svg { width: 16px; height: 16px; flex: none; }
+.section-h .tsn { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.card.tshit { grid-template-columns: 1fr auto; }
+.tshit .proj { grid-column: 1 / 2; }
+.tshit .tsh { grid-column: 2 / 3; grid-row: 1; display: inline-flex; gap: 8px; align-items: center; justify-self: end; }
+.tshit .tsd { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.tshit .tsx { grid-column: 1 / 3; font-size: 13.5px; line-height: 1.4; color: var(--fg); overflow-wrap: anywhere; }
+.tshit .tsx b { font-weight: 600; color: var(--muted); }
+.tshit mark { background: var(--accent-soft); color: inherit; border-radius: 3px; padding: 0 1px; }
+
 /* Teilen: Agent wählen */
 .sharelist { display: grid; gap: 8px; }
 .sharepick { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }

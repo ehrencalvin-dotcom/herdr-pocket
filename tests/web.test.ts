@@ -35,6 +35,8 @@ beforeAll(() => {
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
       if (u.pathname.endsWith("/git")) return J(GIT);
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
+      if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
+      if (u.pathname.endsWith("/resume")) return J({ pane: "w1:p2" });
       if (u.pathname === "/api/state") return J(STATE);
       if (u.pathname.endsWith("/wake")) return J({ pane: "w1:p2" });
       if (u.pathname.endsWith("/file")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/Rechnung_März.pdf" }); }
@@ -95,6 +97,10 @@ const GIT = { repo: true, root: "/home/alex/src/idlegame", gh: true,
   status: { branch: "feat/login", upstream: "origin/feat/login", ahead: 2, behind: 0, files: [{ path: "src/a.ts", x: ".", y: "M", kind: "geändert", staged: false }, { path: "neu.md", x: "?", y: "?", kind: "unverfolgt", staged: false }] },
   commits: [{ hash: "abcdef123", subject: "Login gebaut", at: Date.now() - 60_000, author: "A", pushed: false }, { hash: "123456789", subject: "Start", at: Date.now() - 86400_000, author: "A", pushed: true }],
   pr: { number: 12, title: "Login", url: "https://github.com/a/b/pull/12", state: "OPEN", draft: false, checks: [{ name: "test", state: "ok" }, { name: "lint", state: "fail" }] } };
+const SEARCH = { truncated: false, sessions: [
+  { sessionId: "s7", cwd: "/home/alex/src/web", project: "web", last: Date.now() - 86400_000, pane: null, sleeping: false, hits: [{ role: "du", at: 1, snippet: "Das Tunnel-Problem <b>" }] },
+  { sessionId: "s2", cwd: "/home/alex/src/idlegame", project: "idlegame", last: Date.now(), pane: "w1:p2", sleeping: false, hits: [{ role: "claude", at: 2, snippet: "Tunnel läuft" }] },
+] };
 let withTip = false;
 let withAuth = false;
 let withPanel = false;
@@ -1597,6 +1603,32 @@ test("Vorschau: Knopf an Karte und im Chat, öffnet den Dev-Server im Rahmen, Sc
   (d.querySelector('[data-agent="w1:p2"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
   expect(d.querySelector('.cfgrow [data-preview="5173"]')).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Suche in allen Verläufen: Knopf ab 3 Zeichen, Enter sucht, Treffer markiert, beendete Sitzung wird fortgesetzt", async () => {
+  const w = await boot();
+  const d = w.document;
+  const q = d.getElementById("q") as any;
+  q.value = "tu"; q.dispatchEvent(new w.Event("input", { bubbles: true }));
+  expect(d.querySelector("[data-tsearch]")).toBeNull();
+  q.value = "tunnel"; q.dispatchEvent(new w.Event("input", { bubbles: true }));
+  expect(d.querySelector("[data-tsearch]")!.textContent).toContain("„tunnel“ in allen Verläufen suchen");
+  q.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await new Promise(r => setTimeout(r, 60));
+  expect(lastQuery).toBe("?q=tunnel");
+  const hits = [...d.querySelectorAll(".tshit")];
+  expect(hits.length).toBe(2);
+  expect(hits[0].querySelector("mark")!.textContent).toBe("Tunnel");
+  // Snippet wird escaped
+  expect(hits[0].querySelector(".tsx")!.innerHTML).toContain("&lt;b&gt;");
+  expect(hits[1].textContent).toContain("läuft");
+  calls.length = 0;
+  (hits[0] as any).click();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Sitzung fortsetzen?");
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Fortsetzen") as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  expect(calls.find(c => c.p === "/api/sessions/s7/resume")!.body).toEqual({ cwd: "/home/alex/src/web" });
   await w.happyDOM.abort(); w.close();
 });
 
