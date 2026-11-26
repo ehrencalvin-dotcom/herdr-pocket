@@ -163,3 +163,16 @@ test("dropped: von einem Hook verworfene Nachricht, weg sobald danach eine Nachr
   expect(parseTranscript(drop + "\n" + user).dropped).toBe(null);
   expect(parseTranscript(notice).dropped).toBe(null);
 });
+
+test("/model und /effort im Terminal gelten sofort, die nächste Antwort wieder danach", () => {
+  const L = (o: any) => JSON.stringify(o);
+  const a = (ts: string, model: string) => L({ type: "assistant", timestamp: ts, message: { model, content: [{ type: "text", text: "ok" }] } });
+  const out = (ts: string, t: string) => L({ type: "user", timestamp: ts, message: { content: "<local-command-stdout>" + t + "</local-command-stdout>" } });
+  let i = parseTranscript([a("2026-11-26T10:00:00Z", "claude-opus-5-5"), out("2026-11-26T10:01:00Z", "Set model to `Sonnet 5.5` and saved as your default for new sessions"), out("2026-11-26T10:01:30Z", "Set effort level to low (saved as your default for new sessions): Quick")].join("\n"));
+  expect(i.model).toBe("claude-sonnet-5-5");
+  expect(i.effort).toBe("low");
+  expect(i.cfgAt).toBe(Date.parse("2026-11-26T10:01:30Z"));
+  i = parseTranscript([out("2026-11-26T10:01:00Z", "Set model to `claude-opus-5`"), a("2026-11-26T10:02:00Z", "claude-fable-5-2")].join("\n"));
+  expect(i.model).toBe("claude-fable-5-2");
+  expect(i.cfgAt).toBe(Date.parse("2026-11-26T10:02:00Z"));
+});

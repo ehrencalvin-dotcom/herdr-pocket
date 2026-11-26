@@ -164,6 +164,13 @@ const readVisible = async (id: string): Promise<string> => (await call("pane.rea
 
 const cmdCache = new Map<string, { at: number; list: Cmd[] }>();
 // Startbildschirm neuer Claude-Sitzungen (noch kein Verlauf): Modell und Effort stehen nur dort, 10 s zwischengespeichert
+// Modell/Effort aus dem App-Menü: Claude startet mit --model neu, schreibt das aber erst mit der nächsten Antwort in den Verlauf.
+// Bis dahin gilt die Wahl aus dem Menü, danach wieder der Verlauf.
+const cfgSet = new Map<string, { model: string | null; effort: string | null; at: number }>();
+function cfgOf(sid: string | null, i: { cfgAt: number } | null | undefined, k: "model" | "effort"): string | null {
+  const c = sid ? cfgSet.get(sid) : undefined;
+  return c && c[k] && c.at > (i?.cfgAt ?? 0) ? c[k] : null;
+}
 const welcomeCache = new Map<string, { at: number; w: Welcome | null }>();
 async function welcomeOf(id: string): Promise<Welcome | null> {
   const c = welcomeCache.get(id);
@@ -189,7 +196,7 @@ async function stateJson() {
     const tp = a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
-    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: i?.model ?? welcome?.modelId ?? null, effort: i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
+    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
   return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
 }
@@ -469,6 +476,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     if ((b.model || b.effort) && !(await session(a))) return fail(409, "Modell und Effort gehen erst, wenn die Sitzung eine Nachricht hat");
     await actions.setConfig(a.id, { mode: b.mode, model: b.model, effort: b.effort });
+    if (a.sessionId && (b.model || b.effort)) cfgSet.set(a.sessionId, { model: b.model || null, effort: b.effort || null, at: Date.now() });
     sessions.delete(a.id); scheduleState(); return json({ ok: true });
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/end$/))) {

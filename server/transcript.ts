@@ -10,7 +10,7 @@ export type FeedItem =
   | { t: "tool"; k: string; a: string; s: "ok" | "run" | "err" }
   | { t: "diff"; f: string; add: number; del: number; lines: string[] };
 export type PlanStep = [string, "done" | "run" | "todo"];
-export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null; dropped: { id: string; at: number; reason: string } | null };
+export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; cfgAt: number; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null; dropped: { id: string; at: number; reason: string } | null };
 
 const MAX_DIFF_LINES = 40;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -47,6 +47,9 @@ function compactText(s: string): string {
 }
 const isInternal = (s: string) => /^\s*<(system-reminder|command-|local-command|task-notification|bash-)/.test(s);
 
+// "Fable 5.2" -> "claude-fable-5-2"; volle IDs bleiben
+export const modelIdOf = (n: string): string => /^claude-/.test(n) ? n : "claude-" + n.trim().toLowerCase().replace(/[\s.]+/g, "-");
+
 export function parseTranscript(text: string): SessionInfo {
   const feed: FeedItem[] = [];
   const toolIndex = new Map<string, number>();
@@ -54,6 +57,8 @@ export function parseTranscript(text: string): SessionInfo {
   let plan: PlanStep[] = [];
   const tasks = new Map<string, { title: string; status: string }>();
   let ctx = 0, model: string | null = null, effort: string | null = null, mode: string | null = null;
+  // Zeitpunkt der letzten Angabe zu Modell/Effort im Verlauf (Antwort oder /model, /effort)
+  let cfgAt = 0;
   const openAgents = new Set<string>();
   let compactTrigger = "";
   let last = 0;
@@ -115,10 +120,17 @@ export function parseTranscript(text: string): SessionInfo {
       continue;
     }
 
+    // /model und /effort im Terminal: gilt sofort, nicht erst ab der nächsten Antwort
+    if (o.type === "user" && !o.isSidechain && typeof o.message?.content === "string" && o.message.content.startsWith("<local-command-stdout>")) {
+      const mm = /Set model to `([^`]+)`/.exec(o.message.content), em = /Set effort level to (\w+)/.exec(o.message.content);
+      if (mm) { model = modelIdOf(mm[1]); cfgAt = Date.parse(o.timestamp) || cfgAt; }
+      if (em) { effort = em[1]; cfgAt = Date.parse(o.timestamp) || cfgAt; }
+    }
     if (o.type === "assistant" && o.message && typeof o.message === "object") {
       if (o.isSidechain) continue;
       model = o.message.model ?? model;
       effort = o.effort ?? effort;
+      if (o.message.model) cfgAt = Date.parse(o.timestamp) || cfgAt;
       const u = o.message.usage;
       if (u && typeof u === "object") {
         const used = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
@@ -192,7 +204,7 @@ export function parseTranscript(text: string): SessionInfo {
   // Letztes Werkzeug noch ohne Ergebnis (z. B. eine offene Frage): herdr erkennt hochgescrollte Fragen nicht als "wartet"
   const lastTool = [...feed].reverse().find(x => x.t === "tool") as Extract<FeedItem, { t: "tool" }> | undefined;
   const openTool = lastTool && lastTool.s === "run" ? lastTool.k : null;
-  return { last, pending, feed, plan, subs: openAgents.size, ctx, model, effort, mode, changes: feed.filter(x => x.t === "diff"), browserAt, openTool, dropped };
+  return { last, pending, feed, plan, subs: openAgents.size, ctx, model, effort, cfgAt, mode, changes: feed.filter(x => x.t === "diff"), browserAt, openTool, dropped };
 }
 
 // Große Verläufe nur ab dem Ende lesen (ab einer Zeilengrenze), damit der Server nicht blockiert
