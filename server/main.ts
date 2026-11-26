@@ -33,6 +33,8 @@ import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, o
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
 import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
+import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
+import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
@@ -297,6 +299,24 @@ async function previewOf(port: number): Promise<Preview | null> {
   return previews.find(p => p.port === port) ?? (await scanPreviews().catch(() => previews)).find(p => p.port === port) ?? null;
 }
 const isAppPath = async (p: string) => p === "/" || p === "/ws" || p === "/share" || p.startsWith("/api/") || subPath(p) !== null || (await Bun.file(join(WEB, normalize(p).replace(/^(\.\.[/\\])+/, ""))).exists());
+
+// Zusammenfassung über alle Agents seit dem letzten "Gelesen" (laufende und schlafende)
+let briefSeen: number | null = readJson<{ seenAt?: number }>("brief.json", {}).seenAt ?? null;
+async function briefItems(): Promise<{ since: number; items: BriefItem[] }> {
+  const since = briefSince(briefSeen);
+  const srcs: BriefSource[] = [
+    ...poller.snapshot.agents.filter(a => a.kind === "claude" && a.sessionId).map(a => ({ pane: a.id, sessionId: a.sessionId!, cwd: a.cwd, project: a.project, title: plainTitle(a.title) || a.project, status: a.status, sleeping: false, path: transcriptPath(a.cwd, a.sessionId!) })),
+    ...sleeping.map(x => ({ pane: null, sessionId: x.sessionId, cwd: x.cwd, project: x.project, title: x.title, status: "sleep", sleeping: true, path: transcriptPath(x.cwd, x.sessionId) })),
+  ];
+  const items = await mapLimit(srcs, 4, async s => {
+    try { if (statSync(s.path).mtimeMs < since) return null; } catch { return null; }
+    const act = activitySince(await readTail(s.path), since);
+    if (!act.lastAt) return null;
+    const { path, ...rest } = s;
+    return { ...rest, ...act, commits: await commitsSince(exec, s.cwd, since), summary: cachedSummary(summaryKey(s.sessionId, since, act.lastAt)) } as BriefItem;
+  });
+  return { since, items: items.filter((x): x is BriefItem => !!x).sort((a, b) => b.lastAt - a.lastAt) };
+}
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 const fail = (status: number, error: string) => json({ error }, status);
@@ -576,6 +596,17 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   // Vorschau schließen: Cookie für absolute Pfade des Dev-Servers löschen
   if (req.method === "DELETE" && p === "/api/preview") return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": previewCookie(null, ORIGIN.startsWith("https:")) } });
+  // Zusammenfassung über alle Agents
+  if (req.method === "GET" && p === "/api/brief") return json(await briefItems());
+  if (req.method === "POST" && p === "/api/brief/seen") { briefSeen = Date.now(); writeJson("brief.json", { seenAt: briefSeen }); return json({ ok: true }); }
+  if (req.method === "POST" && p === "/api/brief/summarize") {
+    const b = await briefItems();
+    const errors: string[] = [];
+    await mapLimit(b.items.filter(x => !x.summary), 3, async it => {
+      try { it.summary = await summarize(exec, it, b.since); } catch (e: any) { errors.push(it.project + ": " + (e?.message || e)); }
+    });
+    return json({ ...b, errors });
+  }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
   if (req.method === "GET" && p === "/api/settings") return json(settings);
   if (req.method === "PUT" && (r = m(/^\/api\/agents\/([^/]+)\/pin$/))) {

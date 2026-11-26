@@ -679,6 +679,29 @@ input, textarea, select { font-size: 16px !important; }
 .pvhead .iconbtn svg { width: 18px; height: 18px; }
 .pview iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 
+/* Zusammenfassung oben in der Liste */
+.brief { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); margin-top: 10px; overflow: hidden; }
+.brief .bhd { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 14px; text-align: left; }
+.brief .bhd .bt { font-weight: 600; white-space: nowrap; }
+.brief .bhd .bs { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brief .bhd svg { width: 15px; height: 15px; color: var(--muted); flex: none; transition: transform 0.15s; }
+.brief.open .bhd svg { transform: rotate(180deg); }
+.bitems { display: grid; border-top: 1px solid var(--line); }
+.bitem { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; padding: 10px 14px; text-align: left; width: 100%; border-bottom: 1px solid var(--line); min-width: 0; }
+.bitem .bp { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bitem .bp b { font-weight: 600; }
+.bitem .bw { color: var(--muted); font-size: 12px; white-space: nowrap; padding-top: 1px; }
+.bitem .bm, .bitem .bx, .bitem .bc { grid-column: 2 / 4; min-width: 0; }
+.bitem .bm { color: var(--muted); font-size: 12.5px; }
+.bitem .bx { font-size: 13.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.bitem .bx.ai::before { content: "✦ "; color: var(--accent); }
+.bitem .bc { display: grid; gap: 1px; font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); }
+.bitem .bc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bitem .bc span::before { content: "● "; color: var(--done); }
+.bbtns { padding: 10px 14px; }
+.bbtns .btn { flex: 1; }
+.bbtns .btn[disabled] { opacity: 0.6; }
+
 /* Teilen: Agent wählen */
 .sharelist { display: grid; gap: 8px; }
 .sharepick { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }

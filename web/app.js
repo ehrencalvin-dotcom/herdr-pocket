@@ -273,6 +273,7 @@
       const pinned = all.filter(a => a.pinned).sort((x, y) => recency(y) - recency(x));
       const list = all.filter(a => !a.pinned);
       const grp = store.get("group", "status");
+      h += briefHTML();
       h += '<div class="groupby" role="group" aria-label="Gruppieren"><button type="button" data-group="status" aria-pressed="' + (grp !== "project") + '">Nach Status</button><button type="button" data-group="project" aria-pressed="' + (grp === "project") + '">Nach Projekt</button></div>';
       if (pinned.length) h += '<div class="section-h"><span>Angeheftet</span></div><div class="list">' + pinned.map(a => cardHTML(a)).join("") + '</div>';
       if (grp === "project") {
@@ -580,6 +581,44 @@
       '<iframe src="/preview/' + port + '/" title="Vorschau Port ' + port + '"></iframe></div>';
   }
   function closePreview() { closeSheet(); API.del("/api/preview").catch(() => {}); }
+
+  // Zusammenfassung oben in der Liste: was seit dem letzten "Gelesen" passiert ist, auf Wunsch von Haiku in zwei Sätzen
+  let brief = null, briefBusy = false, briefT = 0;
+  async function loadBrief() {
+    try { brief = await API.get("/api/brief"); } catch (_) { return; }
+    if (isListTab(state.tab)) renderList();
+  }
+  const plain = s => String(s || "").replace(/```[\s\S]*?```/g, " ").replace(/[*#`>|]/g, "").replace(/\s+/g, " ").trim();
+  function briefHTML() {
+    if (!brief || !brief.items || !brief.items.length || state.filter || state.q) return "";
+    const it = brief.items, open = store.get("briefOpen", true);
+    const sum = f => it.reduce((n, x) => n + f(x), 0);
+    const commits = sum(x => x.commits.length), files = sum(x => x.files.length), cost = sum(x => x.cost);
+    const d = new Date(brief.since), today = new Date().toDateString() === d.toDateString();
+    const when = (today ? "" : d.toLocaleDateString("de-DE", { weekday: "short" }) + " ") + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const stats = [it.length + (it.length === 1 ? " Agent" : " Agents"), commits ? commits + (commits === 1 ? " Commit" : " Commits") : "", files ? files + (files === 1 ? " Datei" : " Dateien") : "", cost >= 0.01 ? usd(cost) : ""].filter(Boolean).join(" · ");
+    let h = '<div class="brief' + (open ? " open" : "") + '"><button type="button" class="bhd" data-brief-toggle aria-expanded="' + open + '"><span class="bt">Seit ' + esc(when) + '</span><span class="bs">' + esc(stats) + '</span>' + CHEV + '</button>';
+    if (open) {
+      h += '<div class="bitems">' + it.map(x => {
+        const st = x.sleeping ? "sleep" : x.status === "done" ? "done" : x.status;
+        const bits = [x.prompts ? x.prompts + (x.prompts === 1 ? " Nachricht" : " Nachrichten") : "", x.steps ? x.steps + " Schritte" : "", x.files.length ? x.files.length + (x.files.length === 1 ? " Datei" : " Dateien") : "", x.commits.length ? x.commits.length + (x.commits.length === 1 ? " Commit" : " Commits") : ""].filter(Boolean).join(" · ");
+        const txt = x.summary || plain(x.lastText).slice(0, 220) + (plain(x.lastText).length > 220 ? " …" : "");
+        return '<button type="button" class="bitem" ' + (x.pane ? 'data-brief-open="' + esc(x.pane) + '"' : 'data-wake="' + esc(x.sessionId) + '"') + '>' +
+          '<span class="dot ' + (st === "sleep" ? "sleep" : st) + '"></span><span class="bp"><b>' + esc(x.project) + '</b> · ' + esc(x.title) + '</span><span class="bw">' + esc(ago(x.lastAt)) + '</span>' +
+          '<span class="bm">' + esc(bits) + '</span>' + (txt ? '<span class="bx' + (x.summary ? " ai" : "") + '">' + esc(txt) + '</span>' : "") +
+          (x.commits.length ? '<span class="bc">' + x.commits.slice(0, 3).map(c => '<span>' + esc(c) + '</span>').join("") + '</span>' : "") + '</button>';
+      }).join("") + '</div><div class="btnrow bbtns">' +
+        (it.some(x => !x.summary) ? '<button type="button" class="btn" data-brief-sum' + (briefBusy ? " disabled" : "") + '>' + (briefBusy ? "Fasst zusammen …" : "Kurz zusammenfassen") + '</button>' : "") +
+        '<button type="button" class="btn primary" data-brief-seen>Gelesen</button></div>';
+    }
+    return h + '</div>';
+  }
+  async function briefSummarize() {
+    if (briefBusy) return; briefBusy = true; renderList();
+    try { const r = await API.post("/api/brief/summarize"); brief = r; if (r.errors && r.errors.length) toast("Nicht alles ging: " + r.errors[0]); }
+    catch (e) { toast(e.message || "Zusammenfassen ging nicht"); }
+    briefBusy = false; renderList();
+  }
 
   function ringSVG(p) {
     const r = 7, c = 2 * Math.PI * r;
@@ -1468,6 +1507,10 @@
         { l: "Push", kind: "primary", act: () => act(() => API.post("/api/agents/" + enc(id) + "/git/push"), "Gepusht").then(() => loadGit(id, true)).catch(() => loadGit(id, true)) }, { l: "Abbrechen" }]);
       return;
     }
+    if (t.hasAttribute("data-brief-toggle")) { store.set("briefOpen", !store.get("briefOpen", true)); renderList(); return; }
+    if (t.hasAttribute("data-brief-seen")) { brief = null; renderList(); API.post("/api/brief/seen").then(loadBrief).catch(err => toast(err.message)); return; }
+    if (t.hasAttribute("data-brief-sum")) { briefSummarize(); return; }
+    if (t.dataset.briefOpen) { openAgent(t.dataset.briefOpen); return; }
     if (t.hasAttribute("data-open-browser")) { e.stopPropagation(); openBrowser(); return; }
     if (t.hasAttribute("data-browser-kbd")) { toggleKbd(); return; }
     if (t.hasAttribute("data-browser-zoom")) { toggleBZoom(); return; }
@@ -1868,6 +1911,7 @@
     else if (m.type === "feed") { if (m.pane === state.agent) { loadFeed(m.pane); if (state.view === "changes") loadChanges(m.pane); } else delete feeds[m.pane]; }
     else if (m.type === "activity") {
       activity.unshift(m.entry); renderSide(); if (state.tab === "activity") renderMain();
+      if (m.entry.s === "done" || m.entry.s === "blocked") { clearTimeout(briefT); briefT = setTimeout(loadBrief, 3000); }
       if ((m.entry.s === "blocked" || m.entry.s === "done") && document.visibilityState === "visible" && m.entry.pane !== state.agent) {
         banner(m.entry.project + (m.entry.s === "blocked" ? " wartet auf dich" : " ist fertig"), m.entry.d, m.entry.pane);
       }
@@ -1876,7 +1920,10 @@
   API.connect(onMessage, online => { wsOnline = online; renderConn(); });
   API.get("/api/settings").then(s => { settings = s; }).catch(() => {});
   loadActivity();
+  loadBrief();
   loadShare();
+  setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
     navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.type === "open" && e.data.pane) openAgent(e.data.pane); });

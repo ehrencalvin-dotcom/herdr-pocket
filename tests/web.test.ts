@@ -31,6 +31,8 @@ beforeAll(() => {
       const body = req.method === "GET" ? null : await req.json().catch(() => null);
       calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body });
       const J = (d: any) => Response.json(d);
+      if (u.pathname === "/api/brief") return J(BRIEF);
+      if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
       if (u.pathname.endsWith("/git")) return J(GIT);
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/state") return J(STATE);
@@ -85,6 +87,10 @@ class FakeWS {
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
 let lastQuery = "";
+const BRIEF = { since: Date.now() - 3 * 3600_000, items: [
+  { pane: "w1:p2", sessionId: "s2", cwd: "/home/alex/src/idlegame", project: "idlegame", title: "Prio 1", status: "done", sleeping: false, prompts: 2, steps: 30, files: ["/a.ts", "/b.ts"], lastText: "Fertig, **alles** grün.", firstAt: 1, lastAt: Date.now() - 600_000, cost: 1.5, excerpt: "", commits: ["Login gebaut"], summary: null },
+  { pane: null, sessionId: "s9", cwd: "/home/alex/src/alt", project: "alt", title: "Altes", status: "sleep", sleeping: true, prompts: 1, steps: 2, files: [], lastText: "Ok.", firstAt: 1, lastAt: Date.now() - 7200_000, cost: 0, excerpt: "", commits: [], summary: null },
+] };
 const GIT = { repo: true, root: "/home/alex/src/idlegame", gh: true,
   status: { branch: "feat/login", upstream: "origin/feat/login", ahead: 2, behind: 0, files: [{ path: "src/a.ts", x: ".", y: "M", kind: "geändert", staged: false }, { path: "neu.md", x: "?", y: "?", kind: "unverfolgt", staged: false }] },
   commits: [{ hash: "abcdef123", subject: "Login gebaut", at: Date.now() - 60_000, author: "A", pushed: false }, { hash: "123456789", subject: "Start", at: Date.now() - 86400_000, author: "A", pushed: true }],
@@ -1510,6 +1516,32 @@ test("Agent-Menü: Schlafen legen schickt sleep; Einstellungen speichern die Stu
   await new Promise(r => setTimeout(r, 50));
   expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")?.body.sleepHours).toBe(6);
   expect(d.querySelector('[data-sleep-hours="6"]')!.getAttribute("aria-pressed")).toBe("true");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Zusammenfassung oben in der Liste: Kennzahlen, Antippen öffnet, Zusammenfassen und Gelesen gehen an den Server", async () => {
+  const w = await boot();
+  const d = w.document;
+  await new Promise(r => setTimeout(r, 50));
+  const b = d.querySelector(".brief")!;
+  expect(b.querySelector(".bs")!.textContent).toBe("2 Agents · 1 Commit · 2 Dateien · 1,50 $");
+  expect(b.querySelectorAll(".bitem").length).toBe(2);
+  expect(b.querySelector(".bitem .bx")!.textContent).toBe("Fertig, alles grün.");
+  expect(b.querySelector('.bitem[data-wake="s9"]')).not.toBeNull();
+  calls.length = 0;
+  (d.querySelector("[data-brief-sum]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(calls.some(c => c.p === "/api/brief/summarize" && c.m === "POST")).toBe(true);
+  expect(d.querySelector(".bitem .bx.ai")!.textContent).toBe("Login fertig, nichts offen.");
+  (d.querySelector("[data-brief-toggle]") as any).click();
+  expect(d.querySelector(".bitems")).toBeNull();
+  (d.querySelector("[data-brief-toggle]") as any).click();
+  (d.querySelector("[data-brief-seen]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(calls.some(c => c.p === "/api/brief/seen" && c.m === "POST")).toBe(true);
+  (d.querySelector('.bitem[data-brief-open="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.querySelector(".feed")).not.toBeNull();
   await w.happyDOM.abort(); w.close();
 });
 
