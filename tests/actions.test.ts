@@ -322,3 +322,11 @@ test("Hochgescrollte Frage: erst Strg+Ende schicken, sonst verschluckt Claude di
     { m: "pane.send_keys", p: { pane_id: "w1:p1", keys: ["2"] } },
   ]);
 });
+
+test("sendPrompt merkt sich den Text (für eine von einem Hook verworfene Nachricht)", async () => {
+  const { fn } = fake(() => idle);
+  const a = new Actions(fn as any, () => snap("idle"));
+  await a.sendPrompt("w1:p1", "Hallo Welt");
+  expect(a.lastSent.get("w1:p1")?.text).toBe("Hallo Welt");
+  expect(Math.abs(Date.now() - a.lastSent.get("w1:p1")!.at)).toBeLessThan(2000);
+});

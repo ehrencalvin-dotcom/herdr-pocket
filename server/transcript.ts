@@ -10,7 +10,7 @@ export type FeedItem =
   | { t: "tool"; k: string; a: string; s: "ok" | "run" | "err" }
   | { t: "diff"; f: string; add: number; del: number; lines: string[] };
 export type PlanStep = [string, "done" | "run" | "todo"];
-export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null };
+export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null; dropped: { id: string; at: number; reason: string } | null };
 
 const MAX_DIFF_LINES = 40;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -61,6 +61,8 @@ export function parseTranscript(text: string): SessionInfo {
   let browserAt = 0;
   // Warteschlange von Claude Code: eingereiht, aber noch nicht aufgenommen (null = ohne Text, z. B. interne Meldungen)
   const queue: (string | null)[] = [];
+  // Zuletzt von einem Hook verworfene Nachricht (z. B. cache-tax), gilt bis zur nächsten echten Nachricht
+  let dropped: SessionInfo["dropped"] = null;
 
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -91,6 +93,7 @@ export function parseTranscript(text: string): SessionInfo {
     if (att && att.type === "queued_command" && att.commandMode === "prompt" && att.origin?.kind === "human") {
       const t = userText(att.prompt);
       if (t && t.trim() && !isInternal(t)) {
+        dropped = null;
         feed.push({ t: "user", v: t });
         const ts = Date.parse(o.timestamp);
         if (ts > last) last = ts;
@@ -98,6 +101,10 @@ export function parseTranscript(text: string): SessionInfo {
       continue;
     }
 
+    if (o.type === "system" && !o.isSidechain && o.promptSubmitEnding?.ending?.kind === "dropped_by_hook") {
+      dropped = { id: String(o.uuid || o.timestamp), at: Date.parse(o.timestamp) || 0, reason: String(o.promptSubmitEnding.ending.reason || "") };
+      continue;
+    }
     if (o.type === "permission-mode") { mode = o.permissionMode ?? mode; continue; }
     if (o.type === "system" && o.subtype === "compact_boundary") { compactTrigger = String(o.compactMetadata?.trigger || ""); continue; }
     if (o.type === "user" && o.isCompactSummary) {
@@ -174,7 +181,7 @@ export function parseTranscript(text: string): SessionInfo {
         continue;
       }
       const t = userText(content);
-      if (t && t.trim() && !isInternal(t)) feed.push({ t: "user", v: t });
+      if (t && t.trim() && !isInternal(t)) { feed.push({ t: "user", v: t }); dropped = null; }
     }
   }
 
@@ -185,7 +192,7 @@ export function parseTranscript(text: string): SessionInfo {
   // Letztes Werkzeug noch ohne Ergebnis (z. B. eine offene Frage): herdr erkennt hochgescrollte Fragen nicht als "wartet"
   const lastTool = [...feed].reverse().find(x => x.t === "tool") as Extract<FeedItem, { t: "tool" }> | undefined;
   const openTool = lastTool && lastTool.s === "run" ? lastTool.k : null;
-  return { last, pending, feed, plan, subs: openAgents.size, ctx, model, effort, mode, changes: feed.filter(x => x.t === "diff"), browserAt, openTool };
+  return { last, pending, feed, plan, subs: openAgents.size, ctx, model, effort, mode, changes: feed.filter(x => x.t === "diff"), browserAt, openTool, dropped };
 }
 
 // Große Verläufe nur ab dem Ende lesen (ab einer Zeilengrenze), damit der Server nicht blockiert

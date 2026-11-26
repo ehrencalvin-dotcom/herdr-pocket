@@ -12,6 +12,7 @@ import { Actions, ActionError } from "./actions.ts";
 import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
+import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
 import { loadConfig, ConfigError } from "./config.ts";
@@ -51,6 +52,13 @@ const activity = new Activity();
 let settings: Settings = readJson("settings.json", DEFAULT_SETTINGS);
 let pins: string[] = readJson("pins.json", []);
 let seen: Record<string, number> = readJson("seen.json", {});
+// Ausgeblendete oder erledigte verworfene Nachrichten (cache-tax), nach uuid des Verlaufseintrags
+let dismissedDrops: Record<string, number> = pruneDismissed(readJson("dropped.json", {}));
+function dropOf(a: Agent, i: SessionInfo | null) {
+  const d = i?.dropped;
+  if (!d || a.status === "working" || dismissedDrops[d.id]) return null;
+  return { id: d.id, ...describeDrop(d.reason), msg: matchSent(actions.lastSent.get(a.id), d.at) };
+}
 export const hooks = { onStatus: [] as ((a: Agent, from: Status, to: Status, s: Settings) => void)[] };
 
 let verify: ((r: Request) => Promise<{ email: string } | null>) | null = null;
@@ -225,7 +233,9 @@ async function route(req: Request, url: URL): Promise<Response> {
       // Statuszeile beim Arbeiten (Dauer, Tokens), damit man sieht, dass wirklich noch etwas passiert
       spinner: a.status === "working" ? parseSpinner(visible) : null,
       // Eingereiht, aber von Claude noch nicht aufgenommen; nach Ende der Runde ist die Liste ohnehin leer
-      pending: a.status === "working" || a.status === "blocked" ? i?.pending ?? [] : [] });
+      pending: a.status === "working" || a.status === "blocked" ? i?.pending ?? [] : [],
+      // Von einem Plugin-Hook verworfene Nachricht (cache-tax bei kaltem Cache): im Chat bestätigen oder verwerfen
+      dropped: dropOf(a, i) });
   }
   // Slash-Befehle für die Autovervollständigung, je Projektordner eine Minute zwischengespeichert
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/commands$/))) {
@@ -263,6 +273,20 @@ async function route(req: Request, url: URL): Promise<Response> {
     const text = String(b.text || "").trim(); if (!text) return fail(400, "Leere Nachricht");
     if (a.status === "working" && !b.now) { queue.push(a.id, text); scheduleState(); return json({ queued: true }); }
     await actions.sendPrompt(a.id, text); return json({ ok: true });
+  }
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/dropped$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const b = await body();
+    const d = dropOf(a, await session(a));
+    if (!d || d.id !== String(b.id || "")) return fail(409, "Hinweis ist nicht mehr aktuell");
+    if (b.send) {
+      if (!d.msg) return fail(409, "Den Text kennt die App nicht, bitte neu schreiben und senden");
+      await actions.sendPrompt(a.id, d.msg);
+    }
+    dismissedDrops = pruneDismissed({ ...dismissedDrops, [d.id]: Date.now() });
+    writeJson("dropped.json", dismissedDrops);
+    broadcast({ type: "feed", pane: a.id });
+    return json({ ok: true, text: b.send ? undefined : d.msg });
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/queue\/([\w-]+)\/send$/))) {
     const e = queue.take(r[1], r[2]); if (!e) return fail(404, "Eintrag ist schon weg");

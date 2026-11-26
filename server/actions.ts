@@ -74,11 +74,15 @@ export class Actions {
     return null;
   }
 
+  // Zuletzt gesendete Nachricht je Agent: verwirft ein Hook sie (cache-tax), kennt Claude Code den Text nicht mehr
+  lastSent = new Map<string, { text: string; at: number }>();
+
   // force: ohne Prüfung auf blockierende Anzeigen (Beenden mit /exit muss immer gehen)
   async sendPrompt(pane: string, text: string, force = false) {
     if (!text.trim()) throw new ActionError(400, "Leere Nachricht");
     const b = force ? null : await this.blocker(pane).catch(() => null);
     if (b) throw new ActionError(409, b);
+    this.lastSent.set(pane, { text, at: Date.now() });
     // herdr nimmt agent.prompt bei opencode nicht an ("not an active named agent"): bei Nicht-Claude direkt tippen
     const a = this.snapshot().agents.find(x => x.id === pane);
     if (a && a.kind && a.kind !== "claude") return this.wrap((async () => {

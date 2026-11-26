@@ -320,6 +320,13 @@
     return '<div class="diff"><div class="h"><span class="k" style="font-weight:600">Bearbeitet</span><code>' + esc(home(x.f)) + '</code><span class="add">+' + x.add + '</span><span class="del">−' + x.del + '</span>' + (withComment ? '<button type="button" data-comment="' + esc(home(x.f)) + '">Kommentieren</button>' : "") + '</div><pre>' + x.lines.map(l => '<span class="' + (l[0] === "+" ? "p" : l[0] === "-" ? "m" : "") + '">' + esc(l) + '</span>').join("\n") + '</pre></div>';
   }
   // Tipp des Plugins "You should know": Text, Erklärung zum Aufklappen, Knöpfe wie im Terminal (1, 2, 0 ...)
+  // Von einem Plugin verworfene Nachricht (cache-tax bei kaltem Cache): Claude Code behält den Text nicht, die App schon
+  function dropHTML(x) {
+    return '<div class="tipcard dropcard"><div class="tiph"><span class="spark">⏸</span>' + esc(x.title) + '</div>' +
+      (x.msg ? '<div class="dropq">' + esc(x.msg) + '</div>' : "") + '<div class="tipt">' + esc(x.text) + '</div>' +
+      (x.msg ? '<div class="btnrow"><button type="button" class="btn primary" data-dropsend>Trotzdem senden' + (x.cost ? " (≈ " + esc(x.cost) + ")" : "") + '</button><button type="button" class="btn" data-dropno>Nicht senden</button></div>'
+        : '<div class="hint">Die Nachricht wurde im Terminal getippt oder ist der App nicht mehr bekannt. Schreib sie nochmal und sende, dann geht sie durch.</div><div class="btnrow"><button type="button" class="btn" data-dropno>Ausblenden</button></div>') + '</div>';
+  }
   const TIP_LABEL = { "Learn more": "Mehr erfahren", "Knew this already": "Wusste ich schon", "Dismiss": "Ausblenden", "Understood": "Verstanden", "Chat in main session": "Im Chat besprechen" };
   const tipOpen = {};
   function tipHTML(t) {
@@ -434,6 +441,7 @@
     if (F.auth) h += authHTML(F.auth);
     if (F.panel) h += panelHTML(F.panel);
     if (F.tip) h += tipHTML(F.tip);
+    if (F.dropped && a.status !== "working") h += dropHTML(F.dropped);
     h += (a.queue || []).map(q => '<div class="queued"><div>' + esc(q.text) + '</div><small>Wird nach diesem Zug gesendet<button type="button" data-qnow="' + esc(q.id) + '">Jetzt senden</button><button type="button" data-qdel="' + esc(q.id) + '">Verwerfen</button></small></div>').join("");
     return h;
   }
@@ -1093,6 +1101,22 @@
     if (t.dataset.slash) { pickSlash(t.dataset.slash); return; }
     if (t.dataset.pkey) { const id = state.agent; if (id) API.post("/api/panes/" + enc(id) + "/keys", { keys: [t.dataset.pkey] }).then(() => { setTimeout(() => loadFeed(id), 400); setTimeout(() => loadFeed(id), 1200); }, e => toast(e.message)); return; }
     if (t.hasAttribute("data-authcancel")) { const id = state.agent; if (id) API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] }).then(() => { toast("Anmeldung abgebrochen"); setTimeout(() => loadFeed(id), 800); }, e => toast(e.message)); return; }
+    if (t.hasAttribute("data-dropsend") || t.hasAttribute("data-dropno")) {
+      const id = state.agent, x = (feeds[id] || {}).dropped; if (!x) return;
+      const send = t.hasAttribute("data-dropsend");
+      act(() => API.post("/api/agents/" + enc(id) + "/dropped", { id: x.id, send }), send ? "Gesendet" : "").then(r => {
+        // Nicht senden: der Text kommt zurück ins Eingabefeld, nichts geht verloren
+        const ta = $("#msg");
+        if (!send && r && r.text && ta) {
+          ta.value = ta.value.trim() ? ta.value.replace(/\s*$/, "") + "\n\n" + r.text : r.text;
+          drafts[id] = ta.value; store.set("drafts", drafts); autoGrow(ta); syncClear();
+          toast("Text ist wieder im Eingabefeld");
+        }
+        if (feeds[id]) feeds[id].dropped = null;
+        renderMain(); refreshState(); setTimeout(() => loadFeed(id), 700);
+      }).catch(() => { loadFeed(id); });
+      return;
+    }
     if (t.dataset.tipkey != null || t.hasAttribute("data-tipchat")) {
       const id = state.agent, tip = (feeds[id] || {}).tip, opts = (tip && tip.options) || [];
       let key = t.dataset.tipkey;

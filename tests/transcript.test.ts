@@ -152,3 +152,14 @@ test("openTool: offenes Werkzeug am Ende (z. B. Frage), null sobald ein Ergebnis
   expect(parseTranscript(ask + "\n" + res).openTool).toBe(null);
   expect(parseTranscript("").openTool).toBe(null);
 });
+
+test("dropped: von einem Hook verworfene Nachricht, weg sobald danach eine Nachricht durchging", () => {
+  const reason = "cache-tax: the prompt cache went cold 10h44m ago. Sending this re-writes up to 128,990 tokens at $8/MTok = $1.03 (a warm turn would have cost $0.03). Send it again to pay it, and keepwarm will then hold the cache for 3h00m. Or /clear and start from a note.";
+  const drop = JSON.stringify({ type: "system", subtype: "informational", uuid: "d1", timestamp: "2026-11-23T07:12:26.897Z", content: "Prompt dropped by a hook: " + reason, level: "warning",
+    promptSubmitEnding: { ending: { kind: "dropped_by_hook", reason }, promptKept: false } });
+  const notice = JSON.stringify({ type: "system", subtype: "informational", uuid: "n1", timestamp: "2026-11-23T03:01:33Z", content: "cache-tax: resuming cold.", level: "notice" });
+  expect(parseTranscript(notice + "\n" + drop).dropped).toEqual({ id: "d1", at: Date.parse("2026-11-23T07:12:26.897Z"), reason });
+  const user = JSON.stringify({ type: "user", timestamp: "2026-11-23T07:12:55Z", message: { role: "user", content: "Nochmal" } });
+  expect(parseTranscript(drop + "\n" + user).dropped).toBe(null);
+  expect(parseTranscript(notice).dropped).toBe(null);
+});

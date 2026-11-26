@@ -33,7 +33,10 @@ beforeAll(() => {
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
       if (u.pathname === "/api/activity") return J({ entries: [] });
       if (u.pathname === "/api/settings") return J({ notify: { blocked: true, done: true, working: false }, quiet: true });
+      if (u.pathname.endsWith("/dropped")) return J(body && body.send ? { ok: true } : { ok: true, text: "Hallo nochmal" });
       if (u.pathname.endsWith("/feed") && withWelcome) return J({ feed: [], screen: " ▐▛███▛█   Claude Code v2.1.330\n reflect · roher Text", dialog: null, pending: [] });
+      if (u.pathname.endsWith("/feed") && withDrop) return J({ feed: [{ t: "user", v: "Vorher" }], screen: null, dialog: null, pending: [],
+        dropped: { id: "d1", title: "Cache ist kalt, Nachricht nicht gesendet", text: "Seit 10h44m keine Antwort mehr.", cost: "1,03 $", msg: withDrop === "nomsg" ? null : "Hallo nochmal" } });
       if (u.pathname.endsWith("/feed") && withBrowserFeed) return J({ feed: [{ t: "user", v: "Such was" }, { t: "tool", k: "mcp__claude-in-chrome__navigate", a: "https://example.org", s: "ok" }, { t: "tool", k: "Bash", a: "ls", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: null, pending: [] });
       if (u.pathname.endsWith("/feed") && withCompact) return J({ feed: [{ t: "user", v: "Vorher" }, { t: "compact", trigger: "auto", v: "Summary:\n1. **Ziel:** App bauen" }, { t: "user", v: "Weiter" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
@@ -75,6 +78,7 @@ let blockSend = false;
 let tipNow: any = null;
 let withCompact = false;
 let withBrowserFeed = false;
+let withDrop: false | "msg" | "nomsg" = false;
 let withWelcome = false;
 const TIP = { tag: "Heads up", line: "Die Grenze verschiebt Stufe 2 auf Tag 9.", explanation: "**Kürzere Abwesenheit**\n* Bisher 6 Stunden.\n* Jetzt 2 Stunden.", options: [{ key: "1", label: "Understood" }, { key: "2", label: "Chat in main session" }, { key: "0", label: "Dismiss" }] };
 function ev2(w: any, file: any) {
@@ -1019,6 +1023,59 @@ test("Mehrfachauswahl: Kästchen, Absenden-Knopf, Umschalten bei gleichem Hash w
     expect(calls.find(c => c.p.endsWith("/answer"))?.body).toEqual({ hash: "msel000000000000", option: "submit" });
     await w.happyDOM.abort(); w.close();
   } finally { a.dialog = old; }
+});
+
+test("Verworfene Nachricht (cache-tax): Karte mit Trotzdem senden und Nicht senden", async () => {
+  withDrop = "msg";
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "done" } : a) } });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  const card = d.querySelector(".dropcard")!;
+  expect(card.textContent).toContain("Cache ist kalt");
+  expect(card.textContent).toContain("Hallo nochmal");
+  expect(card.querySelector("[data-dropsend]")!.textContent).toContain("1,03 $");
+  (card.querySelector("[data-dropsend]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p.endsWith("/dropped"))).toEqual({ m: "POST", p: "/api/agents/w1:p2/dropped", body: { id: "d1", send: true } });
+  expect(d.querySelector(".dropcard")).toBeNull();
+  withDrop = false;
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Verworfene Nachricht: Nicht senden holt den Text ins Eingabefeld zurück", async () => {
+  withDrop = "msg";
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "done" } : a) } });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  calls.length = 0;
+  (d.querySelector(".dropcard [data-dropno]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p.endsWith("/dropped"))!.body).toEqual({ id: "d1", send: false });
+  expect((d.getElementById("msg") as any).value).toContain("Hallo nochmal");
+  withDrop = false;
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Verworfene Nachricht ohne bekannten Text: nur Hinweis und Ausblenden", async () => {
+  withDrop = "nomsg";
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "done" } : a) } });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  const card = d.querySelector(".dropcard")!;
+  expect(card.querySelector("[data-dropsend]")).toBeNull();
+  expect(card.textContent).toContain("nochmal");
+  expect(card.querySelector("[data-dropno]")!.textContent).toContain("Ausblenden");
+  withDrop = false;
+  await w.happyDOM.abort(); w.close();
 });
 
 test("Agent arbeitet und der Chat wird neu gezeichnet: das Eingabefeld bleibt dasselbe Element und behält den Fokus (iOS-Tastatur bleibt offen)", async () => {

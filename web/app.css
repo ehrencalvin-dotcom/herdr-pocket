@@ -587,6 +587,9 @@ input, textarea, select { font-size: 16px !important; }
 .autoblock { font-size: 13px; color: var(--blocked); margin: 8px 0 2px; }
 .autoblock .cd { font-weight: 600; font-variant-numeric: tabular-nums; }
 
+/* Von einem Plugin verworfene Nachricht (cache-tax) */
+.dropcard .dropq { margin: 6px 0 8px; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--accent-soft, rgba(127,127,127,.08)); border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+
 /* Startkarte einer neuen Sitzung ohne Nachricht */
 .welcomecard { margin: 12px auto; max-width: 420px; display: grid; justify-items: center; gap: 6px; text-align: center; padding: 16px 16px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .welcomecard b { font-size: 18px; }
