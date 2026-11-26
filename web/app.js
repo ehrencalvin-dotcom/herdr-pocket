@@ -487,12 +487,83 @@
   }
   function changesHTML(a) {
     const d = changes[a.id];
-    if (!d) return '<div class="changes"><div class="loading">Lade …</div></div>';
-    if (!d.length) return '<div class="changes"><div class="empty">Seit Beginn der Sitzung hat dieser Agent keine Dateien geändert.</div></div>';
+    let h = '<div class="changes">' + gitHTML(a) + '<div class="gsec">In dieser Sitzung</div>';
+    if (!d) return h + '<div class="loading">Lade …</div></div>';
+    if (!d.length) return h + '<div class="empty">Seit Beginn der Sitzung hat dieser Agent keine Dateien geändert.</div></div>';
     const add = d.reduce((n, x) => n + x.add, 0), del = d.reduce((n, x) => n + x.del, 0);
-    return '<div class="changes"><div class="sum"><b>' + d.length + (d.length === 1 ? " Datei" : " Dateien") + '</b><span style="color:var(--done);font-weight:600">+' + add + '</span><span style="color:#d14343;font-weight:600">−' + del + '</span><span class="hint">seit Beginn der Sitzung, nur lesen</span></div>' +
+    return h + '<div class="sum"><b>' + d.length + (d.length === 1 ? " Datei" : " Dateien") + '</b><span style="color:var(--done);font-weight:600">+' + add + '</span><span style="color:#d14343;font-weight:600">−' + del + '</span><span class="hint">Bearbeitungen von Claude, nur lesen</span></div>' +
       d.map(x => diffHTML(x, true)).join("") + '</div>';
   }
+  // Git-Stand des Agent-Ordners (Tab Änderungen): Branch, Push, PR mit CI, geänderte Dateien mit Diff, letzte Commits
+  const gits = {};          // pane -> Antwort von /git oder { error }
+  const gdiff = {};         // pane + "\0" + Pfad -> { lines, more, binary } | "load" | { error }
+  const gitAt = {};
+  const BRANCH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 5-7 4-11.2 7.8"/></svg>';
+  const PR_STATE = { OPEN: "offen", MERGED: "gemergt", CLOSED: "geschlossen" };
+  const KIND_CLS = { neu: "add", unverfolgt: "add", "gelöscht": "del", konflikt: "warn" };
+  const COMMIT_PROMPT = "Bitte committe die aktuellen Änderungen in sinnvollen Commits mit passenden Commit-Nachrichten. Noch nicht pushen.";
+  const PR_PROMPT = "Bitte pushe den aktuellen Branch und erstelle mit gh einen Pull Request mit passendem Titel und kurzer Beschreibung.";
+  async function loadGit(id, force) {
+    if (!force && gitAt[id] && Date.now() - gitAt[id] < 3000) return;
+    gitAt[id] = Date.now();
+    try { gits[id] = await API.get("/api/agents/" + enc(id) + "/git"); } catch (e) { gits[id] = { error: e.message || "Git ging nicht" }; }
+    const g = gits[id];
+    // Offene Diffs nachladen, verschwundene Dateien zuklappen
+    Object.keys(gdiff).filter(k => k.startsWith(id + "\0")).forEach(k => {
+      const path = k.slice(id.length + 1);
+      if (!g.repo || !g.status.files.some(f => f.path === path)) delete gdiff[k];
+      else if (force) loadDiff(id, path, true);
+    });
+    if (state.agent === id && state.view === "changes") renderMain();
+  }
+  async function loadDiff(id, path, quiet) {
+    const k = id + "\0" + path;
+    if (!quiet) { gdiff[k] = "load"; renderMain(); }
+    try { gdiff[k] = await API.get("/api/agents/" + enc(id) + "/git/diff?path=" + enc(path)); } catch (e) { gdiff[k] = { error: e.message }; }
+    if (state.agent === id && state.view === "changes") renderMain();
+  }
+  function gdiffHTML(d) {
+    if (d === "load") return '<div class="loading">Lade Diff …</div>';
+    if (d.error) return '<div class="hint gdpad">' + esc(d.error) + '</div>';
+    if (d.binary) return '<div class="hint gdpad">Binärdatei, kein Text-Diff.</div>';
+    if (!d.lines.length) return '<div class="hint gdpad">Keine Unterschiede im Inhalt (nur Rechte oder Leerzeichen).</div>';
+    return '<pre>' + d.lines.map(l => '<span class="' + (l.startsWith("@@") ? "h" : l[0] === "+" ? "p" : l[0] === "-" ? "m" : "") + '">' + esc(l) + '</span>').join("\n") + '</pre>' +
+      (d.more ? '<div class="hint gdpad">… und ' + d.more + ' weitere Zeilen</div>' : "");
+  }
+  function gitHTML(a) {
+    const g = gits[a.id];
+    if (!g) return '<div class="gitcard"><div class="loading">Lade Git …</div></div>';
+    if (g.error) return '<div class="gitcard"><div class="hint">' + esc(g.error) + '</div></div>';
+    if (!g.repo) return '<div class="gitcard"><div class="hint">Kein Git-Repository in ' + esc(home(a.cwd)) + '.</div></div>';
+    const s = g.status, pr = g.pr, ck = pr ? pr.checks : [];
+    const canPush = !!s.branch && !s.behind && (s.upstream ? s.ahead > 0 : g.commits.length > 0);
+    const cnt = st => ck.filter(c => c.state === st).length;
+    let h = '<div class="gitcard"><div class="ghead"><span class="branch">' + BRANCH_SVG + '<b>' + esc(s.branch || "kein Branch") + '</b></span>' +
+      (s.upstream ? (s.ahead ? '<span class="pill working">' + s.ahead + ' zum Pushen</span>' : "") + (s.behind ? '<span class="pill blocked">' + s.behind + ' hinterher</span>' : "") + (!s.ahead && !s.behind ? '<span class="pill done">aktuell</span>' : "")
+        : '<span class="pill">ohne Upstream</span>') +
+      '<button type="button" class="iconbtn greload" data-git-reload title="Neu laden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>';
+    if (pr) h += '<a class="prrow" href="' + (IOS_APP ? "x-safari-" : "") + esc(pr.url) + '" target="_blank" rel="noopener noreferrer"><span class="prn">#' + pr.number + '</span><span class="prt">' + esc(pr.title) + '</span>' +
+      '<span class="pill' + (pr.state === "OPEN" ? " working" : pr.state === "MERGED" ? " done" : "") + '">' + esc(PR_STATE[pr.state] || pr.state) + (pr.draft ? " · Entwurf" : "") + '</span>' +
+      (ck.length ? '<span class="checks" title="CI-Checks">' + (cnt("fail") ? '<span class="cf">✗ ' + cnt("fail") + '</span>' : "") + (cnt("run") ? '<span class="cr">● ' + cnt("run") + '</span>' : "") + (cnt("ok") ? '<span class="co">✓ ' + cnt("ok") + '</span>' : "") + '</span>' : "") + '</a>';
+    const btns = [];
+    if (s.files.length) btns.push('<button type="button" class="btn" data-git-commit>Commit lassen</button>');
+    if (canPush) btns.push('<button type="button" class="btn primary" data-git-push>Push' + (s.upstream ? " (" + s.ahead + ")" : "") + '</button>');
+    if (g.gh && !pr && s.branch && !/^(main|master)$/.test(s.branch)) btns.push('<button type="button" class="btn" data-git-pr>PR erstellen lassen</button>');
+    if (btns.length) h += '<div class="btnrow gbtns">' + btns.join("") + '</div>';
+    h += '<div class="gsec">' + (s.files.length ? s.files.length + (s.files.length === 1 ? " Datei geändert" : " Dateien geändert") : "Keine offenen Änderungen") + '</div>';
+    h += s.files.map(f => {
+      const d = gdiff[a.id + "\0" + f.path];
+      return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>vorgemerkt</small>' : "") + CHEV + '</button>' +
+        (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div>' : "") + '</div>';
+    }).join("");
+    if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
+    return h + '</div>';
+  }
+  function gitPrompt(text, label) {
+    const id = state.agent; if (!id) return;
+    act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text }), label).then(() => { state.view = "chat"; renderMain(); loadFeed(id); }).catch(() => {});
+  }
+
   function ringSVG(p) {
     const r = 7, c = 2 * Math.PI * r;
     return '<svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="var(--surface-2)" stroke-width="3"/><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="' + (c * p / 100).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 9 9)"/></svg>';
@@ -620,7 +691,7 @@
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>zuletzt</span></div></div><div class="scroll gutter"><div class="tl">' + tlHTML() + '</div></div>';
@@ -920,6 +991,7 @@
     if (a && state.view === "chat" && document.visibilityState === "visible" && (a.status === "working" || (feeds[a.id] || {}).auth || (feeds[a.id] || {}).panel)) loadFeed(a.id);
   }, 4000);
   async function loadChanges(id) {
+    loadGit(id);
     try { changes[id] = (await API.get("/api/agents/" + encodeURIComponent(id) + "/changes")).changes; } catch (_) { changes[id] = []; }
     if (state.agent === id && state.view === "changes") renderMain();
   }
@@ -1361,6 +1433,21 @@
     const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser]");
     if (!t) return;
     if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
+    if (t.hasAttribute("data-git-reload")) { loadGit(state.agent, true); return; }
+    if (t.dataset.gfile != null) {
+      const k = state.agent + "\0" + t.dataset.gfile;
+      if (gdiff[k]) { delete gdiff[k]; renderMain(); } else loadDiff(state.agent, t.dataset.gfile);
+      return;
+    }
+    if (t.hasAttribute("data-git-commit")) { gitPrompt(COMMIT_PROMPT, "Auftrag zum Commit gesendet"); return; }
+    if (t.hasAttribute("data-git-pr")) { gitPrompt(PR_PROMPT, "Auftrag für den PR gesendet"); return; }
+    if (t.hasAttribute("data-git-push")) {
+      const id = state.agent, g = gits[id]; if (!g || !g.repo) return;
+      const s = g.status;
+      confirmSheet("Pushen?", (s.upstream ? s.ahead + (s.ahead === 1 ? " Commit" : " Commits") + " nach " + s.upstream : "Branch " + s.branch + " neu nach origin") + ". Das geht direkt raus, ohne den Agent.", [
+        { l: "Push", kind: "primary", act: () => act(() => API.post("/api/agents/" + enc(id) + "/git/push"), "Gepusht").then(() => loadGit(id, true)).catch(() => loadGit(id, true)) }, { l: "Abbrechen" }]);
+      return;
+    }
     if (t.hasAttribute("data-open-browser")) { e.stopPropagation(); openBrowser(); return; }
     if (t.hasAttribute("data-browser-kbd")) { toggleKbd(); return; }
     if (t.hasAttribute("data-browser-zoom")) { toggleBZoom(); return; }

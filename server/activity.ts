@@ -2,11 +2,11 @@
 import { readJson, writeJson } from "./store.ts";
 import type { Status } from "./model.ts";
 
-export type Entry = { t: string; s: Status | "end" | "sleep"; pane: string; project: string; w: string; d: string };
+export type Entry = { t: string; s: Status | "end" | "sleep" | "push"; pane: string; project: string; w: string; d: string };
 const MAX = 500;
 const FILE = "activity.json";
 
-export const LABEL: Record<string, string> = { blocked: "Wartet auf Freigabe", done: "Fertig", working: "Arbeitet", idle: "Bereit", end: "Beendet", sleep: "Schlafen gelegt" };
+export const LABEL: Record<string, string> = { blocked: "Wartet auf Freigabe", done: "Fertig", working: "Arbeitet", idle: "Bereit", end: "Beendet", sleep: "Schlafen gelegt", push: "Gepusht" };
 
 export class Activity {
   private list: Entry[] = readJson<Entry[]>(FILE, []);

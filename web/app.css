@@ -633,6 +633,42 @@ input, textarea, select { font-size: 16px !important; }
 .pintg[aria-pressed="true"] { opacity: 1; color: var(--accent); }
 .pintg[aria-pressed="true"] svg { fill: currentColor; }
 
+/* Git im Tab Änderungen */
+.gitcard { display: grid; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; min-width: 0; }
+.ghead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ghead .branch { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-family: var(--font-mono); font-size: 13.5px; margin-right: auto; }
+.ghead .branch b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ghead .branch svg { width: 16px; height: 16px; color: var(--accent); flex: none; }
+.ghead .greload { width: 30px; height: 30px; }
+.ghead .greload svg { width: 16px; height: 16px; }
+.prrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); color: inherit; text-decoration: none; min-width: 0; }
+.prrow .prn { font-weight: 700; color: var(--accent); }
+.prrow .prt { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prrow .checks { display: inline-flex; gap: 8px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.checks .co { color: var(--done); } .checks .cf { color: #d14343; } .checks .cr { color: var(--working); }
+.gbtns { flex-wrap: wrap; }
+.gbtns .btn { flex: 1 1 auto; }
+.gsec { font-size: 12px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); padding-top: 4px; }
+.gfile { min-width: 0; }
+.gfile > button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 6px 0; min-width: 0; }
+.gfile > button code { font-family: var(--font-mono); font-size: 12.5px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.gfile > button small { color: var(--muted); font-size: 11.5px; }
+.gfile > button svg { width: 14px; height: 14px; color: var(--muted); flex: none; transition: transform 0.15s; }
+.gfile.open > button svg { transform: rotate(180deg); }
+.gk { flex: none; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.gk.add { background: var(--done-soft); color: var(--done); }
+.gk.del { background: color-mix(in srgb, #d14343 16%, transparent); color: #d14343; }
+.gk.warn { background: var(--blocked-soft); color: var(--blocked); }
+.gdiff { margin-bottom: 6px; }
+.diff pre .h { color: var(--working); }
+.gdpad { padding: 8px 12px; }
+.gcommits { display: grid; gap: 2px; }
+.gcommit { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; font-size: 13.5px; padding: 3px 0; min-width: 0; }
+.gcommit code { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.gcommit span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gcommit small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.gcommit small b { color: var(--working); }
+
 /* Teilen: Agent wählen */
 .sharelist { display: grid; gap: 8px; }
 .sharepick { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }

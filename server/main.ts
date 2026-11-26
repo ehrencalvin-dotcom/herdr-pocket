@@ -31,6 +31,7 @@ import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Setti
 import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
+import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.ts";
 import type { Agent, Status } from "./model.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
@@ -60,6 +61,16 @@ const run: Run = async (cmd, timeoutMs = 30_000) => {
   } catch (e: any) { return { code: 127, out: String(e?.message || e) }; }
 };
 const MCP_OUT = join(homedir(), ".cache/playwright-mcp");
+// Wie run, aber stdout und stderr getrennt, mit Arbeitsordner und zusätzlichen Umgebungsvariablen (git, gh, claude -p)
+const exec: Exec = async (cmd, o = {}) => {
+  try {
+    const p = Bun.spawn(cmd, { cwd: o.cwd, env: { ...TOOL_ENV, ...(o.env || {}) }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const t = setTimeout(() => p.kill(), o.timeoutMs ?? 30_000);
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    const code = await p.exited; clearTimeout(t);
+    return { code, out, err };
+  } catch (e: any) { return { code: 127, out: "", err: String(e?.message || e) }; }
+};
 
 ensureDir();
 // Ein Fehler in einem Hintergrund-Callback darf den Server nicht beenden
@@ -528,6 +539,21 @@ async function route(req: Request, url: URL): Promise<Response> {
     const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model: b.model, effort: b.effort, prompt: b.prompt, shell: !!b.shell, agent: b.agent ? String(b.agent) : "claude" });
     return json({ pane });
   }
+  // Git-Stand des Agent-Ordners, Diff einer Datei, Push
+  if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    return json(await gitInfo(exec, a.cwd, url.searchParams.get("pr") !== "0"));
+  }
+  if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git\/diff$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    return json(await fileDiff(exec, a.cwd, url.searchParams.get("path") || ""));
+  }
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/git\/push$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const out = await gitPush(exec, a.cwd);
+    activity.add({ s: "push", pane: a.id, project: a.project, w: LABEL.push, d: out.split("\n")[0] || a.title });
+    return json({ ok: true, out });
+  }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
   if (req.method === "GET" && p === "/api/settings") return json(settings);
   if (req.method === "PUT" && (r = m(/^\/api\/agents\/([^/]+)\/pin$/))) {
@@ -631,7 +657,7 @@ export const server = Bun.serve({
     try {
       return await route(req, url);
     } catch (e: any) {
-      if (e instanceof ActionError) return fail(e.status, e.message);
+      if (e instanceof ActionError || e instanceof GitError) return fail(e.status, e.message);
       console.error(e);
       return fail(500, "Interner Fehler");
     }

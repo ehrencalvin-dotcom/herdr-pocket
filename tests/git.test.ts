@@ -1,0 +1,105 @@
+import { test, expect, beforeAll, afterAll } from "bun:test";
+import { mkdtempSync, writeFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { parseStatus, parseLog, parsePr, gitInfo, fileDiff, push, GitError, type Exec } from "../server/git.ts";
+
+test("parseStatus: Branch, Upstream, Ahead/Behind und Dateiarten", () => {
+  const out = [
+    "# branch.oid abc", "# branch.head main", "# branch.upstream origin/main", "# branch.ab +2 -1",
+    "1 .M N... 100644 100644 100644 a b server/main.ts",
+    "1 A. N... 000000 100644 100644 a b neu datei.ts",
+    "2 R. N... 100644 100644 100644 a b R100 neu/name.ts", "alt/name.ts",
+    "u UU N... 100644 100644 100644 100644 a b c konflikt.ts",
+    "? notizen.md", "",
+  ].join("\0");
+  const s = parseStatus(out);
+  expect(s).toMatchObject({ branch: "main", upstream: "origin/main", ahead: 2, behind: 1 });
+  expect(s.files.map(f => [f.path, f.kind, f.staged])).toEqual([
+    ["server/main.ts", "geändert", false], ["neu datei.ts", "neu", true], ["neu/name.ts", "umbenannt", true], ["konflikt.ts", "konflikt", false], ["notizen.md", "unverfolgt", false],
+  ]);
+  expect(s.files[2].from).toBe("alt/name.ts");
+  expect(parseStatus("# branch.head (detached)\0").branch).toBeNull();
+});
+
+test("parseLog: die ersten 'ahead' Commits gelten als nicht gepusht", () => {
+  const out = "aaaaaaaaaaaa\x1f1700000000\x1fDennis\x1fZwei\x1e\nbbbbbbbbbbbb\x1f1690000000\x1fDennis\x1fEins\x1e\n";
+  expect(parseLog(out, 1)).toEqual([
+    { hash: "aaaaaaaaa", subject: "Zwei", at: 1700000000000, author: "Dennis", pushed: false },
+    { hash: "bbbbbbbbb", subject: "Eins", at: 1690000000000, author: "Dennis", pushed: true },
+  ]);
+});
+
+test("parsePr: Checks werden auf ok, fail, run, skip abgebildet", () => {
+  const pr = parsePr(JSON.stringify({ number: 7, title: "X", url: "https://github.com/a/b/pull/7", state: "OPEN", isDraft: false, statusCheckRollup: [
+    { name: "test", conclusion: "SUCCESS" }, { name: "lint", conclusion: "FAILURE" }, { name: "build", status: "IN_PROGRESS", conclusion: "" }, { context: "ext", state: "PENDING" }, { name: "x", conclusion: "SKIPPED" },
+  ] }));
+  expect(pr!.checks.map(c => c.state)).toEqual(["ok", "fail", "run", "run", "skip"]);
+  expect(pr!.checks[3].name).toBe("ext");
+  expect(parsePr("kein json")).toBeNull();
+});
+
+// Echtes Repository im Temp-Ordner
+const realExec: Exec = async (cmd, o = {}) => {
+  const p = Bun.spawn(cmd, { cwd: o.cwd, env: { ...process.env, ...(o.env || {}), GIT_CONFIG_NOSYSTEM: "1" }, stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code: await p.exited, out, err };
+};
+let dir = "";
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), "herdr-git-"));
+  const g = (...a: string[]) => realExec(["git", "-C", dir, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+  await g("init", "-q", "-b", "main");
+  writeFileSync(join(dir, "a.txt"), "eins\nzwei\n");
+  await g("add", "a.txt"); await g("commit", "-q", "-m", "Start");
+  writeFileSync(join(dir, "a.txt"), "eins\ndrei\n");
+  writeFileSync(join(dir, "neu.txt"), "hallo\n");
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+test("gitInfo und fileDiff im echten Repository", async () => {
+  const info = await gitInfo(realExec, dir, false);
+  if (!info.repo) throw new Error("kein Repo");
+  expect(info.status.branch).toBe("main");
+  expect(info.status.files.map(f => [f.path, f.kind])).toEqual([["a.txt", "geändert"], ["neu.txt", "unverfolgt"]]);
+  expect(info.commits[0].subject).toBe("Start");
+  // Ohne Upstream ist kein Commit gepusht
+  expect(info.commits[0].pushed).toBe(false);
+  const d = await fileDiff(realExec, dir, "a.txt");
+  expect(d.lines).toContain("-zwei");
+  expect(d.lines).toContain("+drei");
+  expect(d.lines.some(l => l.startsWith("diff --git"))).toBe(false);
+  const n = await fileDiff(realExec, dir, "neu.txt");
+  expect(n.lines).toContain("+hallo");
+});
+
+test("fileDiff nimmt nur Pfade, die git gemeldet hat", async () => {
+  await expect(fileDiff(realExec, dir, "../../etc/passwd")).rejects.toBeInstanceOf(GitError);
+  await expect(fileDiff(realExec, dir, ".git/config")).rejects.toThrow("nicht (mehr) geändert");
+});
+
+test("kein Repository: repo false", async () => {
+  const none = mkdtempSync(join(tmpdir(), "herdr-nogit-"));
+  try { expect(await gitInfo(realExec, none)).toEqual({ repo: false }); } finally { rmSync(none, { recursive: true, force: true }); }
+});
+
+test("push: ohne Upstream mit -u origin <branch>, ohne Passwortabfrage", async () => {
+  const calls: { cmd: string[]; env?: any }[] = [];
+  const exec: Exec = async (cmd, o = {}) => {
+    calls.push({ cmd, env: o.env });
+    if (cmd.includes("rev-parse")) return { code: 0, out: "/r\n", err: "" };
+    if (cmd.includes("status")) return { code: 0, out: "# branch.head feat\0", err: "" };
+    if (cmd.includes("push")) return { code: 0, out: "", err: "To github.com:a/b.git\n * [new branch]      feat -> feat\n" };
+    return { code: 0, out: "", err: "" };
+  };
+  expect(await push(exec, "/r")).toBe(" * [new branch]      feat -> feat");
+  const p = calls.find(c => c.cmd.includes("push"))!;
+  expect(p.cmd).toEqual(["git", "-C", "/r", "push", "-u", "origin", "feat"]);
+  expect(p.env.GIT_TERMINAL_PROMPT).toBe("0");
+});
+
+test("push: hinter dem Upstream oder nichts zu pushen wird abgelehnt", async () => {
+  const mk = (ab: string): Exec => async cmd => cmd.includes("rev-parse") ? { code: 0, out: "/r", err: "" } : { code: 0, out: "# branch.head main\0# branch.upstream origin/main\0# branch.ab " + ab + "\0", err: "" };
+  await expect(push(mk("+0 -0"), "/r")).rejects.toThrow("Nichts zu pushen");
+  await expect(push(mk("+1 -2"), "/r")).rejects.toThrow("2 Commits hinter");
+});

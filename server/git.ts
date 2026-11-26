@@ -1,0 +1,136 @@
+// Git-Stand eines Agent-Ordners: Branch, Ahead/Behind, geänderte Dateien, letzte Commits, PR mit CI-Status.
+// Befehle laufen ohne Shell (Argumentliste) mit Zeitlimit, Pfade aus Anfragen nur, wenn git sie selbst gemeldet hat.
+
+export type Exec = (cmd: string[], opts?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> }) => Promise<{ code: number; out: string; err: string }>;
+export class GitError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+
+export type GitFile = { path: string; from?: string; x: string; y: string; kind: "neu" | "geändert" | "gelöscht" | "umbenannt" | "konflikt" | "unverfolgt"; staged: boolean };
+export type GitStatus = { branch: string | null; upstream: string | null; ahead: number; behind: number; files: GitFile[] };
+export type Commit = { hash: string; subject: string; at: number; author: string; pushed: boolean };
+export type Check = { name: string; state: "ok" | "fail" | "run" | "skip" };
+export type PullRequest = { number: number; title: string; url: string; state: string; draft: boolean; checks: Check[] };
+export type GitInfo = { repo: true; root: string; status: GitStatus; commits: Commit[]; pr: PullRequest | null; gh: boolean } | { repo: false };
+
+const MAX_FILES = 200;
+
+function kindOf(x: string, y: string): GitFile["kind"] {
+  const c = x + y;
+  if (c === "??") return "unverfolgt";
+  if (/U/.test(c) || c === "AA" || c === "DD") return "konflikt";
+  if (/R|C/.test(c)) return "umbenannt";
+  if (/D/.test(c)) return "gelöscht";
+  if (x === "A") return "neu";
+  return "geändert";
+}
+
+// git status --porcelain=v2 --branch -z: Kopfzeilen "# branch.*", Einträge 1/2/u/?, Felder mit NUL getrennt
+export function parseStatus(out: string): GitStatus {
+  const s: GitStatus = { branch: null, upstream: null, ahead: 0, behind: 0, files: [] };
+  const parts = out.split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p.startsWith("# branch.head ")) { const b = p.slice(14); s.branch = b === "(detached)" ? null : b; continue; }
+    if (p.startsWith("# branch.upstream ")) { s.upstream = p.slice(18); continue; }
+    if (p.startsWith("# branch.ab ")) { const m = p.match(/\+(\d+) -(\d+)/); if (m) { s.ahead = +m[1]; s.behind = +m[2]; } continue; }
+    if (p.startsWith("# ")) continue;
+    if (s.files.length >= MAX_FILES) continue;
+    if (p.startsWith("? ")) { s.files.push({ path: p.slice(2), x: "?", y: "?", kind: "unverfolgt", staged: false }); continue; }
+    const f = p.split(" ");
+    if (p.startsWith("1 ")) {
+      const [x, y] = f[1].split("");
+      s.files.push({ path: f.slice(8).join(" "), x, y, kind: kindOf(x, y), staged: x !== "." });
+    } else if (p.startsWith("2 ")) {
+      // Umbenannt: der alte Pfad folgt als eigenes Feld
+      const [x, y] = f[1].split("");
+      s.files.push({ path: f.slice(9).join(" "), from: parts[++i], x, y, kind: "umbenannt", staged: x !== "." });
+    } else if (p.startsWith("u ")) {
+      const [x, y] = f[1].split("");
+      s.files.push({ path: f.slice(10).join(" "), x, y, kind: "konflikt", staged: false });
+    }
+  }
+  return s;
+}
+
+// git log mit Feldtrenner \x1f, Datensätze mit \x1e
+export function parseLog(out: string, ahead: number): Commit[] {
+  return out.split("\x1e").map(r => r.replace(/^\n/, "")).filter(Boolean).map((r, i) => {
+    const [hash, at, author, subject] = r.split("\x1f");
+    return { hash: (hash || "").slice(0, 9), subject: (subject || "").trim(), at: Number(at) * 1000 || 0, author: author || "", pushed: i >= ahead };
+  });
+}
+
+const CHECK_STATE = (c: any): Check["state"] => {
+  const v = String(c?.conclusion || c?.state || c?.status || "").toUpperCase();
+  if (/SUCCESS|NEUTRAL/.test(v)) return "ok";
+  if (/SKIPPED|CANCELLED|STALE/.test(v)) return "skip";
+  if (/FAIL|ERROR|TIMED_OUT|ACTION_REQUIRED/.test(v)) return "fail";
+  return "run";
+};
+export function parsePr(out: string): PullRequest | null {
+  let o: any;
+  try { o = JSON.parse(out); } catch { return null; }
+  if (!o || typeof o.number !== "number") return null;
+  const checks: Check[] = (Array.isArray(o.statusCheckRollup) ? o.statusCheckRollup : []).map((c: any) => ({ name: String(c?.name || c?.context || "Check"), state: CHECK_STATE(c) }));
+  return { number: o.number, title: String(o.title || ""), url: String(o.url || ""), state: String(o.state || ""), draft: !!o.isDraft, checks };
+}
+
+// PR-Abfrage braucht Netz und dauert: je Ordner und Branch eine Minute zwischengespeichert
+const prCache = new Map<string, { at: number; pr: PullRequest | null; gh: boolean }>();
+
+export async function gitInfo(exec: Exec, cwd: string, withPr = true, now = Date.now()): Promise<GitInfo> {
+  const top = await exec(["git", "-C", cwd, "rev-parse", "--show-toplevel"], { timeoutMs: 5000 });
+  if (top.code !== 0) return { repo: false };
+  const root = top.out.trim();
+  const st = await exec(["git", "-C", cwd, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], { timeoutMs: 15_000 });
+  if (st.code !== 0) throw new GitError(500, "git status ging nicht: " + st.err.trim().slice(0, 200));
+  const status = parseStatus(st.out);
+  const log = await exec(["git", "-C", cwd, "log", "-8", "--format=%H%x1f%ct%x1f%an%x1f%s%x1e"], { timeoutMs: 5000 });
+  const commits = log.code === 0 ? parseLog(log.out, status.upstream ? status.ahead : 99) : [];
+  let pr: PullRequest | null = null, gh = false;
+  if (withPr && status.branch) {
+    const key = root + "\0" + status.branch;
+    const c = prCache.get(key);
+    if (c && now - c.at < 60_000) ({ pr, gh } = c);
+    else {
+      const r = await exec(["gh", "pr", "view", status.branch, "--json", "number,title,url,state,isDraft,statusCheckRollup"], { cwd: root, timeoutMs: 15_000 }).catch(() => ({ code: 127, out: "", err: "" }));
+      gh = r.code !== 127;
+      pr = r.code === 0 ? parsePr(r.out) : null;
+      prCache.set(key, { at: now, pr, gh });
+    }
+  }
+  return { repo: true, root, status, commits, pr, gh };
+}
+
+const MAX_DIFF = 400;
+// Diff einer Datei, die git status gemeldet hat (sonst 404). Unverfolgte Dateien als komplett neu.
+export async function fileDiff(exec: Exec, cwd: string, path: string): Promise<{ path: string; lines: string[]; more: number; binary: boolean }> {
+  const info = await gitInfo(exec, cwd, false);
+  if (!info.repo) throw new GitError(404, "Kein Git-Repository");
+  const f = info.status.files.find(x => x.path === path);
+  if (!f) throw new GitError(404, "Datei ist nicht (mehr) geändert");
+  const args = f.kind === "unverfolgt"
+    ? ["git", "-C", info.root, "diff", "--no-color", "--no-index", "--", "/dev/null", path]
+    : ["git", "-C", info.root, "diff", "--no-color", "HEAD", "--", ...(f.from ? [f.from] : []), path];
+  const r = await exec(args, { timeoutMs: 15_000 });
+  // --no-index meldet 1, wenn es Unterschiede gibt
+  if (r.code > 1) throw new GitError(500, "git diff ging nicht: " + r.err.trim().slice(0, 200));
+  const binary = /^Binary files /m.test(r.out);
+  const body = r.out.split("\n").filter(l => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode|similarity|rename (from|to))/.test(l));
+  while (body.length && body[body.length - 1] === "") body.pop();
+  return { path, lines: body.slice(0, MAX_DIFF), more: Math.max(0, body.length - MAX_DIFF), binary };
+}
+
+// Push vom Handy: nie mit Passwortabfrage, ohne Upstream mit -u auf origin
+export async function push(exec: Exec, cwd: string): Promise<string> {
+  const info = await gitInfo(exec, cwd, false);
+  if (!info.repo) throw new GitError(404, "Kein Git-Repository");
+  if (!info.status.branch) throw new GitError(409, "Kein Branch ausgecheckt (detached HEAD)");
+  if (info.status.upstream && !info.status.ahead) throw new GitError(409, "Nichts zu pushen");
+  if (info.status.behind) throw new GitError(409, "Der Branch ist " + info.status.behind + " Commits hinter " + info.status.upstream + ". Erst den Agent zusammenführen lassen.");
+  const args = info.status.upstream ? ["git", "-C", info.root, "push"] : ["git", "-C", info.root, "push", "-u", "origin", info.status.branch];
+  const r = await exec(args, { timeoutMs: 60_000, env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "true", SSH_ASKPASS: "true" } });
+  for (const k of prCache.keys()) if (k.startsWith(info.root + "\0")) prCache.delete(k);
+  if (r.code !== 0) throw new GitError(502, "Push fehlgeschlagen: " + (r.err || r.out).trim().split("\n").slice(-3).join(" ").slice(0, 300));
+  return (r.err || r.out).trim().split("\n").filter(l => /->/.test(l)).join("\n") || "Gepusht";
+}

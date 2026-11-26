@@ -31,6 +31,8 @@ beforeAll(() => {
       const body = req.method === "GET" ? null : await req.json().catch(() => null);
       calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body });
       const J = (d: any) => Response.json(d);
+      if (u.pathname.endsWith("/git")) return J(GIT);
+      if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/state") return J(STATE);
       if (u.pathname.endsWith("/wake")) return J({ pane: "w1:p2" });
       if (u.pathname.endsWith("/file")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/Rechnung_März.pdf" }); }
@@ -82,6 +84,11 @@ class FakeWS {
 
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
+let lastQuery = "";
+const GIT = { repo: true, root: "/home/alex/src/idlegame", gh: true,
+  status: { branch: "feat/login", upstream: "origin/feat/login", ahead: 2, behind: 0, files: [{ path: "src/a.ts", x: ".", y: "M", kind: "geändert", staged: false }, { path: "neu.md", x: "?", y: "?", kind: "unverfolgt", staged: false }] },
+  commits: [{ hash: "abcdef123", subject: "Login gebaut", at: Date.now() - 60_000, author: "A", pushed: false }, { hash: "123456789", subject: "Start", at: Date.now() - 86400_000, author: "A", pushed: true }],
+  pr: { number: 12, title: "Login", url: "https://github.com/a/b/pull/12", state: "OPEN", draft: false, checks: [{ name: "test", state: "ok" }, { name: "lint", state: "fail" }] } };
 let withTip = false;
 let withAuth = false;
 let withPanel = false;
@@ -1503,6 +1510,38 @@ test("Agent-Menü: Schlafen legen schickt sleep; Einstellungen speichern die Stu
   await new Promise(r => setTimeout(r, 50));
   expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")?.body.sleepHours).toBe(6);
   expect(d.querySelector('[data-sleep-hours="6"]')!.getAttribute("aria-pressed")).toBe("true");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Git im Tab Änderungen: Branch, PR mit Checks, Diff auf Antippen, Push mit Rückfrage, Commit als Auftrag", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  const g = d.querySelector(".gitcard")!;
+  expect(g.querySelector(".branch")!.textContent).toBe("feat/login");
+  expect(g.textContent).toContain("2 zum Pushen");
+  expect(g.querySelector(".prrow")!.getAttribute("href")).toBe("https://github.com/a/b/pull/12");
+  expect(g.querySelector(".checks")!.textContent).toBe("✗ 1✓ 1");
+  expect(g.querySelectorAll(".gfile").length).toBe(2);
+  expect(g.querySelector("[data-git-pr]")).toBeNull();
+  expect(g.querySelectorAll(".gcommit b").length).toBe(1);
+  (d.querySelector('[data-gfile="src/a.ts"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(lastQuery).toBe("?path=src%2Fa.ts");
+  expect([...d.querySelectorAll(".gdiff pre span")].map(x => x.className)).toEqual(["h", "m", "p"]);
+  calls.length = 0;
+  (d.querySelector("[data-git-push]") as any).click();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Pushen?");
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Push") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(calls.some(c => c.p === "/api/agents/w1:p2/git/push" && c.m === "POST")).toBe(true);
+  (d.querySelector("[data-git-commit]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body.text).toContain("committe");
+  expect(d.querySelector(".feed")).not.toBeNull();
   await w.happyDOM.abort(); w.close();
 });
 
