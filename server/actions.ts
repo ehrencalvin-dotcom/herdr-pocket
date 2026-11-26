@@ -308,12 +308,23 @@ export class Actions {
     return { cwd: a.cwd, sessionId: a.sessionId, pane: keepShell ? pane : null, ws: a.ws };
   }
 
-  async resume(info: { cwd: string; sessionId: string | null; pane: string | null; ws: string }) {
+  // cfg: Modell (auch als volle ID, z. B. claude-opus-5-5), Effort und Modus wie vor dem Beenden; Unbekanntes wird weggelassen
+  async resume(info: { cwd: string; sessionId: string | null; pane: string | null; ws: string; wsLabel?: string }, cfg: { model?: string | null; effort?: string | null; mode?: string | null } = {}) {
     if (!info.sessionId) throw new ActionError(409, "Sitzung unbekannt");
-    const args = ["--resume", info.sessionId];
+    const model = [...MODELS].find(m => cfg.model && (cfg.model === m || cfg.model.includes("-" + m)));
+    const args = ["--resume", info.sessionId, ...this.args({
+      mode: MODES.includes(cfg.mode as Mode) ? cfg.mode as Mode : undefined, model, effort: cfg.effort && EFFORTS.has(cfg.effort) ? cfg.effort : undefined,
+    })];
     if (info.pane) return this.wrap(this.startIn(info.pane, info.cwd, args).then(() => info.pane!));
     return this.wrap((async () => {
-      const t = await this.callFn("tab.create", { cwd: info.cwd, workspace_id: info.ws, focus: false });
+      // Space gibt es nicht mehr (herdr schließt ihn mit dem letzten Fenster): gleichnamigen nehmen oder neu anlegen
+      const spaces = this.snapshot().spaces;
+      // Gleiche ID, aber anderer Name: herdr hat die ID neu vergeben, das ist nicht mehr der alte Space
+      const same = spaces.find(s => s.id === info.ws && (!info.wsLabel || s.label === info.wsLabel));
+      const ws = same?.id ?? (info.wsLabel ? spaces.find(s => s.label === info.wsLabel)?.id : undefined);
+      const t = ws
+        ? await this.callFn("tab.create", { cwd: info.cwd, workspace_id: ws, focus: false })
+        : await this.callFn("workspace.create", { cwd: info.cwd, label: info.wsLabel || info.cwd.split("/").filter(Boolean).pop() || "Agent", focus: false });
       const panes = await this.callFn("pane.list", {});
       const pane = panes.panes.find((p: any) => p.tab_id === t.tab?.tab_id)?.pane_id;
       if (!pane) throw new ActionError(500, "Neues Fenster nicht gefunden");

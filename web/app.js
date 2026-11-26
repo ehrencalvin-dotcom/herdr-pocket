@@ -101,14 +101,14 @@
   const home = p => String(p || "").replace(/^\/home\/[^/]+/, "~");
 
   // Zustand
-  let S = { ok: false, agents: [], shells: [], spaces: [] };
+  let S = { ok: false, agents: [], shells: [], spaces: [], sleeping: [] };
   let wsOnline = false, loaded = false;
   const state = { tab: "agents", list: "agents", space: null, agent: null, shell: null, filter: null, q: "", view: "chat", planOpen: false };
   const feeds = {};        // pane -> { feed, screen, dialog }
   let changes = {};        // pane -> diff-Liste
   let screens = {};        // pane -> Bildschirmtext
   let activity = [];
-  let settings = { notify: { blocked: true, done: true, working: false }, quiet: true };
+  let settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12 };
   let seenDone = store.get("seenDone", {});
   let drafts = store.get("drafts", {});
   let armed = null, armT, toastT, undoT, undoFn = null, pending = [], cfgAgent = null;
@@ -142,7 +142,24 @@
   }
 
   // Karten und Listen
+  // Nadel zum An- und Abheften, direkt auf der Karte
+  function pinHTML(a) {
+    return '<span class="pintg" role="button" tabindex="0" ' + (a.sleeping ? 'data-pin-session="' + esc(a.sessionId) + '"' : 'data-pin-agent="' + esc(a.id) + '"') +
+      ' aria-pressed="' + !!a.pinned + '" title="' + (a.pinned ? "Nicht mehr anheften" : "Anheften") + '">' + PIN_SVG + '</span>';
+  }
+  // Schlafender Agent: gestrichelt und ausgegraut, Tippen weckt ihn auf und öffnet den Chat
+  function sleepCardHTML(a, inGroup) {
+    const cfg = [a.model ? modelName(a.model).split(" ")[0] : "", a.effort ? EFF[a.effort] || a.effort : ""].filter(Boolean).join(" · ");
+    return '<button type="button" class="card sleeping" data-wake="' + esc(a.sessionId) + '" title="Schläft, tippen zum Aufwecken">' +
+      (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
+      '<span class="dot sleep"></span>' +
+      '<span class="title">' + esc(a.title || a.project) + '</span>' +
+      '<span class="time">' + pinHTML(a) + esc(ago(a.lastActive || a.sleptAt)) + '</span>' +
+      '<span class="meta"><b class="zz">Schläft</b> · ' + esc(S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span>' +
+      '<span class="cfgmini forget" data-forget="' + esc(a.sessionId) + '" title="Aus der Liste entfernen">Entfernen</span></button>';
+  }
   function cardHTML(a, inGroup) {
+    if (a.sleeping) return sleepCardHTML(a, inGroup);
     const st = shown(a);
     const cur = state.agent === a.id && isDesk() ? ' aria-current="true"' : "";
     let ask = "";
@@ -155,8 +172,8 @@
     return '<button type="button" class="card' + (a.status === "blocked" ? " is-blocked" : "") + '" data-agent="' + a.id + '"' + cur + '>' +
       (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
       '<span class="dot ' + st + '"></span>' +
-      '<span class="title">' + (a.pinned ? '<span class="pinmark" title="Angeheftet">' + PIN_SVG + '</span>' : "") + (a.tip ? '<span class="tipmark" title="Offener Tipp">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
-      '<span class="time">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span>' +
+      '<span class="title">' + (a.tip ? '<span class="tipmark" title="Offener Tipp">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
+      '<span class="time">' + pinHTML(a) + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span>' +
       '<span class="meta">' + esc(wsLabel(a.ws)) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
@@ -168,6 +185,20 @@
     const cur = state.shell === x.id && isDesk() ? ' aria-current="true"' : "";
     return '<div class="shell"' + cur + '><button type="button" class="shell-main" data-shell="' + x.id + '"><span class="sh-ic">' + TERM_SVG + '</span><span class="sh-t"><b>Shell</b><code>' + esc(home(x.cwd)) + '</code></span></button>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-claude-here="' + x.id + '">Claude hier starten</button><button type="button" class="btn" data-close-shell="' + x.id + '">Schließen</button></div></div>';
+  }
+
+  // Schlafende Agents (beendet, um RAM zu sparen) stehen als Karten zwischen den anderen, sortiert nach letzter Nachricht
+  const sleepers = () => (S.sleeping || []).map(x => ({ ...x, id: "zz:" + x.sessionId, sleeping: true, kind: "claude", status: "idle", since: x.sleptAt }));
+  const waitMs = ms => new Promise(r => setTimeout(r, ms));
+  async function wake(sid, card) {
+    const z = card && card.querySelector(".zz");
+    if (card) { if (card.classList.contains("waking")) return; card.classList.add("waking"); if (z) z.textContent = "Wecke auf …"; }
+    try {
+      const r = await API.post("/api/sleeping/" + enc(sid) + "/wake");
+      // Bis herdr den Agent meldet, dauert es einen Moment
+      for (let i = 0; i < 40 && !byId(r.pane); i++) { if (i % 4 === 3) refreshState(); await waitMs(250); }
+      if (byId(r.pane)) openAgent(r.pane); else toast("Aufgeweckt, erscheint gleich in der Liste");
+    } catch (e) { toast(e.message || "Aufwecken ging nicht"); if (card) { card.classList.remove("waking"); if (z) z.textContent = "Schläft"; } }
   }
 
   function renderConn() {
@@ -203,12 +234,12 @@
     else if (state.list === "spaces" && state.space) {
       const w = state.space;
       const all = S.agents.filter(a => a.ws === w);
-      const g = all.filter(textMatch).sort((x, y) => RANK[shown(x)] - RANK[shown(y)]);
+      const g = all.filter(textMatch).sort((x, y) => RANK[shown(x)] - RANK[shown(y)]).concat(sleepers().filter(x => x.ws === w && textMatch(x)).sort((x, y) => recency(y) - recency(x)));
       const sh = S.shells.filter(x => x.ws === w);
       const projects = [...new Set(all.map(a => a.project).concat(sh.map(x => x.cwd.split("/").pop())))];
       h += '<div class="crumb"><button type="button" data-spaces-back><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>Alle Spaces</button></div>' +
         '<h2 class="space-h">' + esc(wsLabel(w)) + '</h2><div class="space-sub">' + countText(all.length, sh.length) + (projects.length ? ' · ' + projects.length + (projects.length === 1 ? " Projekt" : " Projekte") : "") + '</div>';
-      if (all.length) h += '<div class="section-h"><span>Agents</span></div><div class="list">' + g.map(a => cardHTML(a)).join("") + '</div>';
+      if (g.length) h += '<div class="section-h"><span>Agents</span></div><div class="list">' + g.map(a => cardHTML(a)).join("") + '</div>';
       if (all.length && !g.length) h += '<div class="empty">Kein Agent passt zu „' + esc(state.q) + '“.</div>';
       if (sh.length) h += '<div class="section-h"><span>Shells</span></div><div class="list">' + sh.map(shellHTML).join("") + '</div>';
       if (!all.length && !sh.length) {
@@ -233,7 +264,8 @@
       }).join("") + '</div>';
       if (!ids.length) h = '<div class="empty">' + (q ? 'Kein Space passt zu „' + esc(state.q) + '“.' : "Keine Spaces.") + '</div>';
     } else {
-      const all = S.agents.filter(a => textMatch(a) && (!state.filter || shown(a) === state.filter));
+      // Statusfilter zeigt nur laufende Agents, ohne Filter stehen die schlafenden mit in der Liste
+      const all = S.agents.filter(a => textMatch(a) && (!state.filter || shown(a) === state.filter)).concat(state.filter ? [] : sleepers().filter(textMatch));
       const pinned = all.filter(a => a.pinned).sort((x, y) => recency(y) - recency(x));
       const list = all.filter(a => !a.pinned);
       const grp = store.get("group", "status");
@@ -579,7 +611,7 @@
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" ? "idle" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>zuletzt</span></div></div><div class="scroll gutter"><div class="tl">' + tlHTML() + '</div></div>';
@@ -601,10 +633,18 @@
       '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
+      '<div class="gh">Arbeitsspeicher</div>' +
+      '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Dieses Gerät</div>' +
       '<div class="group" id="pushGroup"><div class="row"><div class="lbl">Push-Nachrichten<small id="pushInfo">Prüfe …</small></div><span id="pushAction"></span></div>' +
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
       '</div></div>';
+  }
+  const SLEEP_OPTS = [[0, "Nie"], [2, "2 Std"], [6, "6 Std"], [12, "12 Std"], [24, "1 Tag"], [48, "2 Tage"]];
+  function sleepSetHTML() {
+    const n = sleepers().length;
+    return '<div class="row col"><div class="lbl">Untätige Agents schlafen legen nach<small>Beendet Claude, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf' + (n ? " (gerade " + n + " schlafend)" : "") + '.</small></div>' +
+      '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   async function refreshPushStatus() {
     const info = $("#pushInfo"), actEl = $("#pushAction");
@@ -891,6 +931,14 @@
       toast("Gesendet: " + label);
     } catch (e) { toast(e.message); }
   }
+  // Beendet Claude und schließt das Fenster, die Sitzung steht danach unter "Schlafend"
+  async function sleepAgent(id) {
+    const a = byId(id); if (!a) return;
+    if (a.status === "working" || a.status === "blocked") { toast("Der Agent arbeitet gerade oder wartet auf dich"); return; }
+    toast("Lege schlafen …");
+    try { await API.post("/api/agents/" + enc(id) + "/sleep"); if (state.agent === id) goBack(); toast(a.project + " schläft, aufwecken unter „Schlafend“"); }
+    catch (e) { toast(e.message); }
+  }
   async function endAgent(id, keepShell) {
     const a = byId(id); if (!a) return;
     toast("Beende …");
@@ -1018,7 +1066,7 @@
   });
   // Klicks
   document.addEventListener("click", e => {
-    const t = e.target.closest("[data-cfgfor], button, [data-approve], [data-deny], [data-close], [data-open-browser]");
+    const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser]");
     if (!t) return;
     if (t.hasAttribute("data-open-browser")) { e.stopPropagation(); openBrowser(); return; }
     if (t.hasAttribute("data-browser-reload")) { $("#browserFrame").innerHTML = ""; renderBrowser(); return; }
@@ -1028,6 +1076,29 @@
     if (t.id === "banner") { t.classList.remove("show"); if (t.dataset.pane) openAgent(t.dataset.pane); return; }
     if (t.dataset.act != null) { const f = pending[+t.dataset.act]; closeSheet(); if (f) f(); return; }
     if (t.id === "undoBtn") { $("#undo").hidden = true; if (undoFn) undoFn(); undoFn = null; return; }
+    if (t.dataset.pinAgent || t.dataset.pinSession) {
+      e.stopPropagation();
+      const a = t.dataset.pinAgent ? byId(t.dataset.pinAgent) : (S.sleeping || []).find(x => x.sessionId === t.dataset.pinSession);
+      if (!a) return;
+      const on = !a.pinned; a.pinned = on; renderList();
+      const path = t.dataset.pinAgent ? "/api/agents/" + enc(t.dataset.pinAgent) + "/pin" : "/api/sessions/" + enc(t.dataset.pinSession) + "/pin";
+      API.put(path, { pinned: on }).then(refreshState).catch(err => { a.pinned = !on; renderList(); toast(err.message); });
+      return;
+    }
+    if (t.dataset.wake) { wake(t.dataset.wake, t); return; }
+    if (t.dataset.forget) {
+      e.stopPropagation();
+      const x = sleepers().find(y => y.sessionId === t.dataset.forget); if (!x) return;
+      confirmSheet("Aus der Liste entfernen?", "„" + (x.title || x.project) + "“ verschwindet aus der Liste. Die Sitzung selbst bleibt erhalten, fortsetzen geht dann nur noch im Terminal mit claude --resume.", [
+        { l: "Entfernen", kind: "danger", act: () => act(() => API.del("/api/sleeping/" + enc(x.sessionId))).then(refreshState).catch(() => {}) }, { l: "Abbrechen" }]);
+      return;
+    }
+    if (t.dataset.sleepHours != null) {
+      settings.sleepHours = Number(t.dataset.sleepHours);
+      $("#sleepGroup").innerHTML = sleepSetHTML();
+      API.put("/api/settings", settings).catch(err => toast(err.message));
+      return;
+    }
     if (t.dataset.agent) { openAgent(t.dataset.agent); return; }
     if (t.dataset.filter) { state.filter = state.filter === t.dataset.filter ? null : t.dataset.filter; renderList(); return; }
     if (t.dataset.shell) { openShell(t.dataset.shell); return; }
@@ -1045,6 +1116,7 @@
       confirmSheet(a.project, a.title, [
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
         ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : []),
+        ...(isClaude(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
         { l: "Agent beenden", kind: "danger", act: () => confirmSheet("Agent beenden?", "Claude wird beendet. Die Sitzung lässt sich später fortsetzen.", [
           { l: "Beenden, Shell offen lassen", kind: "primary", act: () => endAgent(a.id, true) },
           { l: "Beenden und Fenster schließen", kind: "danger", act: () => endAgent(a.id, false) },

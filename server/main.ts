@@ -19,6 +19,7 @@ import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
 import { pinKey, setPin, isPinned } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
+import { pickSleepers, addSleeper, dropAwake, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
 import { parseAuth, parsePanel, parseSpinner, parseWelcome, type Welcome } from "./prompt.ts";
 import { listCommands, type Cmd } from "./commands.ts";
 import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings } from "./store.ts";
@@ -49,9 +50,12 @@ const actions = new Actions(undefined as any, () => poller.snapshot);
 actions.onPending = (pane, text) => { queue.push(pane, text); scheduleState(); };
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
 const activity = new Activity();
-let settings: Settings = readJson("settings.json", DEFAULT_SETTINGS);
+let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
+if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
 let seen: Record<string, number> = readJson("seen.json", {});
+// Schlafende Agents: beendet, um RAM zu sparen, mit einem Tipp wieder aufzuwecken (siehe sleep.ts)
+let sleeping: Sleeper[] = readJson("sleeping.json", []);
 // Ausgeblendete oder erledigte verworfene Nachrichten (cache-tax), nach uuid des Verlaufseintrags
 let dismissedDrops: Record<string, number> = pruneDismissed(readJson("dropped.json", {}));
 function dropOf(a: Agent, i: SessionInfo | null) {
@@ -116,7 +120,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: i?.model ?? welcome?.modelId ?? null, effort: i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, browser: !!BROWSER, usage: usageView(readJson("usage.json", null)) };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, usage: usageView(readJson("usage.json", null)) };
 }
 
 // WebSocket-Verteilung
@@ -197,6 +201,43 @@ poller.addEventListener("status", (e: any) => {
 // Rückgängig nach dem Beenden
 const undo = new Map<string, { info: any; exp: number }>();
 
+// Schlafen legen: Claude beenden, Fenster schließen, Sitzung merken. Aufwecken startet "claude --resume" in einem neuen Tab.
+const viewed = new Map<string, number>(); // Chat zuletzt in der App geöffnet (Feed abgerufen)
+const waking = new Set<string>();
+function saveSleeping(next: Sleeper[]) {
+  if (next.length === sleeping.length && next.every((x, i) => x === sleeping[i])) return;
+  sleeping = next; writeJson("sleeping.json", sleeping); scheduleState();
+}
+async function putToSleep(a: Agent, auto: boolean) {
+  if (a.kind !== "claude" || !a.sessionId) throw new ActionError(400, "Schlafen legen geht nur bei Claude-Sitzungen");
+  const i = await session(a);
+  const info = await actions.endAgent(a.id, false);
+  saveSleeping(addSleeper(sleeping, { sessionId: a.sessionId, cwd: info.cwd, project: a.project, title: plainTitle(a.title) || a.project, ws: info.ws, wsLabel: poller.snapshot.spaces.find(s => s.id === info.ws)?.label,
+    model: i?.model ?? null, effort: i?.effort ?? null, mode: i?.mode ?? null, sleptAt: Date.now(), lastActive: i?.last || mtimeOf(a) || null, auto }));
+  activity.add({ s: "sleep", pane: a.id, project: a.project, w: LABEL.sleep, d: a.title });
+  console.log((auto ? "Automatisch schlafen gelegt: " : "Schlafen gelegt: ") + a.project + " (" + a.sessionId + ")");
+}
+// Laufen Sitzungen wieder (aufgeweckt oder im Terminal fortgesetzt), raus aus der Liste
+poller.addEventListener("snapshot", () => saveSleeping(dropAwake(sleeping, poller.snapshot.agents.map(a => a.sessionId))));
+let sweeping = false;
+async function sweepIdle() {
+  if (sweeping || !settings.sleepHours || !poller.snapshot.ok) return;
+  sweeping = true;
+  try {
+    const now = Date.now();
+    const cands = await Promise.all(poller.snapshot.agents.map(async a => ({ ...a, pinned: isPinned(pins, a), queue: queue.list(a.id).length,
+      // In der App gerade angesehen zählt wie eine Nachricht
+      lastActive: Math.max((await session(a))?.last || mtimeOf(a) || 0, viewed.get(a.id) || 0) || null })));
+    for (const a of pickSleepers(cands, settings.sleepHours, now)) {
+      const cur = agentOf(a.id);
+      if (!cur || cur.status !== a.status) continue;
+      await putToSleep(cur, true).catch(e => console.error("Schlafen legen:", a.project, e?.message || e));
+    }
+  } finally { sweeping = false; }
+}
+setInterval(sweepIdle, 5 * 60_000);
+setTimeout(sweepIdle, 60_000);
+
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 const fail = (status: number, error: string) => json({ error }, status);
 const agentOf = (pane: string) => poller.snapshot.agents.find(a => a.id === pane);
@@ -211,6 +252,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "GET" && p === "/api/state") return json(await stateJson());
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/feed$/))) {
     const a0 = agentOf(r[1]); if (!a0) return fail(404, "Agent nicht gefunden");
+    viewed.set(a0.id, Date.now());
     let a: Agent = a0;
     const i = await session(a);
     let screen: string | null = null;
@@ -322,6 +364,31 @@ async function route(req: Request, url: URL): Promise<Response> {
     undo.set(token, { info, exp: Date.now() + 120000 });
     return json({ undo: token });
   }
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/sleep$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    if (a.status === "working" || a.status === "blocked") return fail(409, "Der Agent arbeitet gerade oder wartet auf dich");
+    await putToSleep(a, false);
+    return json({ ok: true });
+  }
+  if (req.method === "POST" && (r = m(/^\/api\/sleeping\/([\w-]+)\/wake$/))) {
+    const sid = r[1];
+    const running = poller.snapshot.agents.find(a => a.sessionId === sid);
+    if (running) return json({ pane: running.id });
+    const sl = sleeping.find(x => x.sessionId === sid); if (!sl) return fail(404, "Schlafender Agent nicht gefunden");
+    if (waking.has(sid)) return fail(409, "Wird schon aufgeweckt");
+    waking.add(sid);
+    try {
+      const pane = await actions.resume({ cwd: sl.cwd, sessionId: sid, pane: null, ws: sl.ws, wsLabel: sl.wsLabel }, sl);
+      // Aufwecken zählt als Aktivität, sonst legt der nächste Durchlauf ihn gleich wieder schlafen
+      viewed.set(pane, Date.now());
+      saveSleeping(sleeping.filter(x => x.sessionId !== sid));
+      return json({ pane });
+    } finally { waking.delete(sid); }
+  }
+  if (req.method === "DELETE" && (r = m(/^\/api\/sleeping\/([\w-]+)$/))) {
+    saveSleeping(sleeping.filter(x => x.sessionId !== r![1]));
+    return json({ ok: true });
+  }
   if (req.method === "POST" && (r = m(/^\/api\/undo\/([\w-]+)$/))) {
     const u = undo.get(r[1]); undo.delete(r[1]);
     if (!u || u.exp < Date.now()) return fail(410, "Rückgängig ist nicht mehr möglich");
@@ -378,6 +445,13 @@ async function route(req: Request, url: URL): Promise<Response> {
     writeJson("pins.json", pins); scheduleState();
     return json({ pinned: !!b.pinned });
   }
+  // Anheften über die Claude-Sitzung, auch für schlafende Agents (die haben keine Pane)
+  if (req.method === "PUT" && (r = m(/^\/api\/sessions\/([\w-]+)\/pin$/))) {
+    const b = await body();
+    pins = setPin(pins, r[1], !!b.pinned);
+    writeJson("pins.json", pins); scheduleState();
+    return json({ pinned: !!b.pinned });
+  }
   // Fertige Agents als gesehen markieren (Chat geöffnet oder "Als gesehen markieren"), gilt für alle Geräte
   if (req.method === "POST" && p === "/api/seen") {
     const b = await body();
@@ -392,7 +466,8 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "PUT" && p === "/api/settings") {
     const b = await body();
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet };
+    const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours };
     writeJson("settings.json", settings); return json(settings);
   }
   for (const h of extraRoutes) { const res = await h(req, url); if (res) return res; }

@@ -22,5 +22,6 @@ export function writeJson(name: string, value: unknown, dir = STATE_DIR) {
   try { chmodSync(f, 0o600); } catch {}
 }
 
-export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean }; quiet: boolean };
-export const DEFAULT_SETTINGS: Settings = { notify: { blocked: true, done: true, working: false }, quiet: true };
+// sleepHours: untätige Agents nach so vielen Stunden schlafen legen (0 = aus), siehe sleep.ts
+export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean }; quiet: boolean; sleepHours: number };
+export const DEFAULT_SETTINGS: Settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12 };

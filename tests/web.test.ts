@@ -30,6 +30,7 @@ beforeAll(() => {
       calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body });
       const J = (d: any) => Response.json(d);
       if (u.pathname === "/api/state") return J(STATE);
+      if (u.pathname.endsWith("/wake")) return J({ pane: "w1:p2" });
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
       if (u.pathname === "/api/activity") return J({ entries: [] });
       if (u.pathname === "/api/settings") return J({ notify: { blocked: true, done: true, working: false }, quiet: true });
@@ -361,7 +362,7 @@ test("Angeheftete Agents stehen oben in eigenem Abschnitt", async () => {
   const cards = [...d.querySelectorAll("#listBody .card")];
   expect(cards.length).toBe(2);
   expect(cards[0].getAttribute("data-agent")).toBe("w1:p2");
-  expect(cards[0].querySelector(".pinmark")).not.toBeNull();
+  expect(cards[0].querySelector('.pintg[aria-pressed="true"]')).not.toBeNull();
   await w.happyDOM.abort(); w.close();
 });
 
@@ -1136,4 +1137,98 @@ test("Tipp mit 'Verstanden': kein zusätzliches 'Ausblenden', das macht dasselbe
     await new Promise(r => setTimeout(r, 100));
     expect([...d.querySelectorAll(".tipcard button")].map(b => b.textContent)).toEqual(["Verstanden", "Im Chat besprechen"]);
   } finally { withTip = false; tipNow = null; }
+});
+
+const SLEEPER = { sessionId: "s9", cwd: "/home/alex/src/alt", project: "alt", title: "Alte Sitzung", ws: "w1", model: "claude-opus-5-5", effort: "high", mode: "auto", sleptAt: Date.now() - 3600_000, lastActive: Date.now() - 20 * 3600_000, auto: true };
+
+test("Schlafende Agents stehen gestrichelt in der normalen Liste, nach letzter Nachricht sortiert; Tippen weckt und öffnet", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, sleeping: [SLEEPER, { ...SLEEPER, sessionId: "s8", title: "Ganz neu", lastActive: Date.now() + 1000 }] } });
+  await new Promise(r => setTimeout(r, 20));
+  expect([...d.querySelectorAll("#listBody .section-h")].some(x => x.textContent!.includes("Schlafend"))).toBe(false);
+  const cards = [...d.querySelectorAll("#listBody .card")];
+  const iOld = cards.findIndex(c => c.getAttribute("data-wake") === "s9"), iNew = cards.findIndex(c => c.getAttribute("data-wake") === "s8");
+  expect(iNew).toBeGreaterThanOrEqual(0);
+  expect(iNew).toBeLessThan(iOld);
+  const card = cards[iOld];
+  expect(card.classList.contains("sleeping")).toBe(true);
+  expect(card.textContent).toContain("Schläft");
+  // Nach Projekt gruppiert: auch dort, in der eigenen Projektgruppe
+  (d.querySelector('[data-group="project"]') as any).click();
+  expect([...d.querySelectorAll("#listBody .proj-h .pname")].map(x => x.textContent)).toContain("alt");
+  expect(d.querySelector('#listBody [data-wake="s9"]')).not.toBeNull();
+  (d.querySelector('[data-group="status"]') as any).click();
+  // Statusfilter zeigt nur laufende
+  (d.querySelector('[data-filter="working"]') as any).click();
+  expect(d.querySelector("[data-wake]")).toBeNull();
+  (d.querySelector('[data-filter="working"]') as any).click();
+  calls.length = 0;
+  (d.querySelector('#listBody [data-wake="s9"] .title') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect(calls.find(c => c.p === "/api/sleeping/s9/wake")?.m).toBe("POST");
+  expect(d.querySelector("#app")!.getAttribute("data-mview")).toBe("main");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Nadel auf der Karte heftet an und ab, ohne den Chat zu öffnen; bei Schlafenden über die Sitzung", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, sleeping: [SLEEPER] } });
+  await new Promise(r => setTimeout(r, 20));
+  calls.length = 0;
+  (d.querySelector('[data-pin-agent="w1:p2"] svg') as any).dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  // Sofort umgeschaltet (der Testserver liefert danach wieder den alten Zustand)
+  expect(d.querySelector('[data-pin-agent="w1:p2"]')!.getAttribute("aria-pressed")).toBe("true");
+  expect(d.querySelector("#listBody .section-h")!.textContent).toContain("Angeheftet");
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/pin")).toEqual({ m: "PUT", p: "/api/agents/w1:p2/pin", body: { pinned: true } });
+  expect(calls.some(c => c.p.endsWith("/feed"))).toBe(false);
+  FakeWS.last!.push({ type: "state", data: { ...STATE, sleeping: [SLEEPER] } });
+  await new Promise(r => setTimeout(r, 20));
+  calls.length = 0;
+  (d.querySelector('[data-pin-session="s9"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/sessions/s9/pin")?.body).toEqual({ pinned: true });
+  expect(calls.some(c => c.p.endsWith("/wake"))).toBe(false);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Schlafende: Entfernen fragt nach und schickt DELETE, ohne aufzuwecken", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, sleeping: [SLEEPER] } });
+  await new Promise(r => setTimeout(r, 20));
+  calls.length = 0;
+  (d.querySelector('[data-forget="s9"]') as any).click();
+  const b = [...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Entfernen") as any;
+  b.click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/sleeping/s9")?.m).toBe("DELETE");
+  expect(calls.some(c => c.p.endsWith("/wake"))).toBe(false);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Agent-Menü: Schlafen legen schickt sleep; Einstellungen speichern die Stundenzahl", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "done", kind: "claude" } : a) } });
+  await new Promise(r => setTimeout(r, 20));
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  (d.querySelector("[data-agent-menu]") as any).click();
+  const b = [...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Schlafen legen") as any;
+  expect(b).not.toBeUndefined();
+  calls.length = 0;
+  b.click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/sleep")?.m).toBe("POST");
+  (d.querySelector('[data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  calls.length = 0;
+  (d.querySelector('[data-sleep-hours="6"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")?.body.sleepHours).toBe(6);
+  expect(d.querySelector('[data-sleep-hours="6"]')!.getAttribute("aria-pressed")).toBe("true");
+  await w.happyDOM.abort(); w.close();
 });

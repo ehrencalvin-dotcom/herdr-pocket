@@ -330,3 +330,53 @@ test("sendPrompt merkt sich den Text (für eine von einem Hook verworfene Nachri
   expect(a.lastSent.get("w1:p1")?.text).toBe("Hallo Welt");
   expect(Math.abs(Date.now() - a.lastSent.get("w1:p1")!.at)).toBeLessThan(2000);
 });
+
+test("resume: neuer Tab im alten Space, Modell, Effort und Modus wie vorher", async () => {
+  const { calls, fn } = fake(() => idle, {
+    "tab.create": () => ({ tab: { tab_id: "w1:t9" } }),
+    "pane.list": () => ({ panes: [{ pane_id: "w1:p9", tab_id: "w1:t9" }] }),
+  });
+  const s = { ...snap("idle"), spaces: [{ id: "w1", label: "Main", number: 1 }] };
+  const pane = await new Actions(fn as any, () => s, 0).resume({ cwd: "/x", sessionId: "sid-9", pane: null, ws: "w1" }, { model: "claude-opus-5-5", effort: "high", mode: "auto" });
+  expect(pane).toBe("w1:p9");
+  expect(calls.find(c => c.m === "tab.create")!.p).toEqual({ cwd: "/x", workspace_id: "w1", focus: false });
+  expect(calls.find(c => c.m === "agent.start")!.p.args).toEqual(["--resume", "sid-9", "--permission-mode", "auto", "--model", "opus", "--effort", "high"]);
+});
+
+test("resume: alter Space ist weg, dann neuer Space mit dem Projektnamen; Unbekanntes bleibt weg", async () => {
+  const { calls, fn } = fake(() => idle, {
+    "workspace.create": () => ({ workspace: { workspace_id: "w7" }, tab: { tab_id: "w7:t1" } }),
+    "pane.list": () => ({ panes: [{ pane_id: "w7:p1", tab_id: "w7:t1" }] }),
+  });
+  const pane = await new Actions(fn as any, () => snap("idle"), 0).resume({ cwd: "/home/alex/src/x", sessionId: "sid-9", pane: null, ws: "wGone" }, { model: "irgendwas", effort: "sehr", mode: null });
+  expect(pane).toBe("w7:p1");
+  expect(calls.find(c => c.m === "workspace.create")!.p).toEqual({ cwd: "/home/alex/src/x", label: "x", focus: false });
+  expect(calls.some(c => c.m === "tab.create")).toBe(false);
+  expect(calls.find(c => c.m === "agent.start")!.p.args).toEqual(["--resume", "sid-9"]);
+});
+
+test("resume: Space weg, aber gleichnamiger da, dann dorthin; sonst neuer Space mit altem Namen", async () => {
+  const mk = () => fake(() => idle, {
+    "tab.create": () => ({ tab: { tab_id: "w2:t9" } }),
+    "workspace.create": () => ({ workspace: { workspace_id: "w7" }, tab: { tab_id: "w2:t9" } }),
+    "pane.list": () => ({ panes: [{ pane_id: "w2:p9", tab_id: "w2:t9" }] }),
+  });
+  const a = mk();
+  const s = { ...snap("idle"), spaces: [{ id: "w2", label: "Kunden", number: 1 }] };
+  await new Actions(a.fn as any, () => s, 0).resume({ cwd: "/x", sessionId: "sid", pane: null, ws: "wGone", wsLabel: "Kunden" });
+  expect(a.calls.find(c => c.m === "tab.create")!.p.workspace_id).toBe("w2");
+  const b = mk();
+  await new Actions(b.fn as any, () => snap("idle"), 0).resume({ cwd: "/x", sessionId: "sid", pane: null, ws: "wGone", wsLabel: "Kunden" });
+  expect(b.calls.find(c => c.m === "workspace.create")!.p.label).toBe("Kunden");
+});
+
+test("resume: alte Space-ID gibt es, aber mit anderem Namen, dann nicht dorthin", async () => {
+  const { calls, fn } = fake(() => idle, {
+    "workspace.create": () => ({ workspace: { workspace_id: "w7" }, tab: { tab_id: "w7:t1" } }),
+    "pane.list": () => ({ panes: [{ pane_id: "w7:p1", tab_id: "w7:t1" }] }),
+  });
+  const s = { ...snap("idle"), spaces: [{ id: "w2", label: "Fremd", number: 1 }] };
+  await new Actions(fn as any, () => s, 0).resume({ cwd: "/x", sessionId: "sid", pane: null, ws: "w2", wsLabel: "Kunden" });
+  expect(calls.some(c => c.m === "tab.create")).toBe(false);
+  expect(calls.find(c => c.m === "workspace.create")!.p.label).toBe("Kunden");
+});

@@ -495,8 +495,6 @@ input, textarea, select { font-size: 16px !important; }
 .msg-text tbody tr:last-child td { border-bottom: 0; }
 .msg-text tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface) 45%, transparent); }
 /* Angeheftet */
-.card .pinmark { display: inline-flex; vertical-align: -2px; margin-right: 4px; color: var(--accent); }
-.card .pinmark svg { width: 14px; height: 14px; }
 .msg-text th:first-child, .msg-text td:first-child { min-width: 7.5em; }
 
 /* Am Rechner: Chat nutzt die Breite, Text nicht mehr auf 65 Zeichen begrenzt */
@@ -598,3 +596,19 @@ input, textarea, select { font-size: 16px !important; }
 .welcomecard .wmeta span { font-size: 12.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); }
 .welcomecard p { margin: 6px 0 0; }
 .welcomecard .wver { font-size: 12px; }
+
+/* Schlafende Agents: gestrichelt und ausgegraut zwischen den anderen */
+.dot.sleep { background: transparent; border: 2px solid var(--idle); box-sizing: border-box; }
+.card.sleeping { background: transparent; border-style: dashed; }
+.card.sleeping .title, .card.sleeping .proj { opacity: 0.6; }
+.card.sleeping .zz { font-weight: 600; color: var(--fg); opacity: 0.75; }
+.card.sleeping.waking { opacity: 0.6; pointer-events: none; }
+.card .forget:hover { color: var(--blocked); border-color: var(--blocked); }
+
+/* Nadel zum Anheften auf jeder Karte */
+.card .time { display: inline-flex; align-items: center; gap: 2px; }
+.pintg { display: inline-flex; padding: 4px; margin: -4px 0 -4px -4px; border-radius: 6px; color: var(--muted); opacity: 0.45; cursor: pointer; }
+.pintg svg { width: 14px; height: 14px; }
+.pintg:hover { opacity: 1; color: var(--fg); }
+.pintg[aria-pressed="true"] { opacity: 1; color: var(--accent); }
+.pintg[aria-pressed="true"] svg { fill: currentColor; }
