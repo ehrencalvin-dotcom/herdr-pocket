@@ -56,7 +56,8 @@
     <!-- Aktivität rechts (nur breite Bildschirme) -->
     <section class="pane" id="p-side" aria-label="Aktivität">
       <div class="topbar gutter"><div class="brand"><b style="font-size:17px">Aktivität</b><span>heute</span></div></div>
-      <div class="scroll gutter"><div class="tl" id="sideTl"></div></div>
+      <div class="gutter actseg"><div class="segw" id="sideSeg"><button type="button" data-sideview="tl" aria-pressed="true">Zeitleiste</button><button type="button" data-sideview="costs" aria-pressed="false">Kosten</button></div></div>
+      <div class="scroll gutter" id="sideScroll"><div class="tl" id="sideTl"></div><div id="sideCosts" hidden></div></div>
     </section>
   </div>
 

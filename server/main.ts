@@ -35,6 +35,7 @@ import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.t
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
+import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
 
@@ -76,6 +77,9 @@ const exec: Exec = async (cmd, o = {}) => {
   } catch (e: any) { return { code: 127, out: "", err: String(e?.message || e) }; }
 };
 const PROJECTS_DIR = join(homedir(), ".claude/projects");
+// Kostenübersicht: alle Verläufe einmal im Hintergrund einlesen (ein paar Sekunden), danach nur Neues
+const costIndex = new CostIndex(PROJECTS_DIR);
+setTimeout(() => { costIndex.refresh().catch(e => console.error("Kosten:", e)); }, 15_000);
 
 ensureDir();
 // Ein Fehler in einem Hintergrund-Callback darf den Server nicht beenden
@@ -634,6 +638,13 @@ async function route(req: Request, url: URL): Promise<Response> {
       viewed.set(pane, Date.now());
       return json({ pane });
     } finally { waking.delete(sid); }
+  }
+  // Kosten zu API-Listenpreisen über die Zeit, je Tag, Projekt, Sitzung und Modell
+  if (req.method === "GET" && p === "/api/costs") {
+    const days = [7, 30, 90].includes(Number(url.searchParams.get("days"))) ? Number(url.searchParams.get("days")) : 30;
+    await costIndex.refresh();
+    const r2 = costIndex.report(days);
+    return json({ ...r2, bySession: r2.bySession.map(s => ({ ...s, pane: poller.snapshot.agents.find(a => a.sessionId === s.sessionId)?.id ?? null, sleeping: sleeping.some(x => x.sessionId === s.sessionId) })) });
   }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
   if (req.method === "GET" && p === "/api/settings") return json(settings);

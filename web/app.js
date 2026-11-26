@@ -877,7 +877,50 @@
     return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
-    return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>zuletzt</span></div></div><div class="scroll gutter"><div class="tl">' + tlHTML() + '</div></div>';
+    const v = state.actView || "tl";
+    return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>' + (v === "costs" ? "Kosten" : "zuletzt") + '</span></div></div>' +
+      '<div class="gutter actseg"><div class="segw"><button type="button" data-actview="tl" aria-pressed="' + (v !== "costs") + '">Zeitleiste</button><button type="button" data-actview="costs" aria-pressed="' + (v === "costs") + '">Kosten</button></div></div>' +
+      '<div class="scroll gutter">' + (v === "costs" ? costsHTML() : '<div class="tl">' + tlHTML() + '</div>') + '</div>';
+  }
+
+  // Kosten über die Zeit zu API-Listenpreisen: Balken je Tag (antippen zeigt den Tag), Projekte, teuerste Sitzungen, Modelle
+  let costs = null, costDays = store.get("costDays", 30), costSel = null;
+  async function loadCosts() {
+    const days = costDays;
+    try { const r = await API.get("/api/costs?days=" + days); if (days === costDays) costs = r; } catch (e) { toast(e.message || "Kosten gingen nicht"); }
+    if (state.tab === "activity" && state.actView === "costs") renderMain();
+    if (state.sideView === "costs") renderSide();
+  }
+  function openCosts() {
+    if (matchMedia("(min-width: 1320px)").matches) { state.sideView = "costs"; renderSide(); }
+    else { state.actView = "costs"; setTab("activity"); }
+    loadCosts();
+  }
+  const dShort = k => new Date(k + "T12:00:00").toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" });
+  function costsHTML() {
+    let h = '<div class="costs"><div class="segw crange">' + [7, 30, 90].map(d => '<button type="button" data-cdays="' + d + '" aria-pressed="' + (costDays === d) + '">' + d + ' Tage</button>').join("") + '</div>';
+    const c = costs;
+    if (!c || c.days !== costDays) return h + '<div class="loading">Lade Kosten … (beim ersten Mal ein paar Sekunden)</div></div>';
+    const n = c.byDay.length, max = Math.max(0.01, ...c.byDay.map(d => d.cost));
+    const delta = c.prevTotal > 0.5 ? Math.round((c.total / c.prevTotal - 1) * 100) : null;
+    h += '<div class="chero"><b>' + usd(c.total) + '</b><small>zu API-Listenpreisen in ' + n + ' Tagen</small>' +
+      '<span>Ø ' + usd(c.total / n) + ' pro Tag · ' + tok(c.msgs) + ' Antworten' + (delta != null ? ' · ' + (delta >= 0 ? "+" : "−") + Math.abs(delta) + ' % zum Zeitraum davor' : "") + '</span></div>';
+    const sel = c.byDay.find(d => d.day === costSel) || c.byDay[n - 1];
+    h += '<div class="cchart"><div class="cgrid"><span>' + usd(max) + '</span></div><div class="cbars' + (n > 40 ? " dense" : "") + '" role="img" aria-label="Kosten pro Tag">' +
+      c.byDay.map(d => '<button type="button" class="cbar' + (d.day === sel.day ? " sel" : "") + '" data-cday="' + d.day + '" title="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '" aria-label="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '"><i style="height:' + (d.cost > 0 ? Math.max(1.5, d.cost / max * 100).toFixed(1) : 0) + '%"></i></button>').join("") + '</div>' +
+      '<div class="caxis"><span>' + esc(dShort(c.byDay[0].day)) + '</span><span>' + esc(dShort(c.byDay[n - 1].day)) + '</span></div></div>' +
+      '<div class="cday"><b>' + esc(dShort(sel.day)) + '</b><span>' + usd(sel.cost) + '</span>' + (sel.top.length ? '<small>' + sel.top.map(t => esc(t.project) + " " + usd(t.cost)).join(" · ") + '</small>' : '<small>nichts gelaufen</small>') + '</div>';
+    if (c.byProject.length) {
+      const top = c.byProject.slice(0, 10), rest = c.byProject.slice(10), pmax = top[0].cost || 1;
+      const row = (name, cost) => '<div class="crow"><span class="cn">' + esc(name) + '</span><span class="cv">' + usd(cost) + '<small>' + (c.total ? Math.round(cost / c.total * 100) : 0) + ' %</small></span><span class="ctrack"><i style="width:' + (cost / pmax * 100).toFixed(1) + '%"></i></span></div>';
+      h += '<div class="gsec">Projekte</div><div class="cbox">' + top.map(p => row(p.project, p.cost)).join("") +
+        (rest.length ? row("Weitere (" + rest.length + ")", rest.reduce((x, p) => x + p.cost, 0)) : "") + '</div>';
+    }
+    if (c.bySession.length) h += '<div class="gsec">Teuerste Sitzungen</div><div class="cbox">' + c.bySession.slice(0, 10).map(x =>
+      '<button type="button" class="csess" data-cost-session="' + esc(x.sessionId) + '"><span class="cn"><b>' + esc(x.project) + '</b>' + (x.pane ? '<span class="pill working">läuft</span>' : x.sleeping ? '<span class="pill">schläft</span>' : "") + '</span>' +
+      '<span class="cv">' + usd(x.cost) + '</span><small>zuletzt ' + esc(ago(x.last)) + (x.sub >= 0.01 ? ' · davon Subagents ' + usd(x.sub) : "") + '</small></button>').join("") + '</div>';
+    if (c.byModel.length) h += '<div class="gsec">Modelle</div><div class="cbox">' + c.byModel.map(m => '<div class="crow plain"><span class="cn">' + esc(exactModel(m.model)) + '</span><span class="cv">' + usd(m.cost) + '<small>' + tok(m.msgs) + ' Antworten</small></span></div>').join("") + '</div>';
+    return h + '<div class="hint">Mit dem Abo zahlst du das nicht. So viel würde dieselbe Arbeit über die API kosten, samt Subagents.</div></div>';
   }
 
   // Einstellungen und Push
@@ -1086,7 +1129,7 @@
         row("Output", tok(u.out) + " Tokens") + row("Antworten", String(u.msgs) + (u.subMsgs ? " · " + u.subMsgs + " von Subagents" : "")) + '</div>' +
       (u.models && u.models.length > 1 ? '<div class="ubox">' + u.models.map(m => row(esc(exactModel(m.model)), usd(m.cost) + '<small>' + tok(m.in + m.cr + m.cw) + " rein · " + tok(m.out) + " raus</small>")).join("") + '</div>' : "") +
       '<div class="hint">Mit dem Abo zahlst du das nicht. So viel würde dieselbe Arbeit über die API kosten. Gelesener Cache ist sehr günstig, deshalb kosten die vielen Input-Tokens vergleichsweise wenig.</div>' +
-      '<div class="stack"><button type="button" class="btn" data-act="0">Schließen</button></div></div></div>';
+      '<div class="stack"><button type="button" class="btn" data-open-costs>Kosten über die Zeit</button><button type="button" class="btn" data-act="0">Schließen</button></div></div></div>';
   }
   function confirmSheet(title, text, btns) {
     pending = btns.map(b => b.act || null);
@@ -1124,7 +1167,7 @@
       if (t === "browser" && !S.browser) return;
       state.tab = t;
       app.dataset.mview = "main";
-      if (t === "activity") loadActivity();
+      if (t === "activity") { loadActivity(); if (state.actView === "costs") loadCosts(); }
     }
     if (t === "browser") setHash("#browser"); else if (location.hash === "#browser") setHash("#");
     markTabs(); renderAll();
@@ -1197,7 +1240,13 @@
     } catch (_) {}
     screenTimer = setTimeout(pollScreen, 1000);
   }
-  function renderSide() { $("#sideTl").innerHTML = tlHTML(); }
+  // Rechte Spalte (breite Bildschirme): Zeitleiste oder Kosten
+  function renderSide() {
+    const c = state.sideView === "costs";
+    $("#sideTl").hidden = c; $("#sideCosts").hidden = !c;
+    document.querySelectorAll("#sideSeg [data-sideview]").forEach(b => b.setAttribute("aria-pressed", String((b.dataset.sideview === "costs") === c)));
+    if (c) $("#sideCosts").innerHTML = costsHTML(); else $("#sideTl").innerHTML = tlHTML();
+  }
   // Geöffneter Chat zählt als gesehen, wie das Fokussieren in herdr: "fertig" wird "bereit"
   function markSeen() {
     const a = state.agent && document.visibilityState !== "hidden" && byId(state.agent);
@@ -1650,6 +1699,18 @@
     if (t.dataset.briefOpen) { openAgent(t.dataset.briefOpen); return; }
     if (t.hasAttribute("data-tsearch")) { runSearch(); return; }
     if (t.dataset.tsOpen) { openHit(t.dataset.tsOpen); return; }
+    if (t.dataset.sideview) { state.sideView = t.dataset.sideview; renderSide(); if (state.sideView === "costs") loadCosts(); return; }
+    if (t.hasAttribute("data-open-costs")) { closeSheet(); openCosts(); return; }
+    if (t.dataset.actview) { state.actView = t.dataset.actview; renderMain(); if (state.actView === "costs") loadCosts(); return; }
+    if (t.dataset.cdays) { costDays = Number(t.dataset.cdays); costSel = null; store.set("costDays", costDays); renderMain(); loadCosts(); return; }
+    if (t.dataset.cday) {
+      costSel = t.dataset.cday;
+      document.querySelectorAll(".cbar").forEach(b => b.classList.toggle("sel", b.dataset.cday === costSel));
+      const d = costs && costs.byDay.find(x => x.day === costSel);
+      if (d) document.querySelectorAll(".cday").forEach(box => box.innerHTML = '<b>' + esc(dShort(d.day)) + '</b><span>' + usd(d.cost) + '</span>' + (d.top.length ? '<small>' + d.top.map(x => esc(x.project) + " " + usd(x.cost)).join(" · ") + '</small>' : '<small>nichts gelaufen</small>'));
+      return;
+    }
+    if (t.dataset.costSession) { const x = costs && costs.bySession.find(y => y.sessionId === t.dataset.costSession); if (x) openSession(x); return; }
     if (t.hasAttribute("data-open-browser")) { e.stopPropagation(); openBrowser(); return; }
     if (t.hasAttribute("data-browser-kbd")) { toggleKbd(); return; }
     if (t.hasAttribute("data-browser-zoom")) { toggleBZoom(); return; }
@@ -2051,7 +2112,7 @@
     if (m.type === "state") onState(m.data);
     else if (m.type === "feed") { if (m.pane === state.agent) { loadFeed(m.pane); if (state.view === "changes") loadChanges(m.pane); } else delete feeds[m.pane]; }
     else if (m.type === "activity") {
-      activity.unshift(m.entry); renderSide(); if (state.tab === "activity") renderMain();
+      activity.unshift(m.entry); renderSide(); if (state.tab === "activity" && state.actView !== "costs") renderMain();
       if (m.entry.s === "done" || m.entry.s === "blocked") { clearTimeout(briefT); briefT = setTimeout(loadBrief, 3000); }
       if ((m.entry.s === "blocked" || m.entry.s === "done") && document.visibilityState === "visible" && m.entry.pane !== state.agent) {
         banner(m.entry.project + (m.entry.s === "blocked" ? " wartet auf dich" : " ist fertig"), m.entry.d, m.entry.pane);

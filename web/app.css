@@ -720,6 +720,41 @@ input, textarea, select { font-size: 16px !important; }
 .msg-text .speakbtn.on { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
 .readtg[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-radius: 50%; }
 
+/* Kosten über die Zeit (Aktivität > Kosten): eine Reihe, eine Farbe; Balken unten verankert, oben 4px gerundet */
+.actseg { padding-block: 8px 0; background: var(--bg); }
+.costs { display: grid; gap: 12px; padding-block: 14px 28px; max-width: 760px; width: 100%; margin-inline: auto; min-width: 0; }
+.crange { justify-self: start; }
+.chero { display: grid; gap: 2px; }
+.chero b { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.chero small { color: var(--muted); font-size: 13px; }
+.chero span { color: var(--muted); font-size: 13px; }
+.cchart { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 22px 12px 8px; min-width: 0; }
+.cgrid { position: absolute; left: 12px; right: 12px; top: 22px; border-top: 1px dashed var(--line); }
+.cgrid span { position: absolute; right: 0; top: -17px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cbars { height: 140px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--line); }
+.cbars.dense { gap: 1px; }
+.cbar { flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; padding: 0; border-radius: 4px 4px 0 0; }
+.cbar i { display: block; width: 100%; background: color-mix(in srgb, var(--accent) 70%, var(--surface)); border-radius: 4px 4px 0 0; }
+.cbars.dense .cbar i { border-radius: 2px 2px 0 0; }
+.cbar:hover i { background: var(--accent); }
+.cbar.sel i { background: var(--accent); }
+.cbar.sel { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.caxis { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); padding-top: 5px; }
+.cday { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 14px; min-width: 0; }
+.cday span { font-weight: 600; font-variant-numeric: tabular-nums; }
+.cday small { flex-basis: 100%; color: var(--muted); font-size: 13px; }
+.cbox { display: grid; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 14px; min-width: 0; }
+.crow { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.crow:last-child, .csess:last-child { border-bottom: 0; }
+.cn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; gap: 8px; align-items: center; }
+.cn b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.cv { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.cv small { color: var(--muted); font-weight: 500; font-size: 12px; margin-left: 6px; }
+.ctrack { grid-column: 1 / 3; height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.ctrack i { display: block; height: 100%; background: color-mix(in srgb, var(--accent) 70%, var(--surface)); border-radius: 999px; }
+.csess { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 9px 0; text-align: left; width: 100%; border-bottom: 1px solid var(--line); min-width: 0; }
+.csess small { grid-column: 1 / 3; color: var(--muted); font-size: 12.5px; }
+
 /* Teilen: Agent wählen */
 .sharelist { display: grid; gap: 8px; }
 .sharepick { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }

@@ -37,6 +37,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
       if (u.pathname.endsWith("/resume")) return J({ pane: "w1:p2" });
+      if (u.pathname === "/api/costs") { lastQuery = u.search; const d = Number(u.searchParams.get("days")); return J({ ...COSTS, days: d, byDay: COSTS.byDay.slice(-d) }); }
       if (u.pathname === "/api/state") return J(STATE);
       if (u.pathname.endsWith("/wake")) return J({ pane: "w1:p2" });
       if (u.pathname.endsWith("/file")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/Rechnung_März.pdf" }); }
@@ -89,6 +90,11 @@ class FakeWS {
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
 let lastQuery = "";
+const COSTS = { days: 7, from: 0, total: 120.5, prevTotal: 100, msgs: 4200,
+  byDay: Array.from({ length: 90 }, (_, i) => ({ day: new Date(Date.UTC(2026, 7, 28 + i)).toISOString().slice(0, 10), cost: i === 89 ? 20 : i === 88 ? 40 : 5, top: i === 88 ? [{ project: "idlegame", cost: 30 }, { project: "web", cost: 10 }] : [] })),
+  byProject: Array.from({ length: 12 }, (_, i) => ({ project: "p" + i, cwd: "/h/p" + i, cost: 12 - i, msgs: 10 })),
+  bySession: [{ sessionId: "s7", project: "web", cwd: "/home/alex/src/web", cost: 50, last: Date.now() - 86400_000, sub: 5, pane: null, sleeping: false }, { sessionId: "s2", project: "idlegame", cwd: "/home/alex/src/idlegame", cost: 30, last: Date.now(), sub: 0, pane: "w1:p2", sleeping: false }],
+  byModel: [{ model: "claude-opus-5-5", cost: 110, msgs: 4000 }, { model: "claude-haiku-5-5", cost: 10.5, msgs: 200 }] };
 const BRIEF = { since: Date.now() - 3 * 3600_000, items: [
   { pane: "w1:p2", sessionId: "s2", cwd: "/home/alex/src/idlegame", project: "idlegame", title: "Prio 1", status: "done", sleeping: false, prompts: 2, steps: 30, files: ["/a.ts", "/b.ts"], lastText: "Fertig, **alles** grün.", firstAt: 1, lastAt: Date.now() - 600_000, cost: 1.5, excerpt: "", commits: ["Login gebaut"], summary: null },
   { pane: null, sessionId: "s9", cwd: "/home/alex/src/alt", project: "alt", title: "Altes", status: "sleep", sleeping: true, prompts: 1, steps: 2, files: [], lastText: "Ok.", firstAt: 1, lastAt: Date.now() - 7200_000, cost: 0, excerpt: "", commits: [], summary: null },
@@ -1659,6 +1665,62 @@ test("Vorlesen: Knopf an der Antwort liest bereinigten Text, Schalter liest auto
   await new Promise(r => setTimeout(r, 80));
   expect(spoken.join(" ")).toContain("idlegame.");
   expect(spoken.join(" ")).toContain("Übersicht:");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Kosten unter Aktivität: Zeitraum, Summe mit Vergleich, Balken je Tag antippbar, Projekte, Sitzungen öffnen", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="activity"]') as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  (d.querySelector('[data-actview="costs"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(lastQuery).toBe("?days=30");
+  expect(d.querySelector(".chero b")!.textContent).toBe("121 $");
+  expect(d.querySelector(".chero span")!.textContent).toContain("+21 % zum Zeitraum davor");
+  expect(d.querySelectorAll(".cbar").length).toBe(30);
+  // Ohne Auswahl steht der letzte Tag unter dem Diagramm
+  expect(d.querySelector(".cday span")!.textContent).toBe("20,00 $");
+  (d.querySelectorAll(".cbar")[28] as any).click();
+  expect(d.querySelector(".cday span")!.textContent).toBe("40,00 $");
+  expect(d.querySelector(".cday small")!.textContent).toBe("idlegame 30,00 $ · web 10,00 $");
+  expect(d.querySelectorAll(".cbar.sel").length).toBe(1);
+  // Zehn Projekte, der Rest zusammengefasst
+  const rows = [...d.querySelectorAll(".crow:not(.plain) .cn")].map(x => x.textContent);
+  expect(rows.length).toBe(11);
+  expect(rows[10]).toBe("Weitere (2)");
+  expect(d.querySelectorAll(".crow.plain").length).toBe(2);
+  (d.querySelector('[data-cdays="90"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(lastQuery).toBe("?days=90");
+  expect(d.querySelector(".cbars.dense")).not.toBeNull();
+  calls.length = 0;
+  (d.querySelector('[data-cost-session="s7"]') as any).click();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Sitzung fortsetzen?");
+  (d.querySelector("#sheetHost [data-act='1']") as any).click();
+  (d.querySelector('[data-cost-session="s2"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.querySelector(".feed")).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Kosten auch in der rechten Spalte und über den Verbrauch eines Agents erreichbar", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('#sideSeg [data-sideview="costs"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.getElementById("sideTl")!.hidden).toBe(true);
+  expect(d.querySelector("#sideCosts .chero b")!.textContent).toBe("121 $");
+  expect(d.querySelector('#sideSeg [data-sideview="costs"]')!.getAttribute("aria-pressed")).toBe("true");
+  (d.querySelector('#sideSeg [data-sideview="tl"]') as any).click();
+  expect(d.getElementById("sideCosts")!.hidden).toBe(true);
+  (d.querySelector('.card[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  (d.querySelector("[data-usage]") as any).click();
+  (d.querySelector("#sheetHost [data-open-costs]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.querySelector("#sheetHost .sheet")).toBeNull();
+  expect(d.querySelector("#p-main .chero b")!.textContent).toBe("121 $");
   await w.happyDOM.abort(); w.close();
 });
 
