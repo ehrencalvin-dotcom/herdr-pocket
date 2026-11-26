@@ -25,7 +25,7 @@ import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
-import { pinKey, setPin, isPinned } from "./pins.ts";
+import { pinKey, setPin, isPinned, followSessions, type PaneSessions } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
 import { pickSleepers, addSleeper, dropAwake, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
 import { parseAuth, parsePanel, parseSpinner, parseWelcome, type Welcome } from "./prompt.ts";
@@ -290,6 +290,13 @@ async function putToSleep(a: Agent, auto: boolean) {
 }
 // Laufen Sitzungen wieder (aufgeweckt oder im Terminal fortgesetzt), raus aus der Liste
 poller.addEventListener("snapshot", () => saveSleeping(dropAwake(sleeping, poller.snapshot.agents.map(a => a.sessionId))));
+// Neue Sitzung in derselben Pane (/clear): Pin wandert mit (siehe pins.ts)
+let paneSessions: PaneSessions = readJson("pane-sessions.json", {});
+poller.addEventListener("snapshot", () => {
+  const r = followSessions(pins, paneSessions, poller.snapshot.agents);
+  if (r.list !== pins) { pins = r.list; writeJson("pins.json", pins); scheduleState(); }
+  if (JSON.stringify(r.seen) !== JSON.stringify(paneSessions)) { paneSessions = r.seen; writeJson("pane-sessions.json", paneSessions); }
+});
 let sweeping = false;
 async function sweepIdle() {
   if (sweeping || !settings.sleepHours || !poller.snapshot.ok) return;
