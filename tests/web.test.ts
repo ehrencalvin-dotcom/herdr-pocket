@@ -1545,6 +1545,29 @@ test("Git im Tab Änderungen: Branch, PR mit Checks, Diff auf Antippen, Push mit
   await w.happyDOM.abort(); w.close();
 });
 
+test("Vorschau: Knopf an Karte und im Chat, öffnet den Dev-Server im Rahmen, Schließen löscht das Cookie", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, previews: [{ port: 5173, host: "127.0.0.1", name: "node", cwd: "/home/alex/src/idlegame" }] } });
+  await new Promise(r => setTimeout(r, 20));
+  const mark = d.querySelector('[data-agent="w1:p2"] .pmark') as any;
+  expect(mark.textContent).toBe("Vorschau :5173");
+  expect(d.querySelector('[data-agent="w1:p1"] .pmark')).toBeNull();
+  mark.click();
+  expect(d.querySelector(".pview iframe")!.getAttribute("src")).toBe("/preview/5173/");
+  // Antippen der Marke öffnet nicht zusätzlich den Chat
+  expect(d.querySelector(".feed")).toBeNull();
+  calls.length = 0;
+  (d.querySelector("[data-pv-close]") as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  expect(d.querySelector(".pview")).toBeNull();
+  expect(calls.some(c => c.p === "/api/preview" && c.m === "DELETE")).toBe(true);
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.querySelector('.cfgrow [data-preview="5173"]')).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Dateien anhängen: kein Bild wird [Datei N], beim Senden der Pfad, im Verlauf der Name zum Herunterladen", async () => {
   const w = await boot();
   const d = w.document;

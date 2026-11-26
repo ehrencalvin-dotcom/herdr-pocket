@@ -181,6 +181,7 @@
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
       (usesBrowser(a) && S.browser ? '<span class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</span>' : "") +
+      previewsOf(a).slice(0, 1).map(p => '<span class="bmark pmark" data-preview="' + p.port + '" title="Dev-Server ansehen">Vorschau :' + p.port + '</span>').join("") +
       ask + '</button>';
   }
 
@@ -564,6 +565,22 @@
     act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text }), label).then(() => { state.view = "chat"; renderMain(); loadFeed(id); }).catch(() => {});
   }
 
+  // Vorschau der Dev-Server: Ports, die ein Prozess im Projektordner des Agents öffnet, hinter derselben Anmeldung
+  const previewsOf = a => (S.previews || []).filter(p => p.cwd === a.cwd);
+  function previewBtns(a) {
+    return previewsOf(a).map(p => '<button type="button" class="cfg prev" data-preview="' + p.port + '" title="Dev-Server ansehen"><span class="k">Vorschau</span>:' + p.port + '</button>').join("");
+  }
+  function openPreview(port) {
+    const p = (S.previews || []).find(x => x.port === port);
+    $("#sheetHost").innerHTML = '<div class="pview" role="dialog" aria-label="Vorschau"><div class="pvhead gutter">' +
+      '<div class="t"><b>Vorschau</b><small>' + esc(p ? p.cwd.split("/").pop() + " · " + p.name : "") + ' · Port ' + port + '</small></div>' +
+      '<button type="button" class="iconbtn" data-pv-reload title="Neu laden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>' +
+      '<a class="iconbtn" href="/preview/' + port + '/" target="_blank" rel="noopener" title="In neuem Tab öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>' +
+      '<button type="button" class="iconbtn" data-pv-close title="Schließen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' +
+      '<iframe src="/preview/' + port + '/" title="Vorschau Port ' + port + '"></iframe></div>';
+  }
+  function closePreview() { closeSheet(); API.del("/api/preview").catch(() => {}); }
+
   function ringSVG(p) {
     const r = 7, c = 2 * Math.PI * r;
     return '<svg viewBox="0 0 18 18"><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="var(--surface-2)" stroke-width="3"/><circle cx="9" cy="9" r="' + r + '" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="' + (c * p / 100).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 9 9)"/></svg>';
@@ -644,7 +661,7 @@
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
         '</div>' +
         '<div class="gutter" style="padding-block:8px 0;background:var(--bg)"><div class="segw"><button type="button" data-view="chat" aria-pressed="' + (state.view === "chat") + '">Chat</button><button type="button" data-view="changes" aria-pressed="' + (state.view === "changes") + '">Änderungen</button><button type="button" data-view="term" aria-pressed="' + (state.view === "term") + '">Terminal</button></div></div>' +
-        (!isClaude(a) ? '<div class="cfgrow gutter"><span class="cfg kind-' + esc(a.kind) + '">' + esc(KIND_LONG[a.kind] || a.kind) + '</span></div>' : '<div class="cfgrow gutter">' +
+        (!isClaude(a) ? '<div class="cfgrow gutter"><span class="cfg kind-' + esc(a.kind) + '">' + esc(KIND_LONG[a.kind] || a.kind) + '</span>' + previewBtns(a) + '</div>' : '<div class="cfgrow gutter">' + previewBtns(a) +
           '<button type="button" class="cfg ctx' + (a.ctx >= 80 ? " hot" : "") + '" data-ctx title="Kontext-Füllstand">' + ringSVG(a.ctx || 0) + (a.ctx || 0) + ' %</button>' +
           (a.usage && a.usage.msgs ? '<button type="button" class="cfg" data-usage title="Token-Verbrauch und Kosten zu API-Preisen"><span class="k">API</span>' + usd(a.usage.cost) + '</button>' : "") +
           '<button type="button" class="cfg mode-' + (a.mode === "acceptEdits" ? "edits" : a.mode) + '" data-cfg><span class="k">Modus</span>' + esc(mode.s) + CHEV + '</button>' +
@@ -1430,9 +1447,12 @@
   });
   // Klicks
   document.addEventListener("click", e => {
-    const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser]");
+    const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser], [data-preview]");
     if (!t) return;
+    if (t.dataset.preview) { e.stopPropagation(); openPreview(Number(t.dataset.preview)); return; }
     if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
+    if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
+    if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) f.src = f.src; return; }
     if (t.hasAttribute("data-git-reload")) { loadGit(state.agent, true); return; }
     if (t.dataset.gfile != null) {
       const k = state.agent + "\0" + t.dataset.gfile;

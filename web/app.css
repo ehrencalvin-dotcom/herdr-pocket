@@ -669,6 +669,16 @@ input, textarea, select { font-size: 16px !important; }
 .gcommit small { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .gcommit small b { color: var(--working); }
 
+/* Vorschau der Dev-Server */
+.cfg.prev { background: var(--working-soft); border-color: color-mix(in srgb, var(--working) 45%, var(--line)); font-variant-numeric: tabular-nums; }
+.bmark.pmark { color: var(--working); }
+.pview { position: absolute; inset: 0; z-index: 45; display: flex; flex-direction: column; background: var(--bg); }
+.pvhead { display: flex; align-items: center; gap: 6px; padding-block: max(8px, env(safe-area-inset-top)) 8px; border-bottom: 1px solid var(--line); }
+.pvhead .t { flex: 1; min-width: 0; display: grid; }
+.pvhead .t small { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pvhead .iconbtn svg { width: 18px; height: 18px; }
+.pview iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+
 /* Teilen: Agent wählen */
 .sharelist { display: grid; gap: 8px; }
 .sharepick { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }

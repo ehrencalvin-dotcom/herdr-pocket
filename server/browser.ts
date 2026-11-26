@@ -39,15 +39,15 @@ export function requestHeaders(h: Headers): Headers {
 
 // fetch entpackt komprimierte Antworten selbst: Länge und Kodierung stimmen danach nicht mehr
 const DROP_RES = new Set(["connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length", "server"]);
-export function responseHeaders(h: Headers): Headers {
+export function responseHeaders(h: Headers, prefix = PREFIX): Headers {
   const out = new Headers();
   h.forEach((v, k) => {
     const l = k.toLowerCase();
     if (DROP_RES.has(l) || l === "set-cookie") return;
-    if (l === "location" && v.startsWith("/") && !v.startsWith("//")) v = PREFIX + v;
+    if (l === "location" && v.startsWith("/") && !v.startsWith("//")) v = prefix + v;
     out.set(k, v);
   });
-  for (const c of h.getSetCookie?.() ?? []) out.append("set-cookie", c.replace(/;\s*path=\/(?=;|$)/i, "; Path=" + PREFIX + "/"));
+  for (const c of h.getSetCookie?.() ?? []) out.append("set-cookie", c.replace(/;\s*path=\/(?=;|$)/i, "; Path=" + prefix + "/"));
   out.set("x-content-type-options", "nosniff");
   out.set("referrer-policy", "same-origin");
   return out;

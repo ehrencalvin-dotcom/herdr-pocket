@@ -32,6 +32,7 @@ import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
 import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.ts";
+import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import type { Agent, Status } from "./model.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
@@ -160,7 +161,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: i?.model ?? welcome?.modelId ?? null, effort: i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
 }
 
 // WebSocket-Verteilung
@@ -277,6 +278,25 @@ async function sweepIdle() {
 }
 setInterval(sweepIdle, 5 * 60_000);
 setTimeout(sweepIdle, 60_000);
+
+// Dev-Server der Agents für die Vorschau: alle 5 s nachsehen, wer im Projektordner eines Agents einen Port öffnet
+let previews: Preview[] = [];
+const PREVIEW_SKIP = new Set([PORT, 9222, 9223, ...(BROWSER ? [Number(new URL(BROWSER).port) || 80] : [])]);
+async function scanPreviews() {
+  const r = await exec(["ss", "-ltnpH"], { timeoutMs: 5000 });
+  if (r.code !== 0) return previews;
+  // Agents direkt im Home- oder Wurzelordner würden sonst jeden lokalen Dienst freigeben
+  const roots = [...new Set(poller.snapshot.agents.map(a => a.cwd).filter(c => c && c !== "/" && c !== homedir()))];
+  const next = matchPreviews(parseSs(r.out), procCwd, roots, PREVIEW_SKIP);
+  if (JSON.stringify(next) !== JSON.stringify(previews)) { previews = next; scheduleState(); }
+  return previews;
+}
+setInterval(() => { scanPreviews().catch(e => console.error("Vorschau:", e)); }, 5000);
+// Vorschau nur auf Ports, die gerade als Dev-Server eines Agents erkannt sind; unbekannt: einmal frisch nachsehen
+async function previewOf(port: number): Promise<Preview | null> {
+  return previews.find(p => p.port === port) ?? (await scanPreviews().catch(() => previews)).find(p => p.port === port) ?? null;
+}
+const isAppPath = async (p: string) => p === "/" || p === "/ws" || p === "/share" || p.startsWith("/api/") || subPath(p) !== null || (await Bun.file(join(WEB, normalize(p).replace(/^(\.\.[/\\])+/, ""))).exists());
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 const fail = (status: number, error: string) => json({ error }, status);
@@ -554,6 +574,8 @@ async function route(req: Request, url: URL): Promise<Response> {
     activity.add({ s: "push", pane: a.id, project: a.project, w: LABEL.push, d: out.split("\n")[0] || a.title });
     return json({ ok: true, out });
   }
+  // Vorschau schließen: Cookie für absolute Pfade des Dev-Servers löschen
+  if (req.method === "DELETE" && p === "/api/preview") return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": previewCookie(null, ORIGIN.startsWith("https:")) } });
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
   if (req.method === "GET" && p === "/api/settings") return json(settings);
   if (req.method === "PUT" && (r = m(/^\/api\/agents\/([^/]+)\/pin$/))) {
@@ -629,6 +651,25 @@ export const server = Bun.serve({
       }
       return proxyHttp(req, url, BROWSER);
     }
+    // Vorschau eines Dev-Servers: /preview/<port>/..., absolute Pfade des Dev-Servers über das Cookie
+    const pv = previewPath(url.pathname);
+    const cport = pv ? null : cookiePort(req);
+    // WebSockets der Dev-Server (Vite-HMR verbindet sich auf "/"): alles außer /ws und /browser
+    const toDev = !!cport && (isUpgrade(req) ? url.pathname !== "/ws" && subPath(url.pathname) === null : !(await isAppPath(url.pathname)));
+    if (pv || toDev) {
+      const target = await previewOf(pv ? pv.port : cport!);
+      if (!target) return pv ? fail(404, "Kein Dev-Server auf diesem Port") : fail(404, "Nicht gefunden");
+      if (pv && pv.rest === null) return new Response(null, { status: 308, headers: { location: url.pathname + "/" + url.search } });
+      const write = req.method !== "GET" && req.method !== "HEAD";
+      if ((write || isUpgrade(req)) && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      const path = (pv ? pv.rest! : url.pathname) + url.search;
+      if (isUpgrade(req)) {
+        const protocols = protocolsOf(req);
+        const ok = srv.upgrade(req, { data: { browser: upstreamOf(target).replace(/^http/, "ws") + path, origin: upstreamOf(target), protocols }, headers: protocols.length ? { "Sec-WebSocket-Protocol": protocols[0] } : undefined });
+        return ok ? undefined as any : fail(400, "WebSocket erwartet");
+      }
+      return proxyPreview(req, target, path, !!pv, ORIGIN.startsWith("https:"));
+    }
     // Teilen-Ziel der installierten App: das Handy schickt ein Formular ohne X-Herdr-App. Nur ablegen, gesendet wird erst nach Wahl des Agents.
     if (req.method === "POST" && url.pathname === "/share") {
       const o = req.headers.get("origin");
@@ -664,7 +705,7 @@ export const server = Bun.serve({
   },
   websocket: {
     async open(ws: any) {
-      if (ws.data?.browser) { ws.data.bridge = openBridge(ws.data.browser, ORIGIN, ws.data.protocols || [], ws); return; }
+      if (ws.data?.browser) { ws.data.bridge = openBridge(ws.data.browser, ws.data.origin ?? ORIGIN, ws.data.protocols || [], ws); return; }
       clients.add(ws);
       try { ws.send(JSON.stringify({ type: "state", data: await stateJson() })); } catch (e) { console.error("WebSocket:", e); }
     },
