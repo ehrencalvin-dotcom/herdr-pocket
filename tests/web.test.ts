@@ -33,12 +33,15 @@ beforeAll(() => {
       const J = (d: any) => Response.json(d);
       if (u.pathname === "/api/state") return J(STATE);
       if (u.pathname.endsWith("/wake")) return J({ pane: "w1:p2" });
+      if (u.pathname.endsWith("/file")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/Rechnung_März.pdf" }); }
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
       if (u.pathname === "/api/transcribe") return J({ text: "Hallo aus Groq" });
       if (u.pathname === "/api/activity") return J({ entries: [] });
       if (u.pathname === "/api/settings/voice" && req.method === "GET") return J(VOICE);
       if (u.pathname === "/api/settings/voice" && req.method === "PUT") return J({ ...VOICE, baseUrl: body.baseUrl, model: body.model, language: body.language, keyHint: body.key ? "sk-n…9999" : VOICE.keyHint, keySource: body.key ? "app" : VOICE.keySource });
       if (u.pathname === "/api/settings/voice/test") return J({ ok: true, ms: 231 });
+      if (u.pathname === "/api/settings/storage") return J({ days: body && body.days !== undefined ? body.days : 30, uploads: { count: 3, bytes: 4_500_000 }, images: { count: 12, bytes: 21_000_000 } });
+      if (u.pathname.startsWith("/api/share/")) return J(SHARE);
       if (u.pathname === "/api/settings/browser") return J(BSTAT);
       if (u.pathname === "/api/settings/browser/mcp") return J({ mcp: { ...BSTAT.mcp, version: body.version, cdp: body.cdp } });
       if (u.pathname === "/api/settings/browser/restart") return J({ ok: true });
@@ -77,6 +80,7 @@ class FakeWS {
   push(d: any) { this.onmessage?.({ data: JSON.stringify(d) }); }
 }
 
+const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
 let withTip = false;
 let withAuth = false;
@@ -96,8 +100,8 @@ function ev2(w: any, file: any) {
   Object.defineProperty(ev, "clipboardData", { value: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "" } });
   return ev;
 }
-async function boot(pre?: (w: any) => void) {
-  const w = new Window({ url: `http://127.0.0.1:${srv.port}/`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
+async function boot(pre?: (w: any) => void, path = "/") {
+  const w = new Window({ url: `http://127.0.0.1:${srv.port}${path}`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
   (w as any).WebSocket = FakeWS;
   (w as any).matchMedia = (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} });
   // Skripte selbst auswerten: happy-dom würde sie sonst synchron vom Testserver im selben Prozess laden
@@ -1499,5 +1503,53 @@ test("Agent-Menü: Schlafen legen schickt sleep; Einstellungen speichern die Stu
   await new Promise(r => setTimeout(r, 50));
   expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")?.body.sleepHours).toBe(6);
   expect(d.querySelector('[data-sleep-hours="6"]')!.getAttribute("aria-pressed")).toBe("true");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Dateien anhängen: kein Bild wird [Datei N], beim Senden der Pfad, im Verlauf der Name zum Herunterladen", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  const ta = d.getElementById("msg") as any;
+  ta.value = "Lies";
+  calls.length = 0;
+  const inp = d.getElementById("photoInput") as any;
+  expect(inp.hasAttribute("accept")).toBe(false);
+  expect(inp.multiple).toBe(true);
+  const pdf = new (w as any).File([new Uint8Array([37, 80, 68, 70])], "Rechnung März.pdf", { type: "application/pdf" });
+  const png = new (w as any).File([new Uint8Array([137, 80, 78, 71])], "a.png", { type: "image/png" });
+  Object.defineProperty(inp, "files", { value: [pdf, png], configurable: true });
+  inp.dispatchEvent(new (w as any).Event("change", { bubbles: true }));
+  await new Promise(r => setTimeout(r, 150));
+  expect(ta.value).toBe("Lies [Datei 1] [Bild 2] ");
+  expect([...new Set(calls.map(c => c.p))]).toEqual(["/api/agents/w1:p2/file", "/api/agents/w1:p2/image"]);
+  // Backspace hinter [Datei 1] löscht den Platzhalter als Ganzes
+  ta.value = "Lies [Datei 1] und";
+  ta.setSelectionRange(14, 14);
+  ta.dispatchEvent(new (w as any).KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+  expect(ta.value).toBe("Lies und");
+  ta.value = "Lies [Datei 1] [Bild 2] bitte";
+  calls.length = 0;
+  (d.querySelector("[data-send]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body.text).toBe("Lies [Datei 1] /home/alex/Bilder/herdr-app-x.png bitte");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Geteilter Inhalt: Agent wählen, dann stehen Text und Anhänge im Eingabefeld und gehen als Pfade raus", async () => {
+  const w = await boot(undefined, "/?share=abc");
+  const d = w.document;
+  await new Promise(r => setTimeout(r, 120));
+  const picks = [...d.querySelectorAll("[data-share-to]")];
+  expect(picks.length).toBe(2);
+  (d.querySelector('[data-share-to="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 120));
+  const ta = d.getElementById("msg") as any;
+  expect(ta.value).toBe("Schau dir das an\nhttps://example.org/x [Bild 1] [Datei 2] ");
+  calls.length = 0;
+  (d.querySelector("[data-send]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body.text).toBe("Schau dir das an\nhttps://example.org/x /home/alex/bilder/herdr-app-1.png /home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf");
   await w.happyDOM.abort(); w.close();
 });

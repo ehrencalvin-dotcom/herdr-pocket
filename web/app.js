@@ -295,13 +295,18 @@
 
   // Bildpfade in eigenen Nachrichten wie in der Konsole als [Bild N] zeigen
   const IMG_PATH = /(?:Bild:\s*)?(\/[^\s"'<>]+\.(?:png|jpe?g|gif|webp|heic|heif))\b/gi;
+  // Angehängte Dateien liegen in <uploads>/<Zeitstempel>/<Name>: als Dateiname zeigen, Antippen lädt sie herunter
+  const FILE_PATH = /\/[^\s"'<>]*\/uploads\/\d{4}-\d\d-\d\dT[\d-]+Z(?:-\d+)?\/([^\s"'<>/]+)/;
   // Anklickbar: öffnet das Bild groß
   function imgHTML(s) {
     let out = "", last = 0, n = 0, m;
-    s = String(s); IMG_PATH.lastIndex = 0;
-    while ((m = IMG_PATH.exec(s))) {
-      out += esc(s.slice(last, m.index)) + '<button type="button" class="imgref" data-img="' + esc(m[1]) + '">[Bild ' + ++n + ']</button>';
-      last = IMG_PATH.lastIndex;
+    s = String(s);
+    const re = new RegExp(FILE_PATH.source + "|" + IMG_PATH.source, "gi");
+    while ((m = re.exec(s))) {
+      out += esc(s.slice(last, m.index));
+      if (m[1]) out += '<a class="imgref fileref" href="/api/file?path=' + encodeURIComponent(m[0]) + '" download="' + esc(m[1]) + '">📎 ' + esc(m[1]) + '</a>';
+      else out += '<button type="button" class="imgref" data-img="' + esc(m[2]) + '">[Bild ' + ++n + ']</button>';
+      last = re.lastIndex;
     }
     return out + esc(s.slice(last));
   }
@@ -310,11 +315,11 @@
     const img = $("#sheetHost .lightbox img");
     if (img) img.onerror = () => { const l = $("#sheetHost .lightbox"); if (l) l.innerHTML = '<div class="lbmiss">Bild nicht mehr vorhanden</div><span class="lbx" aria-hidden="true">✕</span>'; };
   }
-  // Platzhalter [Bild N] im Eingabefeld als Ganzes löschen (Backspace dahinter oder Entf davor)
+  // Platzhalter [Bild N] und [Datei N] im Eingabefeld als Ganzes löschen (Backspace dahinter oder Entf davor)
   function delImgToken(ta, back) {
     const pos = ta.selectionStart;
     if (pos !== ta.selectionEnd) return false;
-    const re = /\[Bild (\d+)\]/g; let m;
+    const re = /\[(?:Bild|Datei) (\d+)\]/g; let m;
     while ((m = re.exec(ta.value))) {
       const a = m.index, b = a + m[0].length;
       if (back ? (pos > a && pos <= b) : (pos >= a && pos < b)) {
@@ -332,10 +337,10 @@
     }
     return false;
   }
-  // Angehängte Bilder im Eingabefeld: Platzhalter [Bild N], beim Senden durch den Pfad ersetzt
+  // Angehängte Bilder und Dateien im Eingabefeld: Platzhalter [Bild N] bzw. [Datei N] (eine Zählung), beim Senden durch den Pfad ersetzt
   const imgs = store.get("imgs", {});
-  const uploading = {};   // Agent -> laufende Bild-Uploads
-  const withPaths = (key, v) => v.replace(/\[Bild (\d+)\](?=(\S?))/g, (m, n, next) => { const p = imgs[key] && imgs[key][n]; return p ? p + (next ? " " : "") : m; });
+  const uploading = {};   // Agent -> laufende Uploads
+  const withPaths = (key, v) => v.replace(/\[(?:Bild|Datei) (\d+)\](?=(\S?))/g, (m, n, next) => { const p = imgs[key] && imgs[key][n]; return p ? p + (next ? " " : "") : m; });
 
   // Feed
   function itemHTML(x) {
@@ -590,7 +595,7 @@
             '<button type="button" class="warn" data-key="Strg+C">Strg+C</button>' +
           '</div>' +
           '<div class="inrow">' +
-            '<button type="button" class="round" data-photo title="Bild anhängen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="15" rx="3"/><circle cx="9" cy="11" r="2"/><path d="m21 17-5-5-9 8"/></svg></button>' +
+            '<button type="button" class="round" data-photo title="Bild oder Datei anhängen" aria-label="Bild oder Datei anhängen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11.5-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg></button>' +
             '<div class="msgwrap"><textarea id="msg" rows="1" placeholder="' + (a.status === "blocked" && a.dialog && a.dialog.freeText ? "Eigene Antwort" : "Nachricht") + '"></textarea>' + CLEARX + '</div>' +
             (IOS_APP && !S.voice ? "" : '<button type="button" class="round" data-mic title="' + (S.voice ? "Sprachnachricht" : "Diktieren") + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>') +
             SEND +
@@ -641,6 +646,8 @@
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Spracheingabe</div>' +
       '<div class="group" id="voiceGroup">' + voiceSetHTML() + '</div>' +
+      '<div class="gh">Anhänge</div>' +
+      '<div class="group" id="storeGroup">' + storeSetHTML() + '</div>' +
       '<div class="gh">Browser (MCP)</div>' +
       '<div class="group" id="browserSetGroup">' + browserSetHTML() + '</div>' +
       '<div class="gh">Dieses Gerät</div>' +
@@ -656,6 +663,13 @@
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
   const integ = { voice: null, browser: null, tts: null, tg: null, store: null };
+  const mb = b => b >= 1e9 ? de(b / 1e9, 1) + " GB" : b >= 1e6 ? de(b / 1e6, 1) + " MB" : Math.round(b / 1e3) + " kB";
+  function storeSetHTML() {
+    const v = integ.store;
+    if (!v || !v.uploads) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    return '<div class="row col"><div class="lbl">Angehängte Dateien und Bilder löschen nach<small>Belegt: ' + v.uploads.count + ' Dateien (' + mb(v.uploads.bytes) + '), ' + v.images.count + ' Bilder (' + mb(v.images.bytes) + '). Geprüft wird stündlich.</small></div>' +
+      '<div class="chips">' + [[7, "7 Tagen"], [14, "14 Tagen"], [30, "30 Tagen"], [90, "90 Tagen"], [0, "Nie"]].map(([d, l]) => '<button type="button" data-store-days="' + d + '" aria-pressed="' + (v.days === d) + '">' + l + '</button>').join("") + '</div></div>';
+  }
   const VPRESET = { groq: ["https://api.groq.com/openai/v1", "whisper-large-v3-turbo"], openai: ["https://api.openai.com/v1", "whisper-1"] };
   const field = (id, label, value, extra) => '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" value="' + esc(value || "") + '" autocomplete="off" autocapitalize="off" spellcheck="false"' + (extra || "") + '></div>';
   function voiceSetHTML() {
@@ -692,10 +706,12 @@
   function paintInteg() {
     const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
     const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
+    const sg = $("#storeGroup"); if (sg) sg.innerHTML = storeSetHTML();
   }
   function loadInteg() {
     API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
     API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+    API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
   }
   const val = id => { const e = $("#" + id); return e ? e.value.trim() : ""; };
   function saveVoiceSet(extra) {
@@ -705,6 +721,7 @@
   }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.dataset.storeDays !== undefined) { API.put("/api/settings/storage", { days: Number(t.dataset.storeDays) }).then(v => { integ.store = v; paintInteg(); toast("Gespeichert"); }, e => toast(e.message)); return true; }
     if (t.hasAttribute("data-vpreset")) { const p = VPRESET[t.dataset.vpreset]; $("#vBase").value = p[0]; $("#vModel").value = p[1]; return true; }
     if (t.hasAttribute("data-vsave")) { saveVoiceSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-vclear")) { saveVoiceSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
@@ -1116,7 +1133,7 @@
     const job = voice && voice.key === key ? (voice.stop(), voice.done) : voiceBusy && voiceJob ? voiceJob : null;
     if (job) { toast("Sprachnachricht wird umgewandelt …"); if (!(await job) || state.agent !== key) return; }
     const ta = $("#msg"); if (!ta) return;
-    if (uploading[key] && uploading[key].length) { toast("Bild lädt noch …"); await Promise.all(uploading[key]); }
+    if (uploading[key] && uploading[key].length) { toast("Anhang lädt noch …"); await Promise.all(uploading[key]); }
     const v = withPaths(key, ta.value.trim()); if (!v) { ta.focus(); return; }
     try {
       const auth = !state.shell && (feeds[state.agent] || {}).auth;
@@ -1343,6 +1360,7 @@
   document.addEventListener("click", e => {
     const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser]");
     if (!t) return;
+    if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
     if (t.hasAttribute("data-open-browser")) { e.stopPropagation(); openBrowser(); return; }
     if (t.hasAttribute("data-browser-kbd")) { toggleKbd(); return; }
     if (t.hasAttribute("data-browser-zoom")) { toggleBZoom(); return; }
@@ -1621,36 +1639,69 @@
     const key = state.agent; if (key) { drafts[key] = ta.value; store.set("drafts", drafts); }
     ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch {}
   }
+  // Aus einer anderen App geteilt (Teilen-Menü der installierten App): erst den Agent wählen, dann landen Text und Anhänge im Eingabefeld
+  let shared = null;
+  async function loadShare() {
+    const id = new URLSearchParams(location.search).get("share"); if (!id) return;
+    try { history.replaceState(null, "", "/" + location.hash); } catch (_) {}
+    try { shared = await API.get("/api/share/" + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
+    for (let i = 0; i < 80 && !loaded; i++) await new Promise(r => setTimeout(r, 100));
+    const n = shared.files.length, what = [shared.text || shared.url ? "Text" : "", n ? n + (n === 1 ? " Anhang" : " Anhänge") : ""].filter(Boolean).join(" und ") || "Inhalt";
+    const list = S.agents.filter(isClaude);
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Teilen"><div class="grab"></div><h2>An welchen Agent?</h2><div class="hint">' + esc(what) + ' landet im Eingabefeld, du kannst vor dem Senden noch etwas dazuschreiben.</div>' +
+      '<div class="sharelist">' + (list.length ? list.map(a => '<button type="button" class="sharepick" data-share-to="' + esc(a.id) + '"><span class="dot ' + shown(a) + '"></span><b>' + esc(a.project) + '</b><small>' + esc(a.title || "") + '</small></button>').join("") : '<div class="hint">Gerade läuft kein Claude-Agent. Starte erst einen, dann noch einmal teilen.</div>') + '</div>' +
+      '<div class="btnrow"><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+  }
+  function shareTo(id) {
+    const sh = shared; if (!sh || !byId(id)) return;
+    $("#sheetHost").innerHTML = "";
+    const m = imgs[id] || (imgs[id] = {});
+    let n = Math.max(0, ...Object.keys(m).map(Number));
+    const toks = sh.files.map(f => { m[++n] = f.path; return (f.img ? "[Bild " : "[Datei ") + n + "]"; });
+    store.set("imgs", imgs);
+    const parts = [sh.title && !(sh.text || "").includes(sh.title) ? sh.title : "", sh.text, sh.url && !(sh.text || "").includes(sh.url) ? sh.url : ""].filter(Boolean);
+    const add = [parts.join("\n"), toks.join(" ")].filter(Boolean).join(" ");
+    drafts[id] = ((drafts[id] || "").replace(/\s*$/, drafts[id] ? " " : "") + add + " ");
+    store.set("drafts", drafts);
+    shared = null;
+    openAgent(id);
+    setTimeout(() => { const ta = $("#msg"); if (ta) { ta.value = drafts[id]; autoGrow(ta); ta.focus(); } }, 50);
+  }
+  // Platzhalter sofort und in Reihenfolge, die Uploads laufen parallel dahinter
+  const attachAll = fs => Promise.all(fs.map(attach));
   $("#photoInput").addEventListener("change", e => {
-    const f = e.target.files && e.target.files[0]; e.target.value = "";
-    attachImage(f);
+    const fs = [...(e.target.files || [])]; e.target.value = "";
+    attachAll(fs);
   });
-  // Bild aus der Zwischenablage (Strg+V) oder per Ziehen ins Eingabefeld: hochladen und den Pfad einfügen
-  const imageFiles = dt => {
+  // Bild oder Datei aus der Zwischenablage (Strg+V) oder per Ziehen ins Eingabefeld: hochladen und den Pfad einfügen
+  const pastedFiles = dt => {
     if (!dt) return [];
-    const fromItems = [...(dt.items || [])].filter(i => i.kind === "file" && /^image\//.test(i.type)).map(i => i.getAsFile()).filter(Boolean);
-    return fromItems.length ? fromItems : [...(dt.files || [])].filter(f => /^image\//.test(f.type));
+    const fromItems = [...(dt.items || [])].filter(i => i.kind === "file").map(i => i.getAsFile()).filter(Boolean);
+    return fromItems.length ? fromItems : [...(dt.files || [])];
   };
   document.addEventListener("paste", e => {
     if (e.target.id !== "msg" || !state.agent) return;
-    const fs = imageFiles(e.clipboardData);
+    const fs = pastedFiles(e.clipboardData);
     if (!fs.length) return;
     e.preventDefault();
-    fs.reduce((p, f) => p.then(() => attachImage(f)), Promise.resolve());
+    attachAll(fs);
   });
   document.addEventListener("dragover", e => { if (e.target.id === "msg") e.preventDefault(); });
   document.addEventListener("drop", e => {
     if (e.target.id !== "msg" || !state.agent) return;
-    const fs = imageFiles(e.dataTransfer);
+    const fs = pastedFiles(e.dataTransfer);
     if (!fs.length) return;
     e.preventDefault();
-    fs.reduce((p, f) => p.then(() => attachImage(f)), Promise.resolve());
+    attachAll(fs);
   });
   // Platzhalter sofort einsetzen und ins Eingabefeld springen (am Handy öffnet sich die Tastatur nur direkt nach dem Antippen), Upload läuft dahinter
-  function attachImage(f) {
+  // Bilder, die der Agent lesen kann, als Bild (Vorschau im Verlauf), alles andere als Datei mit Originalnamen
+  const IMG_TYPE = /^image\/(png|jpeg|gif|webp|heic|heif)$/;
+  function attach(f) {
     if (!f || !state.agent) return Promise.resolve();
+    const img = IMG_TYPE.test(f.type || "");
     const key = state.agent, m = imgs[key] || (imgs[key] = {});
-    const n = Math.max(0, ...Object.keys(m).map(Number)) + 1, tok = "[Bild " + n + "]";
+    const n = Math.max(0, ...Object.keys(m).map(Number)) + 1, tok = (img ? "[Bild " : "[Datei ") + n + "]";
     m[n] = "";
     const ta = $("#msg");
     if (ta) {
@@ -1658,11 +1709,13 @@
       drafts[key] = ta.value; store.set("drafts", drafts);
       ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch {}
     }
-    const form = new FormData(); form.append("image", f, f.name || "bild." + (f.type.split("/")[1] || "png"));
-    toast("Lade Bild hoch …");
-    const job = API.upload("/api/agents/" + enc(key) + "/image", form).then(r => {
+    const form = new FormData();
+    if (img) form.append("image", f, f.name || "bild." + (f.type.split("/")[1] || "png"));
+    else form.append("file", f, f.name || "datei");
+    toast(img ? "Lade Bild hoch …" : "Lade " + (f.name || "Datei") + " hoch …");
+    const job = API.upload("/api/agents/" + enc(key) + (img ? "/image" : "/file"), form).then(r => {
       m[n] = r.path; store.set("imgs", imgs);
-      toast("Bild angehängt");
+      toast(img ? "Bild angehängt" : "Datei angehängt");
     }, err => {
       delete m[n]; store.set("imgs", imgs);
       const drop = v => v.replace(tok + " ", "").replace(tok, "");
@@ -1716,6 +1769,7 @@
   API.connect(onMessage, online => { wsOnline = online; renderConn(); });
   API.get("/api/settings").then(s => { settings = s; }).catch(() => {});
   loadActivity();
+  loadShare();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
     navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.type === "open" && e.data.pane) openAgent(e.data.pane); });

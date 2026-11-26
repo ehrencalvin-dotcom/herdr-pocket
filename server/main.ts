@@ -17,6 +17,8 @@ import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
 import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
+import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
+import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
@@ -42,6 +44,7 @@ const ORIGIN = CFG.origin;
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
 const MAX_IMG = 25 * 1024 * 1024;
+const UPLOAD_DIR = process.env.HERDR_APP_UPLOAD_DIR || join(STATE_DIR, "uploads");
 // Sprachnachrichten: Anbieter aus den Einstellungen der App, sonst Groq mit dem Schlüssel aus dieser Datei (je Anfrage frisch gelesen)
 const GROQ_KEY_FILE = process.env.HERDR_APP_GROQ_KEY_FILE;
 // Befehle für die Browser-Einstellungen (docker, claude, npm): ohne Shell, mit Pfad zu ~/.local/bin und nvm
@@ -64,6 +67,14 @@ process.on("unhandledRejection", e => console.error("Unbehandelt:", e));
 process.on("uncaughtException", e => console.error("Ausnahme:", e));
 const poller = new Poller();
 const actions = new Actions(undefined as any, () => poller.snapshot);
+
+// Aufräumen: angehängte Dateien und Bilder nach einer Frist (Vorgabe 30 Tage, 0 = nie), stündlich geprüft
+const cleanupDays = () => { const d = Number(readJson<{ days?: number }>("storage.json", {}).days); return Number.isFinite(d) ? d : 30; };
+const runCleanup = () => { try { const n = cleanOld(UPLOAD_DIR, IMG_DIR, cleanupDays()); if (n) console.log("Aufgeräumt: " + n + " alte Anhänge"); } catch (e) { console.error("Aufräumen:", e); } };
+setTimeout(runCleanup, 60_000); setInterval(runCleanup, 3600_000);
+
+// Geteilte Inhalte (Teilen-Menü des Handys): bis zur Wahl des Agents eine Stunde aufgehoben
+const shares = new Map<string, { at: number; title: string; text: string; url: string; files: { path: string; name: string; img: boolean }[] }>();
 // Startauftrag, den ein blockierendes Terminal (z. B. Ordner-Vertrauen) aufhält: geht raus, sobald der Agent frei ist
 actions.onPending = (pane, text) => { queue.push(pane, text); scheduleState(); };
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
@@ -428,6 +439,32 @@ async function route(req: Request, url: URL): Promise<Response> {
     await Bun.write(path, f);
     return json({ path });
   }
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/file$/))) {
+    const form = await req.formData().catch(() => null);
+    const f = form?.get("file");
+    if (!(f instanceof Blob)) return fail(400, "Keine Datei");
+    if (f.size > MAX_UPLOAD) return fail(413, "Datei ist größer als 100 MB");
+    return json({ path: await saveUpload(UPLOAD_DIR, f as Blob & { name?: string }) });
+  }
+  if (req.method === "GET" && p === "/api/file") {
+    const f = uploadPath(UPLOAD_DIR, url.searchParams.get("path") || "");
+    if (!f) return fail(404, "Datei nicht gefunden");
+    const name = f.split("/").pop()!;
+    return new Response(Bun.file(f), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name), "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
+  }
+  // ---------- Speicher ----------
+  if (req.method === "GET" && p === "/api/settings/storage") return json({ days: cleanupDays(), ...storageUsage(UPLOAD_DIR, IMG_DIR) });
+  if (req.method === "PUT" && p === "/api/settings/storage") {
+    const d = Number((await body()).days);
+    if (![0, 7, 14, 30, 90].includes(d)) return fail(400, "Ungültige Frist");
+    writeJson("storage.json", { days: d }); runCleanup();
+    return json({ days: d, ...storageUsage(UPLOAD_DIR, IMG_DIR) });
+  }
+  // ---------- Teilen ----------
+  if (req.method === "GET" && (r = m(/^\/api\/share\/([\w-]+)$/))) {
+    const sh = shares.get(r[1]); if (!sh) return fail(404, "Geteilter Inhalt ist abgelaufen");
+    return json(sh);
+  }
   if (req.method === "POST" && p === "/api/transcribe") {
     const prov = voiceProvider(STATE_DIR, GROQ_KEY_FILE);
     if (!prov) return fail(503, "Kein Schlüssel für die Spracheingabe hinterlegt (Einstellungen)");
@@ -565,6 +602,27 @@ export const server = Bun.serve({
         return ok ? undefined as any : fail(400, "WebSocket erwartet");
       }
       return proxyHttp(req, url, BROWSER);
+    }
+    // Teilen-Ziel der installierten App: das Handy schickt ein Formular ohne X-Herdr-App. Nur ablegen, gesendet wird erst nach Wahl des Agents.
+    if (req.method === "POST" && url.pathname === "/share") {
+      const o = req.headers.get("origin");
+      if (ORIGIN && o && o !== "null" && o !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      const form = await req.formData().catch(() => null);
+      if (!form) return new Response(null, { status: 303, headers: { location: "/" } });
+      const files: { path: string; name: string; img: boolean }[] = [];
+      for (const f of form.getAll("files")) {
+        if (!(f instanceof Blob) || !f.size || f.size > MAX_UPLOAD) continue;
+        const name = (f as any).name || "datei";
+        if (/^image\/(png|jpeg|gif|webp|heic|heif)$/.test(f.type) && f.size <= MAX_IMG) {
+          mkdirSync(IMG_DIR, { recursive: true });
+          const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}-${files.length}.${f.type.split("/")[1].replace("jpeg", "jpg")}`);
+          await Bun.write(path, f); files.push({ path, name, img: true });
+        } else files.push({ path: await saveUpload(UPLOAD_DIR, f as any), name, img: false });
+      }
+      const id = crypto.randomUUID().slice(0, 12);
+      for (const [k, v] of shares) if (Date.now() - v.at > 3600_000) shares.delete(k);
+      shares.set(id, { at: Date.now(), title: String(form.get("title") || ""), text: String(form.get("text") || ""), url: String(form.get("url") || ""), files });
+      return new Response(null, { status: 303, headers: { location: "/?share=" + id } });
     }
     if (!checkCsrf(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
     if (url.pathname === "/ws" && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");

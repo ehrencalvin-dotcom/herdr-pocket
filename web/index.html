@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-title" content="herdr">
 <meta name="theme-color" content="#0d7a70">
 <title>herdr</title>
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -72,7 +72,7 @@
   <div class="toast" id="toast" role="status"></div>
   <div class="undo" id="undo" role="status" hidden><span id="undoText"></span><button type="button" id="undoBtn">Rückgängig</button></div>
   <div id="sheetHost"></div>
-  <input type="file" id="photoInput" accept="image/*" hidden>
+  <input type="file" id="photoInput" multiple hidden>
 </div>
 
 <script defer src="/api.js"></script>
