@@ -544,7 +544,7 @@ test("Tipp mit Erklärung: kein Knopf 'Mehr erfahren', die Erklärung ist aufkla
     const d = w.document;
     (d.querySelector('[data-agent="w1:p2"]') as any).click();
     await new Promise(r => setTimeout(r, 100));
-    expect([...d.querySelectorAll(".tipcard button")].map(b => b.textContent)).toEqual(["Wusste ich schon", "Ausblenden", "Im Chat besprechen"]);
+    expect([...d.querySelectorAll(".tipcard button")].map(b => b.textContent)).toEqual(["Wusste ich schon", "Im Chat besprechen"]);
     expect(d.querySelector(".tipcard details.tipx")).not.toBeNull();
   } finally { withTip = false; tipNow = null; }
 });
@@ -1067,4 +1067,16 @@ test("Neue Sitzung ohne Nachricht: aufgeräumte Startkarte statt Terminaltext, M
     expect(d.querySelector(".dhead b")!.textContent).toBe("neu");
     await w.happyDOM.abort(); w.close();
   } finally { withWelcome = false; }
+});
+
+test("Tipp mit 'Verstanden': kein zusätzliches 'Ausblenden', das macht dasselbe", async () => {
+  withTip = true;
+  tipNow = TIP;
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect([...d.querySelectorAll(".tipcard button")].map(b => b.textContent)).toEqual(["Verstanden", "Im Chat besprechen"]);
+  } finally { withTip = false; tipNow = null; }
 });
