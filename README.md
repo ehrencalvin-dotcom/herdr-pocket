@@ -32,7 +32,8 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 - All agents across all herdr spaces, by status (waiting, working, done, ready) or grouped by project
 - Sorted by the last real message, so the night's automatic restart does not reshuffle the list; new agents show up on top
 - "Done" turns into "ready" once you open the chat, and this is stored on the server, so it counts on every device
-- Pin agents to the top (also stored on the server)
+- Pin agents to the top with the pin on each card or from the agent menu (stored on the server, works for sleeping agents too)
+- Idle agents go to sleep to save RAM (each Claude process holds about 300 MB): after a configurable time without a message (default 12 hours, or never) Claude is ended and the agent stays in the list as a dashed, greyed out card in its usual place. Tapping it resumes the session with `claude --resume` and the same model, effort and mode, in its old space. Pinned, working and waiting agents are never touched; you can also put an agent to sleep by hand from its menu
 - Start new agents: Claude Code, Codex or a local model via opencode, in an existing or new project and space
 - Change mode, model and effort per Claude session; end agents, close shells and spaces with undo
 
@@ -53,20 +54,38 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 - Auto-compaction shows up as a slim divider, the summary is collapsible
 - Markdown tables, code blocks with copy buttons, one-tap "send" for `! command` lines, tap inline code to copy
 - Slash command autocomplete: built-in commands, your own commands and skills, project commands and all enabled plugins
+- Voice messages: record in the app, transcribed by Groq Whisper on the server, the text lands in the message field to check before sending (optional, needs a Groq API key)
 - Enter sends, Shift+Enter adds a line, arrow up/down in an empty field brings back your earlier messages
 - Paste, drop or pick images (`Ctrl+V`), shown as `[Bild 1]`, deleted with a single backspace and viewable full-size later
 - Links open in the real Safari when used as an iOS home-screen app
 - Prompt queue while an agent is busy, quick keys (Enter, Esc, `/compact`, ...), a live terminal view
 
+**Review and follow-up**
+- Git in the "Changes" tab: branch, ahead/behind, changed files with a diff on tap, recent commits (unpushed ones marked) and the pull request with its CI checks (`gh`). Buttons to let the agent commit or open a PR, and a direct push after a confirmation (never asks for a password, new branches go to `origin` with `-u`)
+- Dev server preview: ports opened by a process inside an agent's project folder (Vite, Next, ...) show up as "Preview" on the card and in the chat and open inside the app under `/preview/<port>/`, behind the same login. Absolute paths and the HMR WebSocket of the dev server reach it through a cookie as long as the app does not know the path itself. Only local ports of processes in an agent folder, never Claude's own ports, the app or Chrome
+- Briefing at the top of the list: what happened since you last tapped "Read" (at most three days), per agent with messages, steps, files, commits and API cost. "Summarize" lets Haiku write two sentences per agent through `claude -p` on your subscription, without saving a session
+- Search across all transcripts, including ended and sleeping sessions (ripgrep, at least 3 characters): a hit opens the running chat, wakes a sleeping agent or resumes an ended session with `claude --resume` in its folder
+- Read answers aloud with the browser's own speech output (no key needed): a speaker button on the last answer of every turn, and a switch per agent that reads the answer (or the question waiting for you) as soon as Claude stops working
+
 **Everything else**
 - Claude subscription usage (5-hour and weekly limits) in the header, via a tiny status line script
 - Web push notifications when an agent waits for you or is done, with quiet hours
+- Settings for voice messages (any OpenAI-compatible transcription API: Groq, OpenAI, LiteLLM, ...) and for the browser integration (status of the Chrome container, DevTools port and MCP server, change the `@playwright/mcp` version, restart the container)
+- Cost over time under Activity > Cost: what all sessions including subagents would have cost at API list prices for 7, 30 or 90 days, per day (tap a bar for that day's projects), per project, the most expensive sessions (open, wake or resume) and per model, compared with the period before
 - Activity timeline, swipe-back gesture, bottom sheets you can swipe away, dark and light theme
+
+## Talk, scheduled jobs, sharing
+
+- **Live talk:** The headset button in a Claude chat opens a voice conversation about that agent. The app listens and notices when you stop speaking. Your speech goes through the configured transcription service, and a persistent `claude -p` (stream-json, no tools, your subscription) answers with the agent's transcript as context. Each sentence is spoken as soon as it is complete, and you can interrupt by talking. If you ask for work, Claude hands a written task to the agent. The voice comes from an OpenAI-compatible `/audio/speech` endpoint when a key is set in the settings, otherwise from the browser.
+- **Jobs tab:** Cron-scheduled `claude -p` runs in a folder of your choice, with model and effort, without prompts (`bypassPermissions`). Results arrive by Telegram (bot token and chat id in the settings), push, or e-mail (the job sends it itself via the Gmail MCP). The last 20 runs are kept.
+- **Share target:** On Android, the installed app appears in the share menu. Shared text and files land in the chat input of the agent you pick.
+- **Cleanup:** Attachments and pasted images older than the configured period (default 30 days) are deleted hourly.
 
 ## Requirements
 
 - A Linux machine running the [herdr](https://github.com/herdrdev/herdr) server (tested with herdr 0.9.5)
 - [Bun](https://bun.sh) (tested with 1.4)
+- `git`, optionally `gh` (pull requests), `rg` (search) and `ss` (preview) on the PATH
 - Claude Code for the transcript, plan and usage features. Codex and opencode work through herdr's integrations (`herdr integration install codex|opencode`)
 - `jq`, only for the optional usage status line
 
@@ -98,9 +117,10 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 | `CF_ACCESS_AUD` / `CF_ACCESS_AUD_FILE` | | Application AUD tag, directly or from a file |
 | `HERDR_APP_EMAIL` | | The one email address allowed in |
 | `HERDR_APP_AUTH` | | Set to `none` to run without login (trusted networks only, see below) |
-| `HERDR_APP_STATE` | `~/.config/herdr-app` | State: push keys, settings, pins, queue, usage |
+| `HERDR_APP_STATE` | `~/.config/herdr-app` | State: push keys, settings, pins, sleeping agents, queue, usage |
 | `HERDR_APP_IMAGE_DIR` | `$HERDR_APP_STATE/images` | Where pasted images are stored |
 | `HERDR_APP_BROWSER_UPSTREAM` | | Optional. Address of a [Selkies](https://github.com/selkies-project/selkies) web UI showing the browser your agents drive with Claude in Chrome, e.g. `http://127.0.0.1:7684`. Adds a **Browser** tab (see below) |
+| `HERDR_APP_GROQ_KEY_FILE` | | Optional. File with a [Groq](https://console.groq.com) API key, the default for voice messages (`whisper-large-v3-turbo`, German). Provider, model, language and key can also be set in the app under *Settings*, which then takes precedence (stored in `$HERDR_APP_STATE`, the key in its own `600` file). Without any key the mic uses the browser's own dictation |
 | `HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr API socket |
 | `HERDR_APP_DEV` | | `1` = development mode: no login, only together with `HOST=127.0.0.1` |
 
@@ -117,7 +137,7 @@ This app can type into your terminals. Treat it like SSH access to the machine.
 
 ## Watch the agent's browser (optional)
 
-Run Chrome with the Claude in Chrome extension in a container that ships a Selkies web UI, for example `lscr.io/linuxserver/chrome`, published on localhost only:
+Run Chrome in a container that ships a Selkies web UI, for example `lscr.io/linuxserver/chrome`, published on localhost only, and let your agents drive it through the [Playwright MCP server](https://github.com/microsoft/playwright-mcp) over the Chrome DevTools Protocol. No browser extension needed.
 
 ```yaml
 services:
@@ -125,12 +145,27 @@ services:
     image: lscr.io/linuxserver/chrome   # pin a version
     environment:
       - SELKIES_ALLOWED_ORIGINS=https://herdr.example.com
+      # Chrome 136+ refuses the DevTools port on its default profile, so point it at the same profile under a second path
+      - CHROME_CLI=--remote-debugging-port=9222 --user-data-dir=/config/cdp-profile
+    volumes:
+      - ./config:/config
+      - ./config/.config/google-chrome:/config/cdp-profile
+      - ./custom-services:/custom-services.d:ro   # a small TCP forwarder 0.0.0.0:9223 -> 127.0.0.1:9222
     ports:
       - "127.0.0.1:7684:3000"
+      - "127.0.0.1:9222:9223"
     shm_size: "1gb"
 ```
 
-Set `HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:7684`. The app then proxies the UI under `/browser/` (pages and WebSocket, behind the same login, cookies and access headers are not passed on) and shows it in a **Browser** tab. Agents that used a browser tool in the last three minutes get a "Browser" mark, their browser steps show up in the chat with a "Live" button. `/api/health/browser` answers 200 or 503 without login, for monitoring.
+Chrome only listens on 127.0.0.1 inside the container, so a tiny forwarder (any TCP proxy, e.g. a few lines of Python as a linuxserver custom service) has to pass port 9223 on to it. Then add the MCP server to Claude Code under the name `browser`:
+
+```sh
+claude mcp add --scope user browser -- npx -y @playwright/mcp@<version> --cdp-endpoint http://127.0.0.1:9222
+```
+
+Set `HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:7684`. The app then proxies the UI under `/browser/` (pages and WebSocket, behind the same login, cookies and access headers are not passed on) and shows it in a **Browser** tab. Agents that used a browser tool (`mcp__browser__*`, older transcripts with Claude in Chrome too) in the last three minutes get a "Browser" mark, their browser steps show up in the chat with a "Live" button. `/api/health/browser` answers 200 or 503 without login, for monitoring.
+
+The DevTools port gives full control over that browser and its signed-in sessions. Keep it on localhost.
 
 ## Subscription usage in the header (optional)
 
