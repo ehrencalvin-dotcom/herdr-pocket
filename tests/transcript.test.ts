@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { parseTranscript, transcriptPath, readSession } from "../server/transcript.ts";
+import { parseTranscript, transcriptPath, readSession, patchLines } from "../server/transcript.ts";
 
 const text = await Bun.file(import.meta.dir + "/fixtures/transcript.jsonl").text();
 
@@ -175,4 +175,11 @@ test("/model und /effort im Terminal gelten sofort, die nächste Antwort wieder 
   i = parseTranscript([out("2026-11-26T10:01:00Z", "Set model to `claude-opus-5`"), a("2026-11-26T10:02:00Z", "claude-fable-5-2")].join("\n"));
   expect(i.model).toBe("claude-fable-5-2");
   expect(i.cfgAt).toBe(Date.parse("2026-11-26T10:02:00Z"));
+});
+
+test("patchLines: Abschnitte mit Kopfzeile und Kontext, neue Datei komplett als hinzugefügt", () => {
+  expect(patchLines({ structuredPatch: [{ oldStart: 3, oldLines: 2, newStart: 3, newLines: 2, lines: [" a", "-b", "+c"] }] })).toEqual(["@@ -3,2 +3,2 @@", " a", "-b", "+c"]);
+  expect(patchLines({ type: "create", content: "x\ny\n", structuredPatch: [] })).toEqual(["@@ -0,0 +1,2 @@", "+x", "+y"]);
+  expect(patchLines({ structuredPatch: [] })).toEqual([]);
+  expect(patchLines({})).toBeNull();
 });

@@ -364,7 +364,67 @@
     return "";
   }
   function diffHTML(x, withComment) {
-    return '<div class="diff"><div class="h"><span class="k" style="font-weight:600">Bearbeitet</span><code>' + esc(home(x.f)) + '</code><span class="add">+' + x.add + '</span><span class="del">−' + x.del + '</span>' + (withComment ? '<button type="button" data-comment="' + esc(home(x.f)) + '">Kommentieren</button>' : "") + '</div><pre>' + x.lines.map(l => '<span class="' + (l[0] === "+" ? "p" : l[0] === "-" ? "m" : "") + '">' + esc(l) + '</span>').join("\n") + '</pre></div>';
+    // Im Chat kurz und untereinander, im Tab Änderungen vollständig in der gewählten Ansicht
+    const lines = withComment ? x.lines : x.lines.slice(0, 40), more = (x.more || 0) + x.lines.length - lines.length;
+    return '<div class="diff"><div class="h"><span class="k" style="font-weight:600">' + (/^@@ -0,0 /.test(x.lines[0] || "") ? "Neu" : "Bearbeitet") + '</span><code>' + esc(home(x.f)) + '</code><span class="add">+' + x.add + '</span><span class="del">−' + x.del + '</span>' + (withComment ? '<button type="button" data-comment="' + esc(home(x.f)) + '">Kommentieren</button>' : "") + '</div>' +
+      diffBody(lines, withComment ? diffMode() : "unified") + (more > 0 ? '<div class="hint gdpad">… und ' + more + ' weitere Zeilen</div>' : "") + '</div>';
+  }
+  // Diff-Ansicht: "split" (vorher links, nachher rechts) oder "unified" (untereinander). Ohne Wahl: breit nebeneinander.
+  const diffMode = () => store.get("diffMode", null) || (innerWidth >= 900 ? "split" : "unified");
+  // Unified-Diff (git oder Sitzung) in Zeilen zerlegen: Abschnitt, Kontext, Änderung (gelöschte und neue Zeile paarweise)
+  function diffRows(lines) {
+    const rows = []; let o = null, n = null, del = [], add = [];
+    const flush = () => { for (let i = 0; i < Math.max(del.length, add.length); i++) rows.push({ t: "c", l: del[i] || null, r: add[i] || null }); del = []; add = []; };
+    for (const l of lines) {
+      const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(l);
+      if (h) { flush(); o = +h[1]; n = +h[2]; rows.push({ t: "h", v: h[3].trim() }); continue; }
+      if (l.startsWith("\\")) continue;
+      if (l[0] === "-") { del.push({ n: o != null ? o++ : null, v: l.slice(1) }); continue; }
+      if (l[0] === "+") { add.push({ n: n != null ? n++ : null, v: l.slice(1) }); continue; }
+      flush(); rows.push({ t: "s", l: { n: o != null ? o++ : null, v: l.slice(1) }, r: { n: n != null ? n++ : null, v: l.slice(1) } });
+    }
+    flush(); return rows;
+  }
+  // Geänderte Wörter markieren (LCS über Wörter, Leerraum und Zeichen); bei kaum Gemeinsamkeit bleibt die Zeile ohne Markierung
+  function wordDiff(a, b) {
+    const ta = a.match(/\w+|\s+|[^\w\s]/g) || [], tb = b.match(/\w+|\s+|[^\w\s]/g) || [], m = ta.length, n = tb.length;
+    if (!m || !n || m * n > 60000) return [esc(a), esc(b)];
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) dp[i][j] = ta[i] === tb[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    if (dp[0][0] * 3 < Math.max(m, n)) return [esc(a), esc(b)];
+    let i = 0, j = 0, A = "", B = "";
+    while (i < m || j < n) {
+      if (i < m && j < n && ta[i] === tb[j]) { A += esc(ta[i++]); B += esc(tb[j++]); }
+      else if (j >= n || (i < m && dp[i + 1][j] >= dp[i][j + 1])) A += "<mark>" + esc(ta[i++]) + "</mark>";
+      else B += "<mark>" + esc(tb[j++]) + "</mark>";
+    }
+    return [A.replace(/<\/mark><mark>/g, ""), B.replace(/<\/mark><mark>/g, "")];
+  }
+  function diffBody(lines, mode) {
+    const rows = diffRows(lines), num = v => v == null ? "" : String(v);
+    if (!rows.length) return "";
+    const pair = r => r.l && r.r ? wordDiff(r.l.v, r.r.v) : [r.l ? esc(r.l.v) : "", r.r ? esc(r.r.v) : ""];
+    let h = "";
+    if (mode === "split") {
+      for (const r of rows) {
+        if (r.t === "h") { h += '<tr class="hk"><td colspan="4">' + (r.v ? esc(r.v) : "⋯") + '</td></tr>'; continue; }
+        if (r.t === "s") { h += '<tr><td class="ln">' + num(r.l.n) + '</td><td>' + esc(r.l.v) + '</td><td class="ln">' + num(r.r.n) + '</td><td>' + esc(r.r.v) + '</td></tr>'; continue; }
+        const [A, B] = pair(r), cl = r.l ? "m" : "e", cr = r.r ? "p" : "e";
+        h += '<tr><td class="ln ' + cl + '">' + (r.l ? num(r.l.n) : "") + '</td><td class="' + cl + '">' + A + '</td><td class="ln ' + cr + '">' + (r.r ? num(r.r.n) : "") + '</td><td class="' + cr + '">' + B + '</td></tr>';
+      }
+      return '<div class="dwrap"><table class="dt split"><colgroup><col class="lnc"><col><col class="lnc"><col></colgroup>' + h + '</table></div>';
+    }
+    // Untereinander: je Änderungsblock erst alle alten, dann alle neuen Zeilen, Wortmarkierung über die Paare
+    for (let k = 0; k < rows.length; k++) {
+      const r = rows[k];
+      if (r.t === "h") { h += '<tr class="hk"><td colspan="3">' + (r.v ? esc(r.v) : "⋯") + '</td></tr>'; continue; }
+      if (r.t === "s") { h += '<tr><td class="ln">' + num(r.l.n) + '</td><td class="ln">' + num(r.r.n) + '</td><td> ' + esc(r.l.v) + '</td></tr>'; continue; }
+      const blk = []; while (k < rows.length && rows[k].t === "c") blk.push(rows[k++]); k--;
+      const ps = blk.map(pair);
+      blk.forEach((b, i) => { if (b.l) h += '<tr><td class="ln m">' + num(b.l.n) + '</td><td class="ln m"></td><td class="m">-' + ps[i][0] + '</td></tr>'; });
+      blk.forEach((b, i) => { if (b.r) h += '<tr><td class="ln p"></td><td class="ln p">' + num(b.r.n) + '</td><td class="p">+' + ps[i][1] + '</td></tr>'; });
+    }
+    return '<div class="dwrap"><table class="dt uni"><colgroup><col class="lnc"><col class="lnc"><col></colgroup>' + h + '</table></div>';
   }
   // Tipp des Plugins "You should know": Text, Erklärung zum Aufklappen, Knöpfe wie im Terminal (1, 2, 0 ...)
   // Von einem Plugin verworfene Nachricht (cache-tax bei kaltem Cache): Claude Code behält den Text nicht, die App schon
@@ -496,7 +556,8 @@
   }
   function changesHTML(a) {
     const d = changes[a.id];
-    let h = '<div class="changes">' + gitHTML(a) + '<div class="gsec">In dieser Sitzung</div>';
+    const dm = diffMode();
+    let h = '<div class="changes' + (dm === "split" ? " wide" : "") + '"><div class="segw dmode"><button type="button" data-diffmode="split" aria-pressed="' + (dm === "split") + '">Nebeneinander</button><button type="button" data-diffmode="unified" aria-pressed="' + (dm === "unified") + '">Untereinander</button></div>' + gitHTML(a) + '<div class="gsec">In dieser Sitzung</div>';
     if (!d) return h + '<div class="loading">Lade …</div></div>';
     if (!d.length) return h + '<div class="empty">Seit Beginn der Sitzung hat dieser Agent keine Dateien geändert.</div></div>';
     const add = d.reduce((n, x) => n + x.add, 0), del = d.reduce((n, x) => n + x.del, 0);
@@ -536,7 +597,7 @@
     if (d.error) return '<div class="hint gdpad">' + esc(d.error) + '</div>';
     if (d.binary) return '<div class="hint gdpad">Binärdatei, kein Text-Diff.</div>';
     if (!d.lines.length) return '<div class="hint gdpad">Keine Unterschiede im Inhalt (nur Rechte oder Leerzeichen).</div>';
-    return '<pre>' + d.lines.map(l => '<span class="' + (l.startsWith("@@") ? "h" : l[0] === "+" ? "p" : l[0] === "-" ? "m" : "") + '">' + esc(l) + '</span>').join("\n") + '</pre>' +
+    return diffBody(d.lines, diffMode()) +
       (d.more ? '<div class="hint gdpad">… und ' + d.more + ' weitere Zeilen</div>' : "");
   }
   function gitHTML(a) {
@@ -1733,6 +1794,7 @@
       if (on) speak("Vorlesen an. Ich lese die Antworten von " + a.project + " vor, sobald Claude fertig ist.", "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
       return;
     }
+    if (t.dataset.diffmode) { store.set("diffMode", t.dataset.diffmode); renderMain(); return; }
     if (t.hasAttribute("data-git-reload")) { loadGit(state.agent, true); return; }
     if (t.dataset.gfile != null) {
       const k = state.agent + "\0" + t.dataset.gfile;

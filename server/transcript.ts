@@ -8,11 +8,26 @@ export type FeedItem =
   | { t: "compact"; trigger: string; v: string }
   | { t: "text"; v: string }
   | { t: "tool"; k: string; a: string; s: "ok" | "run" | "err" }
-  | { t: "diff"; f: string; add: number; del: number; lines: string[] };
+  | { t: "diff"; f: string; add: number; del: number; lines: string[]; more?: number };
 export type PlanStep = [string, "done" | "run" | "todo"];
 export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; cfgAt: number; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null; dropped: { id: string; at: number; reason: string } | null };
 
-const MAX_DIFF_LINES = 40;
+const MAX_DIFF_LINES = 300;
+
+// Bearbeitung als Unified-Diff wie bei git: "@@ -a,b +c,d @@" je Abschnitt, Kontextzeilen mit Leerzeichen.
+// Neu angelegte Datei (Write) hat keinen Patch, dann der ganze Inhalt als hinzugefügt.
+export function patchLines(r: any): string[] | null {
+  const patch = r?.structuredPatch;
+  if (Array.isArray(patch) && patch.length) {
+    return patch.flatMap((h: any) => !h || !Array.isArray(h.lines) ? [] :
+      ["@@ -" + h.oldStart + "," + h.oldLines + " +" + h.newStart + "," + h.newLines + " @@", ...h.lines.filter((l: any) => typeof l === "string")]);
+  }
+  if (r?.type === "create" && typeof r.content === "string") {
+    const c = r.content.replace(/\n$/, "").split("\n");
+    return ["@@ -0,0 +1," + c.length + " @@", ...c.map((l: string) => "+" + l)];
+  }
+  return Array.isArray(patch) ? [] : null;
+}
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const PLAN_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]);
 
@@ -170,14 +185,16 @@ export function parseTranscript(text: string): SessionInfo {
           if (i === undefined) continue;
           const item = feed[i] as any;
           item.s = c.is_error ? "err" : "ok";
-          const patch = o.toolUseResult?.structuredPatch;
-          if (editTool.has(c.tool_use_id) && Array.isArray(patch) && !c.is_error) {
-            const lines: string[] = patch.flatMap((h: any) => (h && Array.isArray(h.lines) ? h.lines : [])).filter((l: any) => typeof l === "string");
+          const r = o.toolUseResult;
+          if (editTool.has(c.tool_use_id) && r && typeof r === "object" && !c.is_error) {
+            const lines = patchLines(r);
+            if (!lines) continue;
             const diff: FeedItem = {
-              t: "diff", f: o.toolUseResult.filePath || item.a,
+              t: "diff", f: r.filePath || item.a,
               add: lines.filter(l => l.startsWith("+")).length,
               del: lines.filter(l => l.startsWith("-")).length,
-              lines: lines.filter(l => l.startsWith("+") || l.startsWith("-")).slice(0, MAX_DIFF_LINES),
+              lines: lines.slice(0, MAX_DIFF_LINES),
+              ...(lines.length > MAX_DIFF_LINES ? { more: lines.length - MAX_DIFF_LINES } : {}),
             };
             feed.splice(i + 1, 0, diff);
             for (const [k, v] of toolIndex) if (v > i) toolIndex.set(k, v + 1);

@@ -1583,7 +1583,9 @@ test("Git im Tab Änderungen: Branch, PR mit Checks, Diff auf Antippen, Push mit
   (d.querySelector('[data-gfile="src/a.ts"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
   expect(lastQuery).toBe("?path=src%2Fa.ts");
-  expect([...d.querySelectorAll(".gdiff pre span")].map(x => x.className)).toEqual(["h", "m", "p"]);
+  expect(d.querySelectorAll(".gdiff tr.hk").length).toBe(1);
+  expect(d.querySelectorAll(".gdiff td.m:not(.ln)").length).toBe(1);
+  expect(d.querySelectorAll(".gdiff td.p:not(.ln)").length).toBe(1);
   calls.length = 0;
   (d.querySelector("[data-git-push]") as any).click();
   expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Pushen?");
