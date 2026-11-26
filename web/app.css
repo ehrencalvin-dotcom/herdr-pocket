@@ -187,7 +187,7 @@ svg { display: block; }
 .round.send { background: var(--accent); color: var(--accent-fg); }
 
 /* Tab-Leiste unten (Handy) */
-.tabbar { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); background: var(--surface); padding-bottom: env(safe-area-inset-bottom, 0px); padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
+.tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border-top: 1px solid var(--line); background: var(--surface); padding-bottom: env(safe-area-inset-bottom, 0px); padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
 .tabbar button { display: grid; justify-items: center; gap: 2px; padding-block: 8px 6px; font-size: 11px; color: var(--muted); position: relative; }
 .tabbar button svg { width: 23px; height: 23px; }
 .tabbar button[aria-current="page"] { color: var(--accent); }
@@ -562,7 +562,6 @@ input, textarea, select { font-size: 16px !important; }
 
 /* Browser des Agents (Selkies unter /browser/) */
 [data-browser-only][hidden] { display: none !important; }
-.tabbar.five { grid-template-columns: repeat(5, 1fr); }
 #p-browser { display: none; }
 .app[data-tab="browser"] #p-browser { display: flex; }
 .app[data-tab="browser"] #p-list, .app[data-tab="browser"] #p-main, .app[data-tab="browser"] #p-side, .app[data-tab="browser"] .fab { display: none; }
@@ -759,3 +758,30 @@ input, textarea, select { font-size: 16px !important; }
 .sharelist { display: grid; gap: 8px; }
 .sharepick { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
 .sharepick small { grid-column: 2; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Aufträge */
+.jobs { display: grid; gap: 12px; padding-block: 12px; }
+.jcard { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 14px; display: grid; gap: 8px; }
+.jcard.off { opacity: 0.6; }
+.jtop { display: flex; gap: 12px; align-items: flex-start; }
+.jname { flex: 1; min-width: 0; }
+.jname b { font-size: 16px; }
+.jname small { display: block; color: var(--muted); font-size: 13px; }
+.jmeta { font-size: 12.5px; color: var(--muted); font-family: "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
+.jprompt { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jstate { font-size: 13px; color: var(--muted); }
+.jstate.ok { color: var(--ok, #2f9e6b); }
+.jstate.err { color: #d14343; }
+.jstate.run { color: var(--accent); }
+.jlast { text-align: left; font-size: 13px; color: var(--muted); background: var(--surface-2); border-radius: 10px; padding: 8px 10px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.jempty { display: grid; gap: 8px; justify-items: start; padding: 20px; border: 1px dashed var(--line); border-radius: var(--r); margin-top: 12px; }
+.jempty p { margin: 0; color: var(--muted); font-size: 14px; }
+.jhint { margin: 4px 0 24px; }
+.jedit .jrow { padding: 8px 0; border: 0; }
+.jedit .jcwd { margin-top: 6px; }
+.jedit textarea { resize: vertical; min-height: 96px; }
+.jrun { border-top: 1px solid var(--line); padding-block: 10px; }
+.jrun summary { cursor: pointer; font-size: 14px; }
+.jrun .msg-text { margin-top: 8px; font-size: 14px; }
+.jerr { color: #d14343; font-size: 13px; margin-top: 6px; overflow-wrap: anywhere; }
+.topbar .btn.primary { margin-left: auto; }

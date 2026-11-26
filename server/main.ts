@@ -19,6 +19,8 @@ import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
+import { JobStore, JobError, sendTelegram, runMessage, type Spawn } from "./jobs.ts";
+import { IntegError, telegramOf, telegramView, saveTelegram } from "./integ.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
@@ -92,6 +94,21 @@ const actions = new Actions(undefined as any, () => poller.snapshot);
 const cleanupDays = () => { const d = Number(readJson<{ days?: number }>("storage.json", {}).days); return Number.isFinite(d) ? d : 30; };
 const runCleanup = () => { try { const n = cleanOld(UPLOAD_DIR, IMG_DIR, cleanupDays()); if (n) console.log("Aufgeräumt: " + n + " alte Anhänge"); } catch (e) { console.error("Aufräumen:", e); } };
 setTimeout(runCleanup, 60_000); setInterval(runCleanup, 3600_000);
+
+// Geplante Aufträge: claude -p im Ordner des Auftrags, Ergebnis per Telegram und Push
+const jobSpawn: Spawn = (cmd, cwd, timeoutMs) => exec(cmd, { cwd, timeoutMs });
+const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
+  const done: string[] = [];
+  if (j.telegram) {
+    const t = telegramOf(STATE_DIR);
+    if (!t) throw new Error("Telegram ist nicht eingerichtet");
+    await sendTelegram(t.token, t.chat, runMessage(j, r)); done.push("telegram");
+  }
+  try { await pushHub.notifyAll({ title: (r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ") + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
+  return done;
+}, () => broadcastJobs());
+setInterval(() => jobs.tick(), 30_000);
+function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
 
 // Geteilte Inhalte (Teilen-Menü des Handys): bis zur Wahl des Agents eine Stunde aufgehoben
 const shares = new Map<string, { at: number; title: string; text: string; url: string; files: { path: string; name: string; img: boolean }[] }>();
@@ -508,6 +525,35 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (!f) return fail(404, "Datei nicht gefunden");
     const name = f.split("/").pop()!;
     return new Response(Bun.file(f), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name), "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
+  }
+  // ---------- Telegram ----------
+  if (req.method === "GET" && p === "/api/settings/telegram") return json(telegramView(STATE_DIR));
+  if (req.method === "PUT" && p === "/api/settings/telegram") {
+    try { saveTelegram(STATE_DIR, await body()); } catch (e) { if (e instanceof IntegError) return fail(400, e.message); throw e; }
+    return json(telegramView(STATE_DIR));
+  }
+  if (req.method === "POST" && p === "/api/settings/telegram/test") {
+    const t = telegramOf(STATE_DIR); if (!t) return fail(400, "Erst Bot-Token und Chat-ID speichern");
+    try { await sendTelegram(t.token, t.chat, "herdr: Testnachricht, Telegram funktioniert."); return json({ ok: true }); }
+    catch (e: any) { return fail(502, e?.message || String(e)); }
+  }
+  // ---------- Aufträge ----------
+  if (req.method === "GET" && p === "/api/jobs") return json({ jobs: jobs.view(), telegram: !!telegramOf(STATE_DIR) });
+  if (req.method === "POST" && p === "/api/jobs") {
+    try { return json(jobs.upsert(await body())); } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
+  }
+  if ((r = m(/^\/api\/jobs\/([\w-]+)(\/run|\/runs)?$/))) {
+    try {
+      if (req.method === "PUT" && !r[2]) return json(jobs.upsert(await body(), r[1]));
+      if (req.method === "DELETE" && !r[2]) { jobs.remove(r[1]); return json({ ok: true }); }
+      if (req.method === "GET" && r[2] === "/runs") { if (!jobs.get(r[1])) return fail(404, "Auftrag nicht gefunden"); return json({ runs: jobs.runs(r[1]) }); }
+      if (req.method === "POST" && r[2] === "/run") {
+        if (!jobs.get(r[1])) return fail(404, "Auftrag nicht gefunden");
+        if (jobs.running.has(r[1])) return fail(409, "Läuft schon");
+        jobs.run(r[1], true).catch(e => console.error("Auftrag:", e));
+        return json({ ok: true });
+      }
+    } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
   }
   // ---------- Speicher ----------
   if (req.method === "GET" && p === "/api/settings/storage") return json({ days: cleanupDays(), ...storageUsage(UPLOAD_DIR, IMG_DIR) });

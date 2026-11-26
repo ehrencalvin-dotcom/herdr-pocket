@@ -1,0 +1,165 @@
+// Aufträge: geplante Läufe von Claude (Cron) anlegen, ansehen, sofort starten. Nutzt window.HerdrUI aus app.js.
+(function () {
+  const U = () => window.HerdrUI;
+  const $ = s => document.querySelector(s);
+  let data = null, loading = false;
+  const DAYS = [[1, "Mo"], [2, "Di"], [3, "Mi"], [4, "Do"], [5, "Fr"], [6, "Sa"], [0, "So"]];
+  const MODELS = [["haiku", "Haiku"], ["sonnet", "Sonnet"], ["opus", "Opus"], ["fable", "Fable"]];
+  const EFFORTS = [["low", "Niedrig"], ["medium", "Mittel"], ["high", "Hoch"], ["xhigh", "Sehr hoch"], ["max", "Max"]];
+
+  function load() {
+    if (loading) return; loading = true;
+    U().API.get("/api/jobs").then(d => { data = d; U().rerender(); }, e => U().toast(e.message)).finally(() => { loading = false; });
+  }
+  const when = ts => {
+    if (!ts) return "";
+    const d = new Date(ts), now = new Date(), tm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const day = new Date(d).setHours(0, 0, 0, 0), today = new Date(now).setHours(0, 0, 0, 0);
+    if (day === today) return "heute " + tm;
+    if (day === today + 86400_000) return "morgen " + tm;
+    if (day === today - 86400_000) return "gestern " + tm;
+    return d.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" }) + " " + tm;
+  };
+  const dur = ms => ms < 60_000 ? Math.round(ms / 1000) + " s" : Math.round(ms / 60_000) + " min";
+  const home = p => String(p || "").replace(/^\/home\/[^/]+/, "~");
+
+  function card(j) {
+    const esc = U().esc;
+    const last = j.last;
+    const state = j.running ? '<span class="jstate run">läuft seit ' + when(j.running).replace(/^heute /, "") + '</span>'
+      : last ? '<span class="jstate ' + (last.ok ? "ok" : "err") + '">' + (last.ok ? "✓" : "⚠") + " " + when(last.at) + " · " + dur(last.ms) + (last.cost ? " · " + U().usd(last.cost) : "") + '</span>' : '<span class="jstate">noch nie gelaufen</span>';
+    const to = [j.telegram ? "Telegram" : "", j.email ? "Mail an " + j.email : ""].filter(Boolean).join(", ");
+    return '<div class="jcard' + (j.enabled ? "" : " off") + '">' +
+      '<div class="jtop"><div class="jname"><b>' + esc(j.name) + '</b><small>' + esc(j.when) + (j.enabled && j.next ? " · nächster Lauf " + when(j.next) : j.enabled ? "" : " · pausiert") + '</small></div>' +
+        '<button type="button" class="switch" role="switch" aria-checked="' + j.enabled + '" data-job-toggle="' + esc(j.id) + '" title="' + (j.enabled ? "Pausieren" : "Aktivieren") + '"></button></div>' +
+      '<div class="jmeta">' + esc(home(j.cwd)) + ' · ' + esc(j.model) + ' · ' + esc(j.effort) + (to ? " · " + esc(to) : "") + '</div>' +
+      '<div class="jprompt">' + esc(j.prompt.length > 160 ? j.prompt.slice(0, 160) + " …" : j.prompt) + '</div>' +
+      '<div class="jfoot">' + state + '</div>' +
+      (last && last.text && !j.running ? '<button type="button" class="jlast" data-job-runs="' + esc(j.id) + '">' + esc(last.text.replace(/\s+/g, " ").slice(0, 200)) + '</button>' : "") +
+      '<div class="btnrow"><button type="button" class="btn" data-job-run="' + esc(j.id) + '"' + (j.running ? " disabled" : "") + '>Jetzt ausführen</button><button type="button" class="btn" data-job-runs="' + esc(j.id) + '">Verlauf</button><button type="button" class="btn" data-job-edit="' + esc(j.id) + '">Bearbeiten</button></div>' +
+    '</div>';
+  }
+
+  function html() {
+    if (!data) { load(); }
+    const head = '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aufträge</b><span>geplant</span></div><button type="button" class="btn primary" data-job-new>+ Neu</button></div>';
+    if (!data) return head + '<div class="scroll gutter"><div class="empty">Lade …</div></div>';
+    const list = data.jobs.length ? data.jobs.map(card).join("") :
+      '<div class="jempty"><b>Noch keine Aufträge</b><p>Ein Auftrag lässt Claude zu festen Zeiten etwas erledigen, zum Beispiel jeden Morgen die Mails sichten und dir per Telegram eine Zusammenfassung schicken, oder jeden Sonntag ein Projekt aufräumen.</p><button type="button" class="btn primary" data-job-new>Ersten Auftrag anlegen</button></div>';
+    return head + '<div class="scroll gutter"><div class="jobs">' + list + '</div>' +
+      '<p class="hint jhint">Aufträge laufen ohne Rückfragen mit vollen Rechten in ihrem Ordner, über dein Claude-Abo. Die Zeiten gelten für den Server (herdr). Nach einem Lauf kommt eine Push-Nachricht.</p></div>';
+  }
+
+  // ---------- Bearbeiten ----------
+  let ed = null;
+  function cronOf(e) {
+    const [h, m] = (e.time || "07:00").split(":").map(Number);
+    if (e.kind === "daily") return m + " " + h + " * * *";
+    if (e.kind === "weekdays") return m + " " + h + " * * 1-5";
+    if (e.kind === "weekly") return m + " " + h + " * * " + (e.days.length ? [...e.days].sort().join(",") : "1");
+    if (e.kind === "hourly") return (e.minute || 0) + " * * * *";
+    return e.cron;
+  }
+  function fromCron(c) {
+    const f = String(c || "").trim().split(/\s+/);
+    const base = { kind: "custom", time: "07:00", days: [1], minute: 0, cron: c || "0 7 * * *" };
+    if (f.length !== 5 || f[3] !== "*" || f[2] !== "*") return base;
+    if (/^\d+$/.test(f[0]) && f[1] === "*" && f[4] === "*") return { ...base, kind: "hourly", minute: +f[0] };
+    if (!/^\d+$/.test(f[0]) || !/^\d+$/.test(f[1])) return base;
+    const time = String(f[1]).padStart(2, "0") + ":" + String(f[0]).padStart(2, "0");
+    if (f[4] === "*") return { ...base, kind: "daily", time };
+    if (f[4] === "1-5") return { ...base, kind: "weekdays", time };
+    if (/^[0-6](,[0-6])*$/.test(f[4])) return { ...base, kind: "weekly", time, days: f[4].split(",").map(Number) };
+    return base;
+  }
+  async function openEditor(id) {
+    const j = id && data ? data.jobs.find(x => x.id === id) : null;
+    let pr = { root: "", projects: [] };
+    try { pr = await U().API.get("/api/projects"); } catch (_) {}
+    ed = j ? { id: j.id, name: j.name, cwd: j.cwd, prompt: j.prompt, model: j.model, effort: j.effort, telegram: j.telegram, email: j.email, enabled: j.enabled, ...fromCron(j.cron) }
+      : { id: null, name: "", cwd: "", prompt: "", model: "sonnet", effort: "medium", telegram: !!(data && data.telegram), email: "", enabled: true, kind: "daily", time: "07:00", days: [1], minute: 0, cron: "0 7 * * *" };
+    ed.projects = pr.projects; ed.root = pr.root;
+    paintEditor();
+  }
+  function readForm() {
+    const v = id => { const e = $("#" + id); return e ? e.value : undefined; };
+    if (!ed) return;
+    for (const [k, id] of [["name", "jName"], ["prompt", "jPrompt"], ["email", "jEmail"], ["time", "jTime"], ["cron", "jCron"]]) { const x = v(id); if (x !== undefined) ed[k] = x; }
+    const p = v("jProj"), c = v("jCwd");
+    if (p !== undefined) ed.cwd = p === "__other__" ? (c || "") : p;
+    const mi = v("jMin"); if (mi !== undefined) ed.minute = Math.max(0, Math.min(59, Number(mi) || 0));
+  }
+  function paintEditor() {
+    const esc = U().esc, e = ed;
+    const root = e.root;
+    if (!e.cwd && e.projects.length) e.cwd = root + "/" + e.projects[0];
+    const inList = e.projects.some(p => e.cwd === root + "/" + p);
+    const chip = (attr, val, label, on) => '<button type="button" ' + attr + '="' + val + '" aria-pressed="' + !!on + '">' + label + '</button>';
+    const sched = e.kind === "hourly" ? '<div class="field"><label for="jMin">Zur Minute</label><input id="jMin" type="number" min="0" max="59" value="' + e.minute + '"></div>'
+      : e.kind === "custom" ? '<div class="field"><label for="jCron">Cron-Ausdruck</label><input id="jCron" value="' + esc(e.cron) + '" autocapitalize="off" spellcheck="false" placeholder="Minute Stunde Tag Monat Wochentag, z. B. 30 6 * * 1-5"></div>'
+      : '<div class="field"><label for="jTime">Uhrzeit</label><input id="jTime" type="time" value="' + esc(e.time) + '"></div>' +
+        (e.kind === "weekly" ? '<div class="chips">' + DAYS.map(([d, l]) => chip("data-jday", d, l, e.days.includes(d))).join("") + '</div>' : "");
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter jedit" role="dialog" aria-label="Auftrag"><div class="grab"></div><h2>' + (e.id ? "Auftrag bearbeiten" : "Neuer Auftrag") + '</h2>' +
+      '<div class="field"><label for="jName">Name</label><input id="jName" value="' + esc(e.name) + '" placeholder="z. B. Morgen-Briefing"></div>' +
+      '<div class="field"><label for="jPrompt">Aufgabe</label><textarea id="jPrompt" rows="5" placeholder="Was soll Claude tun? Zum Beispiel: Sieh meine ungelesenen Mails von heute durch und fasse das Wichtige zusammen.">' + esc(e.prompt) + '</textarea></div>' +
+      '<div class="field"><label for="jProj">Ordner</label><select id="jProj">' + e.projects.map(p => { const full = root + "/" + p; return '<option value="' + esc(full) + '"' + (e.cwd === full ? " selected" : "") + '>' + esc(p) + '</option>'; }).join("") +
+        '<option value="__other__"' + (e.cwd && !inList ? " selected" : "") + '>Anderer Ordner …</option></select>' +
+        '<input id="jCwd" class="jcwd" value="' + esc(inList ? "" : e.cwd) + '" placeholder="/home/…" autocapitalize="off" spellcheck="false"' + (e.cwd && !inList ? "" : " hidden") + '></div>' +
+      '<div class="field"><label>Wann</label><div class="chips">' + [["daily", "Täglich"], ["weekdays", "Werktags"], ["weekly", "Wöchentlich"], ["hourly", "Stündlich"], ["custom", "Eigener Zeitplan"]].map(([k, l]) => chip("data-jkind", k, l, e.kind === k)).join("") + '</div></div>' +
+      sched +
+      '<div class="field"><label>Modell</label><div class="chips">' + MODELS.map(([k, l]) => chip("data-jmodel", k, l, e.model === k)).join("") + '</div></div>' +
+      '<div class="field"><label>Effort</label><div class="chips">' + EFFORTS.map(([k, l]) => chip("data-jeffort", k, l, e.effort === k)).join("") + '</div></div>' +
+      '<div class="field"><label>Ergebnis schicken an</label>' +
+        '<div class="row jrow"><div class="lbl">Telegram<small>' + (data && data.telegram ? "Kurzfassung als Nachricht" : "Erst in den Einstellungen einrichten") + '</small></div><button type="button" class="switch" role="switch" aria-checked="' + !!e.telegram + '" data-jtg></button></div>' +
+        '<input id="jEmail" type="email" value="' + esc(e.email) + '" placeholder="E-Mail-Adresse (optional, verschickt Claude über Gmail)" autocapitalize="off" spellcheck="false"></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-jsave style="flex:1">Speichern</button>' + (e.id ? '<button type="button" class="btn danger" data-jdel>Löschen</button>' : "") + '<button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+  }
+  let delArmed = 0;
+  function save() {
+    readForm();
+    const e = ed, body = { name: e.name, cwd: e.cwd, prompt: e.prompt, model: e.model, effort: e.effort, telegram: e.telegram, email: e.email, enabled: e.enabled, cron: cronOf(e) };
+    const req = e.id ? U().API.put("/api/jobs/" + encodeURIComponent(e.id), body) : U().API.post("/api/jobs", body);
+    req.then(() => { $("#sheetHost").innerHTML = ""; ed = null; U().toast("Gespeichert"); load(); }, err => U().toast(err.message));
+  }
+
+  function runsSheet(id) {
+    const j = data && data.jobs.find(x => x.id === id); if (!j) return;
+    const esc = U().esc;
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Verlauf"><div class="grab"></div><h2>' + esc(j.name) + '</h2><div class="hint">Letzte Läufe</div><div id="jruns">Lade …</div><div class="btnrow"><button type="button" class="btn primary" data-close-btn style="flex:1">Fertig</button></div></div></div>';
+    U().API.get("/api/jobs/" + encodeURIComponent(id) + "/runs").then(r => {
+      const el = $("#jruns"); if (!el) return;
+      el.innerHTML = r.runs.length ? r.runs.map((x, i) => '<details class="jrun"' + (i === 0 ? " open" : "") + '><summary><span class="jstate ' + (x.ok ? "ok" : "err") + '">' + (x.ok ? "✓" : "⚠") + '</span> ' + when(x.at) + " · " + dur(x.ms) + (x.cost ? " · " + U().usd(x.cost) : "") + (x.manual ? " · von Hand" : "") + (x.delivered && x.delivered.length ? " · " + x.delivered.join(", ") : "") + '</summary>' +
+        (x.error ? '<div class="jerr">' + esc(x.error) + '</div>' : "") + '<div class="msg-text">' + U().mdText(x.text || "Keine Ausgabe") + '</div></details>').join("") : '<div class="hint">Noch kein Lauf.</div>';
+    }, e => U().toast(e.message));
+  }
+
+  function click(t) {
+    const d = t.dataset;
+    if (t.hasAttribute("data-job-new")) { openEditor(null); return true; }
+    if (d.jobEdit) { openEditor(d.jobEdit); return true; }
+    if (d.jobRuns) { runsSheet(d.jobRuns); return true; }
+    if (d.jobRun) { t.disabled = true; U().API.post("/api/jobs/" + encodeURIComponent(d.jobRun) + "/run").then(() => { U().toast("Gestartet, das Ergebnis kommt per Push"); load(); }, e => { U().toast(e.message); t.disabled = false; }); return true; }
+    if (d.jobToggle) {
+      const j = data.jobs.find(x => x.id === d.jobToggle); if (!j) return true;
+      U().API.put("/api/jobs/" + encodeURIComponent(j.id), { enabled: !j.enabled }).then(load, e => U().toast(e.message)); return true;
+    }
+    if (!ed) return false;
+    if (d.jkind) { readForm(); ed.kind = d.jkind; paintEditor(); return true; }
+    if (d.jday) { readForm(); const n = Number(d.jday); ed.days = ed.days.includes(n) ? ed.days.filter(x => x !== n) : [...ed.days, n]; paintEditor(); return true; }
+    if (d.jmodel) { readForm(); ed.model = d.jmodel; paintEditor(); return true; }
+    if (d.jeffort) { readForm(); ed.effort = d.jeffort; paintEditor(); return true; }
+    if (t.hasAttribute("data-jtg")) { readForm(); ed.telegram = !ed.telegram; paintEditor(); return true; }
+    if (t.hasAttribute("data-jsave")) { save(); return true; }
+    if (t.hasAttribute("data-jdel")) {
+      if (Date.now() - delArmed > 4000) { delArmed = Date.now(); t.textContent = "Wirklich löschen?"; return true; }
+      U().API.del("/api/jobs/" + encodeURIComponent(ed.id)).then(() => { $("#sheetHost").innerHTML = ""; ed = null; U().toast("Gelöscht"); load(); }, e => U().toast(e.message));
+      return true;
+    }
+    return false;
+  }
+  document.addEventListener("change", e => {
+    if (e.target && e.target.id === "jProj") { const c = $("#jCwd"); if (c) { c.hidden = e.target.value !== "__other__"; if (!c.hidden) c.focus(); } }
+  });
+
+  window.HerdrJobs = { html, load, click };
+})();

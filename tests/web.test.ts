@@ -47,7 +47,10 @@ beforeAll(() => {
       if (u.pathname === "/api/settings/voice" && req.method === "GET") return J(VOICE);
       if (u.pathname === "/api/settings/voice" && req.method === "PUT") return J({ ...VOICE, baseUrl: body.baseUrl, model: body.model, language: body.language, keyHint: body.key ? "sk-n…9999" : VOICE.keyHint, keySource: body.key ? "app" : VOICE.keySource });
       if (u.pathname === "/api/settings/voice/test") return J({ ok: true, ms: 231 });
+      if (u.pathname === "/api/settings/telegram") return J(req.method === "PUT" ? { chat: body.chat, keyHint: body.token ? "1234…abcd" : null } : { chat: "", keyHint: null });
       if (u.pathname === "/api/settings/storage") return J({ days: body && body.days !== undefined ? body.days : 30, uploads: { count: 3, bytes: 4_500_000 }, images: { count: 12, bytes: 21_000_000 } });
+      if (u.pathname === "/api/jobs" && req.method === "GET") return J({ jobs: JOBS, telegram: true });
+      if (u.pathname === "/api/projects") return J({ root: "/home/alex/src", projects: ["idlegame", "smarthome"] });
       if (u.pathname.startsWith("/api/share/")) return J(SHARE);
       if (u.pathname === "/api/settings/browser") return J(BSTAT);
       if (u.pathname === "/api/settings/browser/mcp") return J({ mcp: { ...BSTAT.mcp, version: body.version, cdp: body.cdp } });
@@ -87,6 +90,7 @@ class FakeWS {
   push(d: any) { this.onmessage?.({ data: JSON.stringify(d) }); }
 }
 
+const JOBS = [{ id: "j1", name: "Morgen-Briefing", cwd: "/home/alex/src/idlegame", prompt: "Mails sichten", cron: "0 7 * * 1-5", model: "sonnet", effort: "medium", telegram: true, email: "", enabled: true, created: 1, when: "werktags 07:00", next: Date.now() + 3600_000, running: null, last: { at: Date.now() - 86400_000, ok: true, ms: 42_000, cost: 0.31, text: "3 neue Mails, nichts Dringendes." } }];
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
 let lastQuery = "";
@@ -138,6 +142,7 @@ async function boot(pre?: (w: any) => void, path = "/") {
   (w as any).HerdrApi.authLost = () => { (w as any).__authLost++; };
   pre?.(w);
   (w as any).eval(await Bun.file(join(WEB, "app.js")).text());
+  (w as any).eval(await Bun.file(join(WEB, "jobs.js")).text());
   for (let i = 0; i < 50 && !FakeWS.last; i++) await new Promise(r => setTimeout(r, 20));
   await new Promise(r => setTimeout(r, 20));
   FakeWS.last!.push({ type: "state", data: STATE });
@@ -920,11 +925,9 @@ test("Browser-Tab erscheint nur, wenn der Server ihn anbietet", async () => {
   const d = w.document;
   const tab = () => d.querySelector('.tabbar [data-tab="browser"]') as any;
   expect(tab().hidden).toBe(true);
-  expect(d.querySelector(".tabbar")!.classList.contains("five")).toBe(false);
   FakeWS.last!.push({ type: "state", data: withBrowser(true) });
   await new Promise(r => setTimeout(r, 20));
   expect(tab().hidden).toBe(false);
-  expect(d.querySelector(".tabbar")!.classList.contains("five")).toBe(true);
   await w.happyDOM.abort(); w.close();
 });
 
@@ -1752,6 +1755,53 @@ test("Dateien anhängen: kein Bild wird [Datei N], beim Senden der Pfad, im Verl
   (d.querySelector("[data-send]") as any).click();
   await new Promise(r => setTimeout(r, 50));
   expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body.text).toBe("Lies [Datei 1] /home/alex/Bilder/herdr-app-x.png bitte");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Aufträge: eigener Tab mit Karte, Editor baut den Zeitplan, Speichern schickt alles", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  const card = d.querySelector(".jcard")!;
+  expect(card.textContent).toContain("Morgen-Briefing");
+  expect(card.textContent).toContain("werktags 07:00");
+  expect(card.textContent).toContain("3 neue Mails");
+  calls.length = 0;
+  (d.querySelector("[data-job-run]") as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.some(c => c.m === "POST" && c.p === "/api/jobs/j1/run")).toBe(true);
+  // Neuer Auftrag: wöchentlich Mo und Mi um 06:30, Haiku, Mail
+  (d.querySelector("[data-job-new]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  (d.getElementById("jName") as any).value = "Wochenputz";
+  (d.getElementById("jPrompt") as any).value = "Räum auf";
+  (d.querySelector('[data-jkind="weekly"]') as any).click();
+  (d.getElementById("jTime") as any).value = "06:30";
+  (d.querySelector('[data-jday="3"]') as any).click();
+  (d.querySelector('[data-jmodel="haiku"]') as any).click();
+  (d.getElementById("jEmail") as any).value = "ich@example.org";
+  calls.length = 0;
+  (d.querySelector("[data-jsave]") as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  const post = calls.find(c => c.m === "POST" && c.p === "/api/jobs")!;
+  expect(post.body).toMatchObject({ name: "Wochenputz", prompt: "Räum auf", cwd: "/home/alex/src/idlegame", cron: "30 6 * * 1,3", model: "haiku", effort: "medium", email: "ich@example.org", telegram: true });
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Bearbeiten erkennt den Zeitplan wieder", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  (d.querySelector('[data-job-edit="j1"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.querySelector('[data-jkind="weekdays"]')!.getAttribute("aria-pressed")).toBe("true");
+  expect((d.getElementById("jTime") as any).value).toBe("07:00");
+  calls.length = 0;
+  (d.querySelector("[data-jsave]") as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  expect(calls.find(c => c.m === "PUT" && c.p === "/api/jobs/j1")!.body.cron).toBe("0 7 * * 1-5");
   await w.happyDOM.abort(); w.close();
 });
 

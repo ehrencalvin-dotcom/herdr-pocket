@@ -806,6 +806,7 @@
     if (state.tab === "browser") return;
     if (state.tab === "activity") { m.innerHTML = activityPane(); return; }
     if (state.tab === "settings") { m.innerHTML = settingsPane(); refreshPushStatus(); loadInteg(); return; }
+    if (state.tab === "jobs") { m.innerHTML = window.HerdrJobs ? window.HerdrJobs.html() : ""; return; }
     if (state.shell) {
       const x = shellById(state.shell);
       if (x) { keepComposer(() => patchMain(m, shellPane(x), "s:" + x.id)); scrollTerm(); return; }
@@ -943,6 +944,8 @@
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Spracheingabe</div>' +
       '<div class="group" id="voiceGroup">' + voiceSetHTML() + '</div>' +
+      '<div class="gh">Telegram (für Aufträge)</div>' +
+      '<div class="group" id="tgGroup">' + tgSetHTML() + '</div>' +
       '<div class="gh">Anhänge</div>' +
       '<div class="group" id="storeGroup">' + storeSetHTML() + '</div>' +
       '<div class="gh">Browser (MCP)</div>' +
@@ -960,6 +963,16 @@
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
   const integ = { voice: null, browser: null, tts: null, tg: null, store: null };
+  function tgSetHTML() {
+    const v = integ.tg;
+    if (!v) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    return '<div class="row col">' +
+      '<div class="lbl">Ergebnisse von Aufträgen per Telegram<small>' + (v.keyHint && v.chat ? "Eingerichtet, Bot " + esc(v.keyHint) : "Bot bei @BotFather anlegen, ihm einmal schreiben, dann Token und deine Chat-ID eintragen") + '</small></div>' +
+      field("gToken", "Bot-Token", "", ' type="password" placeholder="' + esc(v.keyHint ? "gespeichert: " + v.keyHint + ", leer lassen zum Behalten" : "123456789:ABC…") + '"') +
+      field("gChat", "Chat-ID", v.chat, ' inputmode="numeric" placeholder="z. B. 123456789"') +
+      '<div class="btnrow"><button type="button" class="btn primary" data-gsave>Speichern</button><button type="button" class="btn" data-gtest>Test senden</button></div>' +
+    '</div>';
+  }
   const mb = b => b >= 1e9 ? de(b / 1e9, 1) + " GB" : b >= 1e6 ? de(b / 1e6, 1) + " MB" : Math.round(b / 1e3) + " kB";
   function storeSetHTML() {
     const v = integ.store;
@@ -1003,11 +1016,13 @@
   function paintInteg() {
     const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
     const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
+    const gg = $("#tgGroup"); if (gg) gg.innerHTML = tgSetHTML();
     const sg = $("#storeGroup"); if (sg) sg.innerHTML = storeSetHTML();
   }
   function loadInteg() {
     API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
     API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+    API.get("/api/settings/telegram").then(v => { integ.tg = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
   }
   const val = id => { const e = $("#" + id); return e ? e.value.trim() : ""; };
@@ -1018,6 +1033,12 @@
   }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.hasAttribute("data-gsave") || t.hasAttribute("data-gtest")) {
+      const body = { chat: val("gChat") }; const tk = val("gToken"); if (tk) body.token = tk;
+      const test = t.hasAttribute("data-gtest");
+      API.put("/api/settings/telegram", body).then(v => { integ.tg = v; paintInteg(); if (!test) toast("Gespeichert"); return test ? API.post("/api/settings/telegram/test").then(() => toast("Testnachricht gesendet")) : null; }).catch(e => toast(e.message));
+      return true;
+    }
     if (t.dataset.storeDays !== undefined) { API.put("/api/settings/storage", { days: Number(t.dataset.storeDays) }).then(v => { integ.store = v; paintInteg(); toast("Gespeichert"); }, e => toast(e.message)); return true; }
     if (t.hasAttribute("data-vpreset")) { const p = VPRESET[t.dataset.vpreset]; $("#vBase").value = p[0]; $("#vModel").value = p[1]; return true; }
     if (t.hasAttribute("data-vsave")) { saveVoiceSet().catch(e => toast(e.message)); return true; }
@@ -1168,6 +1189,7 @@
       state.tab = t;
       app.dataset.mview = "main";
       if (t === "activity") { loadActivity(); if (state.actView === "costs") loadCosts(); }
+      if (t === "jobs" && window.HerdrJobs) window.HerdrJobs.load();
     }
     if (t === "browser") setHash("#browser"); else if (location.hash === "#browser") setHash("#");
     markTabs(); renderAll();
@@ -1258,7 +1280,7 @@
     const on = state.tab === "browser" && !!S.browser;
     app.dataset.tab = state.tab;
     document.querySelectorAll("[data-browser-only]").forEach(b => { b.hidden = !S.browser; });
-    $(".tabbar").classList.toggle("five", !!S.browser);
+
     const fr = $("#browserFrame");
     if (!on) { if (fr.firstChild) fr.innerHTML = ""; return; }
     if (!fr.querySelector("iframe")) {
@@ -1666,6 +1688,7 @@
     if (!t) return;
     if (t.dataset.preview) { e.stopPropagation(); openPreview(Number(t.dataset.preview)); return; }
     if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
+    if (window.HerdrJobs && window.HerdrJobs.click(t)) return;
     if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
     if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) f.src = f.src; return; }
     if (t.dataset.speak) { if (speaking === t.dataset.speak) stopSpeak(); else speak(speakTexts[t.dataset.speak] || "", t.dataset.speak); return; }
@@ -2110,6 +2133,7 @@
   }
   function onMessage(m) {
     if (m.type === "state") onState(m.data);
+    else if (m.type === "jobs") { if (window.HerdrJobs) window.HerdrJobs.load(); }
     else if (m.type === "feed") { if (m.pane === state.agent) { loadFeed(m.pane); if (state.view === "changes") loadChanges(m.pane); } else delete feeds[m.pane]; }
     else if (m.type === "activity") {
       activity.unshift(m.entry); renderSide(); if (state.tab === "activity" && state.actView !== "costs") renderMain();
@@ -2124,6 +2148,8 @@
   loadActivity();
   loadBrief();
   loadShare();
+  // Für jobs.js und talk.js: was sie von der App brauchen
+  window.HerdrUI = { API, esc, toast, mdText, usd, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
