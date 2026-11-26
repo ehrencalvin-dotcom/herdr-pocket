@@ -973,3 +973,27 @@ test("Desktop: Browser steht beschriftet neben Agents und Spaces und ist dort au
   expect(d.querySelector("#browserFrame iframe")).not.toBeNull();
   await w.happyDOM.abort(); w.close();
 });
+
+test("Agent arbeitet und der Chat wird neu gezeichnet: das Eingabefeld bleibt dasselbe Element und behält den Fokus (iOS-Tastatur bleibt offen)", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 120));
+  const ta = d.getElementById("msg") as any;
+  ta.focus(); ta.value = "Ich tippe gerade"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
+  let blurs = 0; ta.addEventListener("blur", () => blurs++);
+  // Neuer Zustand während der Arbeit: Kontext und Plan ändern sich, Chat wird neu gezeichnet
+  const next = { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, ctx: 72, plan: [["A", "done"], ["B", "done"]] } : a) };
+  FakeWS.last!.push({ type: "state", data: next });
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.querySelector(".planbar")!.textContent).toContain("Plan 2/2");
+  expect(d.getElementById("msg") === ta).toBe(true);
+  expect(d.activeElement === ta).toBe(true);
+  expect(ta.value).toBe("Ich tippe gerade");
+  expect(blurs).toBe(0);
+  // Wechsel zu einem anderen Agent baut das Feld dagegen neu
+  (d.querySelector('[data-agent="w1:p1"]') as any).click();
+  await new Promise(r => setTimeout(r, 120));
+  expect(d.getElementById("msg") === ta).toBe(false);
+  await w.happyDOM.abort(); w.close();
+});

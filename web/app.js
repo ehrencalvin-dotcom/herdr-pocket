@@ -433,6 +433,26 @@
   }
 
   // Hauptbereich
+  // Neu zeichnen, ohne das Eingabefeld anzufassen: wird es ersetzt, schließt iOS die Tastatur und öffnet sie wieder.
+  // Gleicher Agent (bzw. gleiche Shell) und gleiche Knöpfe neben dem Feld: alles außer der Eingabezeile wird getauscht,
+  // in der Eingabezeile nur die Tastenleiste und der Platzhalter. Liefert true, wenn das alte Feld geblieben ist.
+  const rowSig = c => { const r = c.querySelector(".inrow"); return r ? [...r.children].map(e => e.tagName + "|" + [...e.attributes].filter(x => x.name.startsWith("data-")).map(x => x.name).join(",")).join(";") : ""; };
+  function patchMain(m, html, key) {
+    const comp = el => [...el.children].find(c => c.classList.contains("composer"));
+    const old = comp(m);
+    const tpl = document.createElement("div"); tpl.innerHTML = html;
+    const nc = comp(tpl);
+    if (nc) nc.dataset.key = key;
+    if (!old || !nc || old.dataset.key !== key || rowSig(old) !== rowSig(nc)) { m.replaceChildren(...tpl.childNodes); return false; }
+    [...m.childNodes].forEach(n => { if (n !== old) n.remove(); });
+    let after = false;
+    [...tpl.childNodes].forEach(n => { if (n === nc) { after = true; return; } if (after) m.appendChild(n); else m.insertBefore(n, old); });
+    const ok = old.querySelector(".keys"), nk = nc.querySelector(".keys");
+    if (ok && nk && ok.innerHTML !== nk.innerHTML) ok.innerHTML = nk.innerHTML;
+    const ota = old.querySelector("#msg"), nta = nc.querySelector("#msg");
+    if (ota && nta) ota.placeholder = nta.placeholder;
+    return true;
+  }
   function keepComposer(fn) {
     const ta = $("#msg");
     const hadFocus = ta && document.activeElement === ta;
@@ -440,11 +460,11 @@
     const fs = $("#feedScroll");
     const atBottom = !fs || fs.scrollHeight - fs.scrollTop - fs.clientHeight < 60;
     const top = fs ? fs.scrollTop : 0;
-    fn();
+    const kept = fn() === true;
     const nt = $("#msg");
     const key = state.shell ? "s:" + state.shell : state.agent;
     const mic = document.querySelector("[data-mic]"); if (mic) mic.classList.toggle("rec", !!rec);
-    if (nt && key) { nt.value = drafts[key] || ""; autoGrow(nt); if (hadFocus) { nt.focus(); try { nt.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
+    if (nt && key && !kept) { nt.value = drafts[key] || ""; autoGrow(nt); if (hadFocus) { nt.focus(); try { nt.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
     const nfs = $("#feedScroll");
     if (nfs) nfs.scrollTop = atBottom ? nfs.scrollHeight : top;
   }
@@ -458,7 +478,7 @@
     if (state.tab === "settings") { m.innerHTML = settingsPane(); refreshPushStatus(); return; }
     if (state.shell) {
       const x = shellById(state.shell);
-      if (x) { keepComposer(() => { m.innerHTML = shellPane(x); }); scrollTerm(); return; }
+      if (x) { keepComposer(() => patchMain(m, shellPane(x), "s:" + x.id)); scrollTerm(); return; }
       state.shell = null;
     }
     let a = byId(state.agent);
@@ -469,8 +489,7 @@
       return;
     }
     const mode = MODE[a.mode] || MODE.default;
-    keepComposer(() => {
-      m.innerHTML =
+    keepComposer(() => patchMain(m,
         '<div class="dhead gutter">' + BACK +
           '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
           '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
@@ -504,8 +523,7 @@
             (IOS_APP ? "" : '<button type="button" class="round" data-mic title="Diktieren"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>') +
             SEND +
           '</div>' +
-        '</div>';
-    });
+        '</div>', a.id));
     if (state.view === "term") scrollTerm();
   }
   function scrollTerm() { const t = $("#term"); if (t) t.scrollTop = t.scrollHeight; }
