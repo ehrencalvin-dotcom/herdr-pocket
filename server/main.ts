@@ -20,6 +20,7 @@ import { imagePath } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { JobStore, JobError, sendTelegram, runMessage, type Spawn } from "./jobs.ts";
+import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
 import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
@@ -367,7 +368,7 @@ const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js
 
 async function route(req: Request, url: URL): Promise<Response> {
   const p = url.pathname;
-  const m = (re: RegExp) => { const x = p.match(re); if (!x) return null; try { return x.map(v => decodeURIComponent(v)) as RegExpMatchArray; } catch { return null; } };
+  const m = (re: RegExp) => matchRoute(p, re);
   const body = async () => { try { return await req.json(); } catch { return {}; } };
   let r: RegExpMatchArray | null;
 
