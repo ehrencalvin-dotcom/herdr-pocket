@@ -48,9 +48,14 @@ beforeAll(() => {
       if (u.pathname === "/api/settings/voice" && req.method === "PUT") return J({ ...VOICE, baseUrl: body.baseUrl, model: body.model, language: body.language, keyHint: body.key ? "sk-n…9999" : VOICE.keyHint, keySource: body.key ? "app" : VOICE.keySource });
       if (u.pathname === "/api/settings/voice/test") return J({ ok: true, ms: 231 });
       if (u.pathname === "/api/settings/tts") return J(req.method === "PUT" ? { ...TTS, ...body, keyHint: body.key ? "sk-n…9999" : TTS.keyHint } : TTS);
-      if (u.pathname === "/api/settings/telegram") return J(req.method === "PUT" ? { chat: body.chat, keyHint: body.token ? "1234…abcd" : null } : { chat: "", keyHint: null });
+      if (u.pathname === "/api/settings/telegram") return J(req.method === "PUT" ? { chat: body.chat ?? "-1", groups: TG_GROUPS, keyHint: "1234…abcd" } : { chat: "-1", groups: TG_GROUPS, keyHint: "1234…abcd" });
+      if (u.pathname === "/api/settings/telegram/groups" && req.method === "POST") return J({ chat: "-1", groups: [...TG_GROUPS, { id: body.id, title: "Neue Gruppe" }], keyHint: "1234…abcd" });
+      if (u.pathname.startsWith("/api/settings/telegram/groups/")) return J({ chat: "-1", groups: TG_GROUPS.slice(0, 1), keyHint: "1234…abcd" });
+      if (u.pathname === "/api/settings/telegram/test") return J({ ok: true });
       if (u.pathname === "/api/settings/storage") return J({ days: body && body.days !== undefined ? body.days : 30, uploads: { count: 3, bytes: 4_500_000 }, images: { count: 12, bytes: 21_000_000 } });
-      if (u.pathname === "/api/jobs" && req.method === "GET") return J({ jobs: JOBS, telegram: true });
+      if (u.pathname === "/api/optimize") return J({ prompt: "Klarer: " + body.prompt });
+      if (u.pathname === "/api/jobs/optimize") return J({ prompt: "Besser: " + body.prompt });
+      if (u.pathname === "/api/jobs" && req.method === "GET") return J({ jobs: JOBS, telegram: true, tgGroups: TG_GROUPS, tgDefault: "-1" });
       if (u.pathname === "/api/projects") return J({ root: "/home/alex/src", projects: ["idlegame", "smarthome"] });
       if (u.pathname.startsWith("/api/share/")) return J(SHARE);
       if (u.pathname.startsWith("/api/talk/")) return new Response(JSON.stringify({ t: "delta", v: "Hallo! Der Agent baut gerade den Login. " }) + "\n" + JSON.stringify({ t: "done", text: "Hallo! Der Agent baut gerade den Login.", tasks: [] }) + "\n", { headers: { "content-type": "application/x-ndjson" } });
@@ -94,6 +99,7 @@ class FakeWS {
 }
 
 const TTS = { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "marin", instructions: "warm", talkModel: "sonnet", keyHint: null };
+const TG_GROUPS = [{ id: "-1", title: "Allgemein" }, { id: "-2", title: "Mails" }];
 const JOBS = [{ id: "j1", name: "Morgen-Briefing", cwd: "/home/alex/src/idlegame", prompt: "Mails sichten", cron: "0 7 * * 1-5", model: "sonnet", effort: "medium", telegram: true, email: "", enabled: true, created: 1, when: "werktags 07:00", next: Date.now() + 3600_000, running: null, last: { at: Date.now() - 86400_000, ok: true, ms: 42_000, cost: 0.31, text: "3 neue Mails, nichts Dringendes." } }];
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
@@ -192,6 +198,35 @@ test("Agent öffnen lädt den Feed, Senden schickt prompt", async () => {
   (d.querySelector("[data-send]") as any).click();
   await new Promise(r => setTimeout(r, 30));
   expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body).toEqual({ text: "Weiter so" });
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Eingabefeld optimieren: Opus vorausgewählt, Modell gemerkt, Text ersetzt, Rückgängig", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  const sel = d.querySelector("[data-optmodel]") as any;
+  expect(sel.value).toBe("opus");
+  sel.value = "haiku"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  const ta = d.getElementById("msg") as any;
+  ta.value = "mach login [Bild 1]"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
+  calls.length = 0;
+  (d.querySelector("[data-optimize]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(calls.find(c => c.p === "/api/optimize")!.body).toEqual({ prompt: "mach login [Bild 1]", model: "haiku", cwd: "/home/alex/src/idlegame" });
+  expect((d.getElementById("msg") as any).value).toBe("Klarer: mach login [Bild 1]");
+  expect(d.querySelector("[data-optmodel] option[selected]")!.getAttribute("value")).toBe("haiku");
+  expect(w.localStorage.getItem("herdr:optModel")).toBe('"haiku"');
+  (d.querySelector("[data-optimize-undo]") as any).click();
+  expect((d.getElementById("msg") as any).value).toBe("mach login [Bild 1]");
+  expect(d.querySelector("[data-optimize-undo]")).toBeNull();
+  // Leeres Feld: kein Aufruf
+  (d.getElementById("msg") as any).value = "";
+  calls.length = 0;
+  (d.querySelector("[data-optimize]") as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.some(c => c.p === "/api/optimize")).toBe(false);
   await w.happyDOM.abort(); w.close();
 });
 
@@ -1788,11 +1823,16 @@ test("Aufträge: eigener Tab mit Karte, Editor baut den Zeitplan, Speichern schi
   (d.querySelector('[data-jday="3"]') as any).click();
   (d.querySelector('[data-jmodel="haiku"]') as any).click();
   (d.getElementById("jEmail") as any).value = "ich@example.org";
+  // Gruppe: Standard steht mit Namen da, die andere Gruppe ist wählbar
+  const sel = d.getElementById("jTgChat") as any;
+  expect(sel.options[0].textContent).toBe("Standard (Allgemein)");
+  expect([...sel.options].map((o: any) => o.value)).toEqual(["", "-2"]);
+  sel.value = "-2";
   calls.length = 0;
   (d.querySelector("[data-jsave]") as any).click();
   await new Promise(r => setTimeout(r, 40));
   const post = calls.find(c => c.m === "POST" && c.p === "/api/jobs")!;
-  expect(post.body).toMatchObject({ name: "Wochenputz", prompt: "Räum auf", cwd: "/home/alex/src/idlegame", cron: "30 6 * * 1,3", model: "haiku", effort: "medium", email: "ich@example.org", telegram: true });
+  expect(post.body).toMatchObject({ name: "Wochenputz", prompt: "Räum auf", cwd: "/home/alex/src/idlegame", cron: "30 6 * * 1,3", model: "haiku", effort: "medium", email: "ich@example.org", telegram: true, tgChat: "-2" });
   await w.happyDOM.abort(); w.close();
 });
 
@@ -1809,6 +1849,66 @@ test("Bearbeiten erkennt den Zeitplan wieder", async () => {
   (d.querySelector("[data-jsave]") as any).click();
   await new Promise(r => setTimeout(r, 40));
   expect(calls.find(c => c.m === "PUT" && c.p === "/api/jobs/j1")!.body.cron).toBe("0 7 * * 1-5");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Kopieren öffnet den Editor als neuen Auftrag mit allen Feldern", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  (d.querySelector('[data-job-copy="j1"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(d.querySelector(".jedit h2")!.textContent).toBe("Auftrag kopieren");
+  expect((d.getElementById("jName") as any).value).toBe("Morgen-Briefing (Kopie)");
+  expect(d.querySelector("[data-jdel]")).toBeNull();
+  calls.length = 0;
+  (d.querySelector("[data-jsave]") as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  expect(calls.some(c => c.m === "PUT")).toBe(false);
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/jobs")!.body).toMatchObject({ name: "Morgen-Briefing (Kopie)", prompt: "Mails sichten", cwd: "/home/alex/src/idlegame", cron: "0 7 * * 1-5", model: "sonnet", effort: "medium", telegram: true, enabled: true });
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Aufgabe mit KI verbessern: Opus vorausgewählt, Modell wählbar, Rückgängig", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  (d.querySelector('[data-job-edit="j1"]') as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect((d.getElementById("jOptModel") as any).value).toBe("opus");
+  (d.getElementById("jPrompt") as any).value = "such radios";
+  (d.getElementById("jName") as any).value = "Radios";
+  const sel = d.getElementById("jOptModel") as any;
+  sel.value = "sonnet"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  calls.length = 0;
+  (d.querySelector("[data-jopt]") as any).click();
+  await new Promise(r => setTimeout(r, 60));
+  expect(calls.find(c => c.p === "/api/jobs/optimize")!.body).toMatchObject({ prompt: "such radios", name: "Radios", optModel: "sonnet", cwd: "/home/alex/src/idlegame", telegram: true });
+  expect((d.getElementById("jPrompt") as any).value).toBe("Besser: such radios");
+  expect((d.getElementById("jName") as any).value).toBe("Radios");
+  expect((d.getElementById("jOptModel") as any).value).toBe("sonnet");
+  (d.querySelector("[data-jopt-undo]") as any).click();
+  expect((d.getElementById("jPrompt") as any).value).toBe("such radios");
+  expect(d.querySelector("[data-jopt-undo]")).toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Löschen auf der Karte fragt einmal nach", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  calls.length = 0;
+  const b = d.querySelector('[data-job-del="j1"]') as any;
+  b.click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(b.textContent).toBe("Wirklich löschen?");
+  expect(calls.some(c => c.m === "DELETE")).toBe(false);
+  b.click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.some(c => c.m === "DELETE" && c.p === "/api/jobs/j1")).toBe(true);
   await w.happyDOM.abort(); w.close();
 });
 
@@ -1867,10 +1967,29 @@ test("Einstellungen: Stimme, Telegram und Anhänge", async () => {
   await new Promise(r => setTimeout(r, 30));
   expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkModel: "haiku", voice: "marin" });
   (d.getElementById("gToken") as any).value = "123:abc";
-  (d.getElementById("gChat") as any).value = "42";
   (d.querySelector("[data-gsave]") as any).click();
   await new Promise(r => setTimeout(r, 30));
-  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/telegram")!.body).toEqual({ chat: "42", token: "123:abc" });
+  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/telegram")!.body).toEqual({ token: "123:abc" });
+  // Gruppen: Standard markiert, andere als Standard setzen, testen, hinzufügen, entfernen mit Rückfrage
+  const tg = d.getElementById("tgGroup")!;
+  expect(tg.textContent).toContain("Allgemein");
+  expect(tg.querySelector(".tgdef")!.closest(".row")!.textContent).toContain("Allgemein");
+  (tg.querySelector('[data-gdef="-2"]') as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.filter(c => c.m === "PUT" && c.p === "/api/settings/telegram").at(-1)!.body).toEqual({ chat: "-2" });
+  (d.querySelector('#tgGroup [data-gtest="-1"]') as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.find(c => c.p === "/api/settings/telegram/test")!.body).toEqual({ chat: "-1" });
+  (d.getElementById("gNew") as any).value = "-3";
+  (d.querySelector("#tgGroup [data-gadd]") as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/settings/telegram/groups")!.body).toEqual({ id: "-3" });
+  expect(d.getElementById("tgGroup")!.textContent).toContain("Neue Gruppe");
+  const delBtn = d.querySelector('#tgGroup [data-gdel="-2"]') as any;
+  delBtn.click(); await new Promise(r => setTimeout(r, 30));
+  expect(calls.some(c => c.m === "DELETE")).toBe(false);
+  delBtn.click(); await new Promise(r => setTimeout(r, 30));
+  expect(calls.find(c => c.m === "DELETE")!.p).toBe("/api/settings/telegram/groups/-2");
   (d.querySelector('[data-store-days="7"]') as any).click();
   await new Promise(r => setTimeout(r, 30));
   expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/storage")!.body).toEqual({ days: 7 });

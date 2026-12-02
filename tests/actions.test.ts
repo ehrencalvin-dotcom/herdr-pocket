@@ -380,3 +380,41 @@ test("resume: alte Space-ID gibt es, aber mit anderem Namen, dann nicht dorthin"
   expect(calls.some(c => c.m === "tab.create")).toBe(false);
   expect(calls.find(c => c.m === "workspace.create")!.p.label).toBe("Kunden");
 });
+
+test("restartAgent: ruhiger Agent geht per /exit und startet mit --resume und den alten Einstellungen", async () => {
+  let alive = true;
+  const { calls, fn } = fake(() => idle, {
+    "pane.get": () => ({ pane: { agent: alive ? "claude" : null } }),
+    "agent.prompt": (p: any) => { if (p.text === "/exit") alive = false; return {}; },
+    "pane.send_keys": () => ({}),
+  });
+  const kills: string[] = [];
+  const a = new Actions(fn as any, () => snap("idle"), 0, (_p, sig) => { kills.push(sig); return 1; });
+  await a.restartAgent("w1:p1", { model: "claude-opus-5-5", effort: "high", mode: "plan" });
+  const start = calls.find(c => c.m === "agent.start")!;
+  expect(start.p.pane_id).toBe("w1:p1");
+  expect(start.p.args.slice(0, 2)).toEqual(["--resume", "sid-1"]);
+  expect(start.p.args).toContain("opus");
+  expect(start.p.args).toContain("high");
+  expect(kills).toEqual([]);
+});
+
+test("restartAgent: arbeitender Agent bekommt Strg+C, hängt er weiter, SIGTERM und SIGKILL", async () => {
+  let alive = true;
+  const { calls, fn } = fake(() => idle, { "pane.get": () => ({ pane: { agent: alive ? "claude" : null } }) });
+  const kills: string[] = [];
+  const a = new Actions(fn as any, () => snap("working"), 0, (_p, sig) => { kills.push(sig); if (sig === "SIGKILL") alive = false; return 1; });
+  await a.restartAgent("w1:p1", {}, true);
+  expect(calls.filter(c => c.m === "pane.send_keys").map(c => c.p.keys[0])).toEqual(["ctrl+c", "ctrl+c"]);
+  expect(calls.some(c => c.m === "agent.prompt")).toBe(false);
+  expect(kills).toEqual(["SIGTERM", "SIGKILL"]);
+  expect(calls.find(c => c.m === "agent.start")!.p.args).not.toContain("--resume");
+});
+
+test("restartAgent: lässt sich Claude gar nicht beenden, gibt es einen Fehler und keinen Start", async () => {
+  const { calls, fn } = fake(() => idle, { "pane.get": () => ({ pane: { agent: "claude" } }) });
+  const e: any = await new Actions(fn as any, () => snap("working"), 0, () => 1).restartAgent("w1:p1").catch(e => e);
+  expect(e).toBeInstanceOf(ActionError);
+  expect(e.status).toBe(504);
+  expect(calls.some(c => c.m === "agent.start")).toBe(false);
+});

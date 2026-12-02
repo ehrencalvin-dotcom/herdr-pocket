@@ -19,7 +19,19 @@ test("breites Terminal, Text in einer Zeile", async () => {
   expect(t.options.map(o => o.key)).toEqual(["1", "2", "0"]);
 });
 
-test("kein Tipp: null; Tipp ohne Optionszeile oder weit oben im Verlauf: null", async () => {
+test("blinkender Stern gerade aus: Kopfzeile beginnt mit Leerzeichen statt ✦, Tipp wird trotzdem erkannt", async () => {
+  const t = parseTip(await read("screen-tip-nostar.txt"))!;
+  expect(t.tag).toBe("Heads up");
+  expect(t.text).toBe("Die Umsetzung läuft nicht bis zum Ende durch, sondern hält einmal an und wartet auf deine Freigabe.");
+  expect(t.options.map(o => o.key)).toEqual(["1", "2", "0"]);
+});
+
+test("andere Zeilen mit Mittelpunkt sind kein Tipp", () => {
+  expect(parseTip("reflect · +3 more · /reflect-queue\n  1: Learn more   0: Dismiss\n\n───────\n❯\n───────")).toBeNull();
+  expect(parseTip("    Heads up · zu weit eingerückt\n  1: Learn more   0: Dismiss\n\n───────\n❯\n───────")).toBeNull();
+});
+
+test("kein Tipp: null;Tipp ohne Optionszeile oder weit oben im Verlauf: null", async () => {
   expect(parseTip(await read("screen-idle.txt"))).toBeNull();
   expect(parseTip("✦ Heads up · nur Text\n───────\n❯\n───────")).toBeNull();
   expect(parseTip("✦ Heads up · alt\n  1: Learn more   0: Dismiss\n● viel später\n● noch mehr\n● und mehr\n───────\n❯\n───────")).toBeNull();

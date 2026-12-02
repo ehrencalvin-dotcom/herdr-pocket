@@ -70,8 +70,17 @@ export const JOB_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export type Job = {
   id: string; name: string; cwd: string; prompt: string; cron: string; model: string; effort: string;
   telegram: boolean; email: string; enabled: boolean; created: number;
+  tgChat?: string; // eigene Telegram-Gruppe, leer heißt Standardgruppe aus den Einstellungen
 };
-export type Run = { at: number; ms: number; ok: boolean; text: string; cost: number; manual: boolean; delivered: string[]; error?: string };
+export type Run = { at: number; ms: number; ok: boolean; text: string; cost: number; manual: boolean; delivered: string[]; error?: string; silent?: boolean };
+
+// Beginnt die Antwort mit diesem Stichwort, gibt es nichts zu melden: kein Telegram, kein Push. Was dahinter steht
+// (womit geprüft wurde), bleibt im Verlauf. Eine leere Antwort zählt NICHT als still, die ist eher ein Fehler.
+export const SILENT = "KEINE_MELDUNG";
+export function silentNote(text: string): string | null {
+  const m = /^[`*_"„“\s]*KEINE_MELDUNG[`*_"„“]*[\s:.,;)(]*([\s\S]*)$/.exec(text.trim());
+  return m ? m[1].replace(/[)\s]+$/, "").trim() : null;
+}
 
 export function validateJob(b: any, prev?: Job): Job {
   const name = String(b.name ?? prev?.name ?? "").trim().slice(0, 80);
@@ -80,7 +89,8 @@ export function validateJob(b: any, prev?: Job): Job {
   const cron = String(b.cron ?? prev?.cron ?? "").trim();
   const model = String(b.model ?? prev?.model ?? "sonnet");
   const effort = String(b.effort ?? prev?.effort ?? "medium");
-  const email = String(b.email ?? prev?.email ?? "").trim();
+  const mails = String(b.email ?? prev?.email ?? "").split(/[\s,;]+/).filter(Boolean);
+  const email = mails.join(", ");
   if (!name) throw new JobError(400, "Name fehlt");
   if (!prompt) throw new JobError(400, "Aufgabe fehlt");
   if (prompt.length > 20000) throw new JobError(400, "Aufgabe ist zu lang");
@@ -89,23 +99,33 @@ export function validateJob(b: any, prev?: Job): Job {
   parseCron(cron);
   if (!JOB_MODELS.includes(model)) throw new JobError(400, "Unbekanntes Modell");
   if (!JOB_EFFORTS.includes(effort)) throw new JobError(400, "Unbekannter Effort");
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new JobError(400, "E-Mail-Adresse ist ungültig");
+  const tgChat = String(b.tgChat ?? prev?.tgChat ?? "").trim();
+  if (tgChat && !/^(-?\d{3,20}|@[\w]{4,40})$/.test(tgChat)) throw new JobError(400, "Telegram-Gruppe ist ungültig");
+  const badMail = mails.find(m => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m));
+  if (badMail) throw new JobError(400, "E-Mail-Adresse „" + badMail + "“ ist ungültig");
   return {
     id: prev?.id || crypto.randomUUID().slice(0, 8), name, cwd, prompt, cron, model, effort, email,
-    telegram: !!(b.telegram ?? prev?.telegram ?? false), enabled: !!(b.enabled ?? prev?.enabled ?? true), created: prev?.created || Date.now(),
+    telegram: !!(b.telegram ?? prev?.telegram ?? false), tgChat, enabled: !!(b.enabled ?? prev?.enabled ?? true), created: prev?.created || Date.now(),
   };
 }
 
 // Was der Auftrag zusätzlich zur Aufgabe gesagt bekommt
-export function jobPrompt(j: Job, now = new Date()): string {
+// lastOk: Beginn des letzten erfolgreichen Laufs, damit Aufgaben wie "seit dem letzten Lauf" einen festen Zeitpunkt haben
+export function jobPrompt(j: Job, now = new Date(), lastOk: number | null = null): string {
   let p = j.prompt + "\n\n---\nDu läufst als geplanter Auftrag „" + j.name + "“ ohne Rückfragen (" + now.toLocaleString("de-DE") + "). Niemand kann dir antworten: entscheide selbst und arbeite die Aufgabe vollständig ab.";
-  if (j.email) p += " Schicke zum Schluss das Ergebnis als E-Mail an " + j.email + " (Gmail-Tool send_gmail_message), Betreff mit dem Namen des Auftrags.";
+  p += lastOk
+    ? " Der letzte erfolgreiche Lauf dieses Auftrags begann am " + new Date(lastOk).toLocaleString("de-DE") + " (" + new Date(lastOk).toISOString() + ", Unix " + Math.floor(lastOk / 1000) + ")."
+    : " Dieser Auftrag ist bisher noch nie erfolgreich gelaufen.";
+  if (j.email) p += " Schicke zum Schluss das Ergebnis als E-Mail an " + j.email + (j.email.includes(",") ? " (eine Mail mit allen als Empfänger, Gmail-Tool send_gmail_message)" : " (Gmail-Tool send_gmail_message)") + ", Betreff mit dem Namen des Auftrags.";
   p += " Deine letzte Antwort ist die Zusammenfassung für den Nutzer: kurz, auf Deutsch, das Wichtigste zuerst.";
+  p += " Gibt es nichts zu melden und verlangt die Aufgabe für diesen Fall keine Nachricht, beginne deine Antwort mit " + SILENT + " und schreib dahinter in einem Satz, was du geprüft hast (z. B. „" + SILENT + ": 14 Mails seit 07:00 geprüft, keine braucht eine Antwort“). Dann wird nichts zugestellt." +
+    " " + SILENT + " nur, wenn du die Aufgabe wirklich vollständig ausführen konntest. Ging ein Werkzeug, ein Zugang (z. B. Gmail, Browser, MCP) oder ein Befehl nicht, oder bist du unsicher, ob du alles gesehen hast, melde das knapp als Problem, niemals als " + SILENT + ".";
+  if (j.telegram) p += " Sie wird als Telegram-Nachricht am Handy gelesen: keine Tabellen, sondern kurze Listenpunkte (ein Punkt pro Fund, z. B. „- [Titel](URL) · Ort · Hinweis“), Links immer als [Titel](URL) statt nackter Adressen, Überschriften knapp.";
   return p;
 }
 
-export function claudeArgs(j: Job): string[] {
-  return ["claude", "-p", "--model", j.model, "--effort", j.effort, "--permission-mode", "bypassPermissions", "--output-format", "json", jobPrompt(j)];
+export function claudeArgs(j: Job, lastOk: number | null = null): string[] {
+  return ["claude", "-p", "--model", j.model, "--effort", j.effort, "--permission-mode", "bypassPermissions", "--output-format", "json", jobPrompt(j, new Date(), lastOk)];
 }
 
 // Ausgabe von "claude -p --output-format json"
@@ -117,14 +137,48 @@ export function parseResult(out: string): { text: string; cost: number; ok: bool
   } catch { return { text: out.trim().slice(-4000), cost: 0, ok: false }; }
 }
 
-export type Spawn = (cmd: string[], cwd: string, timeoutMs: number) => Promise<{ code: number; out: string; err: string }>;
+export type Spawn = (cmd: string[], cwd: string, timeoutMs: number, env?: Record<string, string>) => Promise<{ code: number; out: string; err: string }>;
+
+// Aufgabe von Claude überarbeiten lassen: reiner Text, ohne Werkzeuge und ohne MCP, damit nichts nebenher passiert
+const OPTIMIZE_SYSTEM = "Du überarbeitest Aufgabenbeschreibungen für geplante Aufträge, die Claude Code später unbeaufsichtigt " +
+  "(claude -p, volle Rechte, ohne Rückfragen) zu festen Zeiten im angegebenen Ordner ausführt. Mach die Aufgabe klar, vollständig und eindeutig: " +
+  "Ziel, konkrete Schritte, Kriterien (was zählt, was weglassen), Umgang mit Sonderfällen, gewünschtes Ergebnis und dessen Form. " +
+  "Behalte jede Absicht, jede Angabe (Orte, Filter, Links, Namen) und die Sprache der Vorlage bei, erfinde keine neuen Anforderungen. " +
+  "Zustellung (Telegram, E-Mail) und der Hinweis auf Ausführung ohne Rückfragen werden automatisch ergänzt: nicht hineinschreiben. " +
+  "Keine Gedankenstriche, stattdessen Komma, Punkt oder Doppelpunkt. Gib nur die überarbeitete Aufgabe zurück, ohne Einleitung, ohne Kommentar, ohne Codeblock.";
+
+// Nachricht aus dem Eingabefeld, die gleich an einen laufenden Agenten geht
+const OPTIMIZE_AGENT_SYSTEM = "Du überarbeitest eine Nachricht, die gleich an einen interaktiven Claude-Code-Agenten geschickt wird, der im angegebenen Ordner an einem Projekt arbeitet " +
+  "und den bisherigen Gesprächsverlauf kennt. Mach die Nachricht klar, konkret und eindeutig: was genau getan werden soll, Rahmenbedingungen, woran man erkennt, dass es fertig ist. " +
+  "Bleib bei Umfang und Ton der Vorlage: aus einer kurzen Bitte wird keine Spezifikation, Rückbezüge auf das Gespräch (\"das\", \"wie vorhin\") bleiben stehen. " +
+  "Behalte jede Absicht, jede Angabe (Dateien, Namen, Links, Befehle) und die Sprache bei, erfinde keine neuen Anforderungen. " +
+  "Marken für Anhänge wie [Bild 1] oder [Datei 2] und Befehle mit Schrägstrich am Anfang (z. B. /compact) bleiben unverändert stehen. " +
+  "Keine Gedankenstriche, stattdessen Komma, Punkt oder Doppelpunkt. Gib nur die überarbeitete Nachricht zurück, ohne Einleitung, ohne Kommentar, ohne Codeblock.";
+
+export async function optimizePrompt(spawn: Spawn, j: { name?: string; prompt?: string; cwd?: string; email?: string; telegram?: boolean }, model = "opus", kind: "job" | "agent" = "job"): Promise<string> {
+  if (!JOB_MODELS.includes(model)) throw new JobError(400, "Unbekanntes Modell");
+  const prompt = String(j.prompt || "").trim();
+  if (!prompt) throw new JobError(400, "Aufgabe fehlt");
+  if (prompt.length > 20000) throw new JobError(400, "Aufgabe ist zu lang");
+  const to = [j.telegram ? "Telegram" : "", j.email ? "E-Mail an " + j.email : ""].filter(Boolean).join(" und ") || "nur Push-Nachricht in der App";
+  const user = kind === "agent" ? "Ordner des Agenten: " + (j.cwd || "(unbekannt)") + "\n\nNachricht, die du überarbeiten sollst:\n<<<\n" + prompt + "\n>>>" : "Name des Auftrags: " + (j.name || "(ohne Namen)") + "\nOrdner: " + (j.cwd || "(unbekannt)") + "\nErgebnis geht automatisch per: " + to +
+    "\n\nAufgabe, die du überarbeiten sollst:\n<<<\n" + prompt + "\n>>>";
+  let cwd = "/tmp"; try { if (j.cwd && statSync(j.cwd).isDirectory()) cwd = j.cwd; } catch {}
+  const r = await spawn(["claude", "-p", "--model", model, "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
+    "--system-prompt", kind === "agent" ? OPTIMIZE_AGENT_SYSTEM : OPTIMIZE_SYSTEM, "--output-format", "json", user], cwd, 180_000);
+  const res = parseResult(r.out);
+  const text = res.text.trim().replace(/^```\w*\n([\s\S]*?)\n```$/, "$1").trim();
+  if (r.code !== 0 || !res.ok || !text) throw new JobError(502, (r.err || res.text || "").trim().slice(0, 300) || "Optimieren ging nicht");
+  return text;
+}
 export type Deliver = (job: Job, run: Run) => Promise<string[]>;
 
 export class JobStore {
   jobs: Job[] = [];
   running = new Map<string, number>();
   private lastMinute = new Map<string, string>();
-  constructor(private dir: string, private spawn: Spawn, private deliver: Deliver, private onChange: () => void = () => {}, private timeoutMs = 30 * 60_000) {
+  // envOf: zusätzliche Umgebung je Lauf, z. B. HERDR_TELEGRAM_CHAT, damit Skripte des Auftrags in seine Gruppe schreiben
+  constructor(private dir: string, private spawn: Spawn, private deliver: Deliver, private onChange: () => void = () => {}, private timeoutMs = 30 * 60_000, private envOf: (j: Job) => Record<string, string> = () => ({})) {
     try { this.jobs = JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")); } catch { this.jobs = []; }
   }
   private save() {
@@ -155,7 +209,7 @@ export class JobStore {
     return this.jobs.map(j => {
       const last = this.runs(j.id)[0] || null;
       let next: number | null = null; try { next = j.enabled ? nextRun(j.cron, now) : null; } catch {}
-      return { ...j, when: describeCron(j.cron), next, running: this.running.get(j.id) || null, last: last && { at: last.at, ok: last.ok, ms: last.ms, cost: last.cost, text: last.text.slice(0, 300) } };
+      return { ...j, when: describeCron(j.cron), next, running: this.running.get(j.id) || null, last: last && { at: last.at, ok: last.ok, ms: last.ms, cost: last.cost, text: last.text.slice(0, 300), silent: !!last.silent } };
     });
   }
   async run(id: string, manual = false): Promise<Run> {
@@ -164,17 +218,20 @@ export class JobStore {
     if (this.running.has(id)) throw new JobError(409, "Läuft schon");
     if (!existsSync(j.cwd)) throw new JobError(400, "Ordner gibt es nicht mehr");
     const at = Date.now();
+    const lastOk = this.runs(id).find(x => x.ok)?.at ?? null;
     this.running.set(id, at); this.onChange();
     let run: Run;
     try {
-      const r = await this.spawn(claudeArgs(j), j.cwd, this.timeoutMs);
+      const r = await this.spawn(claudeArgs(j, lastOk), j.cwd, this.timeoutMs, this.envOf(j));
       const res = parseResult(r.out);
       run = { at, ms: Date.now() - at, ok: r.code === 0 && res.ok, text: res.text || r.err.trim().slice(-2000), cost: res.cost, manual, delivered: [] };
       if (r.code !== 0 && !res.text) run.error = r.err.trim().slice(-500) || "Beendet mit Code " + r.code;
     } catch (e: any) {
       run = { at, ms: Date.now() - at, ok: false, text: "", cost: 0, manual, delivered: [], error: String(e?.message || e) };
     }
-    try { run.delivered = await this.deliver(j, run); } catch (e: any) { run.error = (run.error ? run.error + "; " : "") + "Zustellung: " + (e?.message || e); }
+    const note = run.ok ? silentNote(run.text) : null;
+    if (note !== null) { run.silent = true; run.text = note; }
+    else try { run.delivered = await this.deliver(j, run); } catch (e: any) { run.error = (run.error ? run.error + "; " : "") + "Zustellung: " + (e?.message || e); }
     this.running.delete(id);
     this.addRun(id, run); this.onChange();
     return run;
@@ -204,15 +261,86 @@ export function telegramChunks(text: string, max = 4000): string[] {
   return out;
 }
 
+// Markdown, wie Claude es schreibt, in Telegram-HTML. Jede Ausgabezeile ist in sich geschlossen
+// (kein Tag über Zeilenenden), damit telegramChunks an Zeilen schneiden darf. Tabellen kann
+// Telegram nicht: jede Zeile wird ein Listenpunkt "• erste Spalte · Rest", leere Zellen fallen weg.
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escAttr = (s: string) => esc(s).replace(/"/g, "&quot;");
+
+function urlLabel(u: string): string {
+  try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; }
+}
+
+export function mdInline(src: string): string {
+  const keep: string[] = [];
+  const put = (html: string) => "\u0000" + (keep.push(html) - 1) + "\u0000";
+  let s = src
+    .replace(/`([^`]+)`/g, (_, c) => put("<code>" + esc(c) + "</code>"))
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => put('<a href="' + escAttr(u) + '">' + mdInline(t) + "</a>"))
+    .replace(/<?(https?:\/\/[^\s<>)]+[^\s<>).,;:!?])>?/g, (_, u) => put('<a href="' + escAttr(u) + '">' + esc(urlLabel(u)) + "</a>"));
+  s = esc(s)
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/__(.+?)__/g, "<b>$1</b>")
+    .replace(/~~(.+?)~~/g, "<s>$1</s>")
+    .replace(/(^|[^*\w])\*(?!\s)([^*]+?)\*(?!\w)/g, "$1<i>$2</i>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => keep[+i]);
+}
+
+const cells = (line: string) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+const isTableSep = (line: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+
+export function mdToTelegram(md: string): string {
+  const out: string[] = [];
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  let code = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { code = !code; continue; }
+    if (code) { out.push(line.trim() ? "<code>" + esc(line) + "</code>" : ""); continue; }
+    // Tabelle: Kopfzeile, Trennzeile, Datenzeilen
+    if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      i += 2;
+      for (; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) {
+        const c = cells(lines[i]).filter(x => x && x !== "-" && x !== "–");
+        if (c.length) out.push("• " + c.map((x, k) => k === 0 && !/\]\(|https?:/.test(x) ? "<b>" + mdInline(x) + "</b>" : mdInline(x)).join(" · "));
+      }
+      i--; continue;
+    }
+    if (isTableSep(line)) continue;
+    let m: RegExpMatchArray | null;
+    if ((m = line.match(/^\s*#{1,6}\s+(.*?)\s*#*\s*$/))) { out.push("<b>" + mdInline(m[1].replace(/\*\*/g, "")) + "</b>"); continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push(""); continue; }
+    if ((m = line.match(/^(\s*)[-*+]\s+(?:\[( |x)\]\s+)?(.*)$/i))) {
+      const box = m[2] === undefined ? "• " : m[2] === " " ? "☐ " : "☑ ";
+      out.push("  ".repeat(Math.min(3, Math.floor(m[1].length / 2))) + box + mdInline(m[3])); continue;
+    }
+    if ((m = line.match(/^\s*>\s?(.*)$/))) { out.push(m[1].trim() ? "<i>" + mdInline(m[1]) + "</i>" : ""); continue; }
+    out.push(mdInline(line));
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+const htmlToPlain = (h: string) =>
+  h.replace(/<a href="([^"]*)">([^<]*)<\/a>/g, (_, u, t) => t + " (" + u.replace(/&quot;/g, '"') + ")")
+    .replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+
+// Text wird als Markdown gelesen und als HTML geschickt; mag Telegram das HTML eines Teils nicht,
+// geht genau dieser Teil als reiner Text raus, statt dass die ganze Zustellung scheitert.
 export async function sendTelegram(token: string, chat: string, text: string, fetchFn: typeof fetch = fetch) {
-  for (const part of telegramChunks(text)) {
-    const r = await fetchFn("https://api.telegram.org/bot" + token + "/sendMessage", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: chat, text: part, disable_web_page_preview: true }),
-    });
+  const post = (body: object) => fetchFn("https://api.telegram.org/bot" + token + "/sendMessage", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chat, disable_web_page_preview: true, ...body }),
+  });
+  for (const part of telegramChunks(mdToTelegram(text), 3800)) {
+    let r = await post({ text: part, parse_mode: "HTML" });
     if (!r.ok) {
       const d: any = await r.json().catch(() => ({}));
-      throw new JobError(502, "Telegram: " + (d.description || r.status));
+      if (!/parse entities|can't parse|unsupported start tag/i.test(d.description || "")) throw new JobError(502, "Telegram: " + (d.description || r.status));
+      r = await post({ text: htmlToPlain(part) });
+      if (!r.ok) {
+        const d2: any = await r.json().catch(() => ({}));
+        throw new JobError(502, "Telegram: " + (d2.description || r.status));
+      }
     }
   }
 }

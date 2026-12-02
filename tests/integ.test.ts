@@ -2,7 +2,7 @@ import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { saveTelegram, telegramOf, telegramView, saveTts, ttsOf, ttsView, talkModel, speech, IntegError } from "../server/integ.ts";
+import { saveTelegram, telegramOf, telegramView, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, saveTts, ttsOf, ttsView, talkModel, speech, IntegError } from "../server/integ.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "herdr-integ-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -37,4 +37,35 @@ test("Stimme: Vorgaben, Speichern, Modell fürs Gespräch, Aufruf von /audio/spe
   await expect(speech(t, "x", (async () => Response.json({ error: { message: "Invalid key" } }, { status: 401 })) as any)).rejects.toThrow("Invalid key");
   saveTts(dir, { clearKey: true });
   expect(ttsOf(dir)).toBeNull();
+});
+
+test("Telegram-Gruppen: alte Chat-ID steht mit in der Liste, erste Gruppe wird Standard, Entfernen wählt neuen Standard", async () => {
+  const d2 = mkdtempSync(join(tmpdir(), "herdr-tg-"));
+  saveTelegramGroup(d2, { id: "-1100", title: "Erste" });
+  expect(telegramView(d2)).toMatchObject({ chat: "-1100", groups: [{ id: "-1100", title: "Erste" }] });
+  saveTelegramGroup(d2, { id: "-2200", title: "Zweite" });
+  saveTelegramGroup(d2, { id: "-1100", title: "Erste neu" });
+  expect(telegramGroups(d2)).toEqual([{ id: "-1100", title: "Erste neu" }, { id: "-2200", title: "Zweite" }]);
+  saveTelegram(d2, { chat: "-2200" });
+  expect(telegramView(d2).chat).toBe("-2200");
+  // Token speichern ohne chat lässt den Standard stehen
+  saveTelegram(d2, { token: "123456789:AAH-abcdefghijklmnopqrstuvwxyz012" });
+  expect(telegramOf(d2)!.chat).toBe("-2200");
+  removeTelegramGroup(d2, "-2200");
+  expect(telegramView(d2)).toMatchObject({ chat: "-1100", groups: [{ id: "-1100", title: "Erste neu" }] });
+  expect(() => saveTelegramGroup(d2, { id: "abc", title: "x" })).toThrow(IntegError);
+  // Ältere Einrichtung: nur chat in telegram.json
+  const d3 = mkdtempSync(join(tmpdir(), "herdr-tg-"));
+  saveTelegram(d3, { chat: "-5119708328" });
+  expect(telegramGroups(d3)).toEqual([{ id: "-5119708328", title: "" }]);
+  rmSync(d2, { recursive: true, force: true }); rmSync(d3, { recursive: true, force: true });
+});
+
+test("Telegram: Gruppenname über getChat, Fehler wenn der Bot kein Mitglied ist", async () => {
+  const urls: string[] = [];
+  const ok = (async (u: string) => { urls.push(u); return new Response(JSON.stringify({ ok: true, result: { type: "group", title: "JackDennialsNotifications" } })); }) as any;
+  expect(await telegramChatTitle("T", "-5119708328", ok)).toBe("JackDennialsNotifications");
+  expect(urls[0]).toBe("https://api.telegram.org/botT/getChat?chat_id=-5119708328");
+  const bad = (async () => new Response(JSON.stringify({ ok: false, description: "Bad Request: chat not found" }), { status: 400 })) as any;
+  await expect(telegramChatTitle("T", "-1", bad)).rejects.toThrow("nicht Mitglied (Bad Request: chat not found)");
 });

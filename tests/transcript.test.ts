@@ -183,3 +183,23 @@ test("patchLines: Abschnitte mit Kopfzeile und Kontext, neue Datei komplett als 
   expect(patchLines({ structuredPatch: [] })).toEqual([]);
   expect(patchLines({})).toBeNull();
 });
+
+test("readSlim: große Bilder und api-request-blob verdrängen den Verlauf nicht", async () => {
+  const { readSlim } = await import("../server/transcript.ts");
+  const f = require("os").tmpdir() + "/slim-" + Math.random().toString(36).slice(2) + ".jsonl";
+  const big = "A".repeat(50_000);
+  const img = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "base64", data: big } }] }] }, toolUseResult: { type: "image", file: { base64: big } } };
+  const blob = { type: "api-request-blob", message: { role: "user", content: [{ type: "text", text: big }] } };
+  const lines = [JSON.stringify({ type: "user", message: { role: "user", content: "Erste Frage" } })];
+  for (let i = 0; i < 20; i++) lines.push(JSON.stringify(img), JSON.stringify(blob));
+  await Bun.write(f, lines.join("\n") + "\n");
+  const t = await readSlim(f, 20_000);
+  expect(t.length).toBeLessThan(20_000);
+  expect(t).not.toContain("api-request-blob");
+  expect(parseTranscript(t).feed[0]).toEqual({ t: "user", v: "Erste Frage" });
+  // Angehängte Zeilen werden nachgelesen
+  const fs = require("fs");
+  fs.appendFileSync(f, JSON.stringify({ type: "user", message: { role: "user", content: "Zweite Frage" } }) + "\n");
+  const t2 = await readSlim(f, 20_000);
+  expect(parseTranscript(t2).feed.filter(x => x.t === "user").map((x: any) => x.v)).toEqual(["Erste Frage", "Zweite Frage"]);
+});

@@ -5,6 +5,7 @@
   let data = null, loading = false;
   const DAYS = [[1, "Mo"], [2, "Di"], [3, "Mi"], [4, "Do"], [5, "Fr"], [6, "Sa"], [0, "So"]];
   const MODELS = [["haiku", "Haiku"], ["sonnet", "Sonnet"], ["opus", "Opus"], ["fable", "Fable"]];
+  const OPT_MODELS = [["opus", "Opus (Standard)"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]];
   const EFFORTS = [["low", "Niedrig"], ["medium", "Mittel"], ["high", "Hoch"], ["xhigh", "Sehr hoch"], ["max", "Max"]];
 
   function load() {
@@ -27,16 +28,17 @@
     const esc = U().esc;
     const last = j.last;
     const state = j.running ? '<span class="jstate run">läuft seit ' + when(j.running).replace(/^heute /, "") + '</span>'
-      : last ? '<span class="jstate ' + (last.ok ? "ok" : "err") + '">' + (last.ok ? "✓" : "⚠") + " " + when(last.at) + " · " + dur(last.ms) + (last.cost ? " · " + U().usd(last.cost) : "") + '</span>' : '<span class="jstate">noch nie gelaufen</span>';
-    const to = [j.telegram ? "Telegram" : "", j.email ? "Mail an " + j.email : ""].filter(Boolean).join(", ");
+      : last ? '<span class="jstate ' + (last.ok ? "ok" : "err") + '">' + (last.ok ? "✓" : "⚠") + " " + when(last.at) + " · " + dur(last.ms) + (last.cost ? " · " + U().usd(last.cost) : "") + (last.silent ? " · still" : "") + '</span>' : '<span class="jstate">noch nie gelaufen</span>';
+    const tg = j.tgChat && data.tgGroups ? (data.tgGroups.find(g => g.id === j.tgChat) || {}).title || j.tgChat : "";
+    const to = [j.telegram ? "Telegram" + (tg ? " (" + tg + ")" : "") : "", j.email ? "Mail an " + j.email : ""].filter(Boolean).join(", ");
     return '<div class="jcard' + (j.enabled ? "" : " off") + '">' +
       '<div class="jtop"><div class="jname"><b>' + esc(j.name) + '</b><small>' + esc(j.when) + (j.enabled && j.next ? " · nächster Lauf " + when(j.next) : j.enabled ? "" : " · pausiert") + '</small></div>' +
         '<button type="button" class="switch" role="switch" aria-checked="' + j.enabled + '" data-job-toggle="' + esc(j.id) + '" title="' + (j.enabled ? "Pausieren" : "Aktivieren") + '"></button></div>' +
       '<div class="jmeta">' + esc(home(j.cwd)) + ' · ' + esc(j.model) + ' · ' + esc(j.effort) + (to ? " · " + esc(to) : "") + '</div>' +
       '<div class="jprompt">' + esc(j.prompt.length > 160 ? j.prompt.slice(0, 160) + " …" : j.prompt) + '</div>' +
       '<div class="jfoot">' + state + '</div>' +
-      (last && last.text && !j.running ? '<button type="button" class="jlast" data-job-runs="' + esc(j.id) + '">' + esc(last.text.replace(/\s+/g, " ").slice(0, 200)) + '</button>' : "") +
-      '<div class="btnrow"><button type="button" class="btn" data-job-run="' + esc(j.id) + '"' + (j.running ? " disabled" : "") + '>Jetzt ausführen</button><button type="button" class="btn" data-job-runs="' + esc(j.id) + '">Verlauf</button><button type="button" class="btn" data-job-edit="' + esc(j.id) + '">Bearbeiten</button></div>' +
+      (last && last.text && !j.running ? '<button type="button" class="jlast" data-job-runs="' + esc(j.id) + '">' + esc((last.silent ? "Nichts zugestellt: " : "") + last.text.replace(/\s+/g, " ").slice(0, 200)) + '</button>' : "") +
+      '<div class="btnrow"><button type="button" class="btn" data-job-run="' + esc(j.id) + '"' + (j.running ? " disabled" : "") + '>Jetzt ausführen</button><button type="button" class="btn" data-job-runs="' + esc(j.id) + '">Verlauf</button><button type="button" class="btn" data-job-edit="' + esc(j.id) + '">Bearbeiten</button><button type="button" class="btn" data-job-copy="' + esc(j.id) + '">Kopieren</button><button type="button" class="btn danger" data-job-del="' + esc(j.id) + '">Löschen</button></div>' +
     '</div>';
   }
 
@@ -72,22 +74,36 @@
     if (/^[0-6](,[0-6])*$/.test(f[4])) return { ...base, kind: "weekly", time, days: f[4].split(",").map(Number) };
     return base;
   }
-  async function openEditor(id) {
+  // copy: Felder des Auftrags übernehmen, aber als neuer Auftrag speichern
+  async function openEditor(id, copy) {
     const j = id && data ? data.jobs.find(x => x.id === id) : null;
     let pr = { root: "", projects: [] };
     try { pr = await U().API.get("/api/projects"); } catch (_) {}
-    ed = j ? { id: j.id, name: j.name, cwd: j.cwd, prompt: j.prompt, model: j.model, effort: j.effort, telegram: j.telegram, email: j.email, enabled: j.enabled, ...fromCron(j.cron) }
-      : { id: null, name: "", cwd: "", prompt: "", model: "sonnet", effort: "medium", telegram: !!(data && data.telegram), email: "", enabled: true, kind: "daily", time: "07:00", days: [1], minute: 0, cron: "0 7 * * *" };
-    ed.projects = pr.projects; ed.root = pr.root;
+    ed = j ? { id: copy ? null : j.id, copy: !!copy, name: copy ? j.name + " (Kopie)" : j.name, cwd: j.cwd, prompt: j.prompt, model: j.model, effort: j.effort, telegram: j.telegram, tgChat: j.tgChat || "", email: j.email, enabled: j.enabled, ...fromCron(j.cron) }
+      : { id: null, name: "", cwd: "", prompt: "", model: "sonnet", effort: "medium", telegram: !!(data && data.telegram), tgChat: "", email: "", enabled: true, kind: "daily", time: "07:00", days: [1], minute: 0, cron: "0 7 * * *" };
+    ed.projects = pr.projects; ed.root = pr.root; ed.optModel = "opus"; ed.optBusy = false; ed.promptBefore = null;
     paintEditor();
   }
   function readForm() {
     const v = id => { const e = $("#" + id); return e ? e.value : undefined; };
     if (!ed) return;
-    for (const [k, id] of [["name", "jName"], ["prompt", "jPrompt"], ["email", "jEmail"], ["time", "jTime"], ["cron", "jCron"]]) { const x = v(id); if (x !== undefined) ed[k] = x; }
+    for (const [k, id] of [["name", "jName"], ["prompt", "jPrompt"], ["email", "jEmail"], ["time", "jTime"], ["cron", "jCron"], ["optModel", "jOptModel"], ["tgChat", "jTgChat"]]) { const x = v(id); if (x !== undefined) ed[k] = x; }
     const p = v("jProj"), c = v("jCwd");
     if (p !== undefined) ed.cwd = p === "__other__" ? (c || "") : p;
     const mi = v("jMin"); if (mi !== undefined) ed.minute = Math.max(0, Math.min(59, Number(mi) || 0));
+  }
+  // Gruppe für Nachrichten dieses Auftrags: die Kurzfassung der App und alles, was der Auftrag selbst schickt (HERDR_TELEGRAM_CHAT)
+  function tgSelect(e, esc) {
+    const groups = (data && data.tgGroups) || [];
+    if (!groups.length) return "";
+    const name = g => g ? (g.title || g.id) : "";
+    const def = groups.find(g => g.id === data.tgDefault);
+    const known = !e.tgChat || groups.some(g => g.id === e.tgChat);
+    return '<div class="field jtgchat"><label for="jTgChat">Telegram-Gruppe</label><select id="jTgChat">' +
+      '<option value=""' + (e.tgChat ? "" : " selected") + '>Standard' + (def ? " (" + esc(name(def)) + ")" : "") + '</option>' +
+      groups.filter(g => g.id !== data.tgDefault).map(g => '<option value="' + esc(g.id) + '"' + (e.tgChat === g.id ? " selected" : "") + '>' + esc(name(g)) + '</option>').join("") +
+      (known ? "" : '<option value="' + esc(e.tgChat) + '" selected>' + esc(e.tgChat) + ' (nicht mehr in den Einstellungen)</option>') +
+      '</select></div>';
   }
   function paintEditor() {
     const esc = U().esc, e = ed;
@@ -99,9 +115,12 @@
       : e.kind === "custom" ? '<div class="field"><label for="jCron">Cron-Ausdruck</label><input id="jCron" value="' + esc(e.cron) + '" autocapitalize="off" spellcheck="false" placeholder="Minute Stunde Tag Monat Wochentag, z. B. 30 6 * * 1-5"></div>'
       : '<div class="field"><label for="jTime">Uhrzeit</label><input id="jTime" type="time" value="' + esc(e.time) + '"></div>' +
         (e.kind === "weekly" ? '<div class="chips">' + DAYS.map(([d, l]) => chip("data-jday", d, l, e.days.includes(d))).join("") + '</div>' : "");
-    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter jedit" role="dialog" aria-label="Auftrag"><div class="grab"></div><h2>' + (e.id ? "Auftrag bearbeiten" : "Neuer Auftrag") + '</h2>' +
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter jedit" role="dialog" aria-label="Auftrag"><div class="grab"></div><h2>' + (e.id ? "Auftrag bearbeiten" : e.copy ? "Auftrag kopieren" : "Neuer Auftrag") + '</h2>' +
       '<div class="field"><label for="jName">Name</label><input id="jName" value="' + esc(e.name) + '" placeholder="z. B. Morgen-Briefing"></div>' +
-      '<div class="field"><label for="jPrompt">Aufgabe</label><textarea id="jPrompt" rows="5" placeholder="Was soll Claude tun? Zum Beispiel: Sieh meine ungelesenen Mails von heute durch und fasse das Wichtige zusammen.">' + esc(e.prompt) + '</textarea></div>' +
+      '<div class="field"><label for="jPrompt">Aufgabe</label><textarea id="jPrompt" rows="5"' + (e.optBusy ? " readonly" : "") + ' placeholder="Was soll Claude tun? Zum Beispiel: Sieh meine ungelesenen Mails von heute durch und fasse das Wichtige zusammen.">' + esc(e.prompt) + '</textarea>' +
+        '<div class="jopt"><select id="jOptModel" aria-label="Modell zum Verbessern"' + (e.optBusy ? " disabled" : "") + '>' + OPT_MODELS.map(([k, l]) => '<option value="' + k + '"' + (e.optModel === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select>' +
+        '<button type="button" class="btn" data-jopt' + (e.optBusy ? " disabled" : "") + '>' + (e.optBusy ? "Verbessere …" : "✨ Mit KI verbessern") + '</button>' +
+        (e.promptBefore !== null && !e.optBusy ? '<button type="button" class="btn ghost" data-jopt-undo>Rückgängig</button>' : "") + '</div></div>' +
       '<div class="field"><label for="jProj">Ordner</label><select id="jProj">' + e.projects.map(p => { const full = root + "/" + p; return '<option value="' + esc(full) + '"' + (e.cwd === full ? " selected" : "") + '>' + esc(p) + '</option>'; }).join("") +
         '<option value="__other__"' + (e.cwd && !inList ? " selected" : "") + '>Anderer Ordner …</option></select>' +
         '<input id="jCwd" class="jcwd" value="' + esc(inList ? "" : e.cwd) + '" placeholder="/home/…" autocapitalize="off" spellcheck="false"' + (e.cwd && !inList ? "" : " hidden") + '></div>' +
@@ -111,13 +130,30 @@
       '<div class="field"><label>Effort</label><div class="chips">' + EFFORTS.map(([k, l]) => chip("data-jeffort", k, l, e.effort === k)).join("") + '</div></div>' +
       '<div class="field"><label>Ergebnis schicken an</label>' +
         '<div class="row jrow"><div class="lbl">Telegram<small>' + (data && data.telegram ? "Kurzfassung als Nachricht" : "Erst in den Einstellungen einrichten") + '</small></div><button type="button" class="switch" role="switch" aria-checked="' + !!e.telegram + '" data-jtg></button></div>' +
-        '<input id="jEmail" type="email" value="' + esc(e.email) + '" placeholder="E-Mail-Adresse (optional, verschickt Claude über Gmail)" autocapitalize="off" spellcheck="false"></div>' +
+        tgSelect(e, esc) +
+        '<input id="jEmail" type="text" inputmode="email" value="' + esc(e.email) + '" placeholder="E-Mail-Adressen (optional, mehrere mit Komma trennen)" autocapitalize="off" spellcheck="false"></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-jsave style="flex:1">Speichern</button>' + (e.id ? '<button type="button" class="btn danger" data-jdel>Löschen</button>' : "") + '<button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
   }
+  // Aufgabe von Claude überarbeiten lassen; das Ergebnis ersetzt den Text, "Rückgängig" holt den alten zurück
+  function optimize() {
+    readForm();
+    const e = ed;
+    if (!e || e.optBusy) return;
+    if (!e.prompt.trim()) { U().toast("Erst eine Aufgabe eintragen"); return; }
+    e.optBusy = true; paintEditor();
+    U().API.post("/api/jobs/optimize", { name: e.name, prompt: e.prompt, cwd: e.cwd, email: e.email, telegram: e.telegram, optModel: e.optModel })
+      .then(r => { if (ed !== e) return; readForm(); e.promptBefore = e.prompt; e.prompt = r.prompt; }, err => U().toast(err.message))
+      .finally(() => { if (ed !== e) return; e.optBusy = false; paintEditor(); });
+  }
   let delArmed = 0;
+  // Löschen braucht einen zweiten Tipp innerhalb von 4 s
+  function del(t, id, done) {
+    if (Date.now() - delArmed > 4000 || t.dataset.armed !== "1") { delArmed = Date.now(); t.dataset.armed = "1"; t.textContent = "Wirklich löschen?"; return; }
+    U().API.del("/api/jobs/" + encodeURIComponent(id)).then(() => { done(); U().toast("Gelöscht"); load(); }, e => U().toast(e.message));
+  }
   function save() {
     readForm();
-    const e = ed, body = { name: e.name, cwd: e.cwd, prompt: e.prompt, model: e.model, effort: e.effort, telegram: e.telegram, email: e.email, enabled: e.enabled, cron: cronOf(e) };
+    const e = ed, body = { name: e.name, cwd: e.cwd, prompt: e.prompt, model: e.model, effort: e.effort, telegram: e.telegram, tgChat: e.tgChat || "", email: e.email, enabled: e.enabled, cron: cronOf(e) };
     const req = e.id ? U().API.put("/api/jobs/" + encodeURIComponent(e.id), body) : U().API.post("/api/jobs", body);
     req.then(() => { $("#sheetHost").innerHTML = ""; ed = null; U().toast("Gespeichert"); load(); }, err => U().toast(err.message));
   }
@@ -128,8 +164,8 @@
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Verlauf"><div class="grab"></div><h2>' + esc(j.name) + '</h2><div class="hint">Letzte Läufe</div><div id="jruns">Lade …</div><div class="btnrow"><button type="button" class="btn primary" data-close-btn style="flex:1">Fertig</button></div></div></div>';
     U().API.get("/api/jobs/" + encodeURIComponent(id) + "/runs").then(r => {
       const el = $("#jruns"); if (!el) return;
-      el.innerHTML = r.runs.length ? r.runs.map((x, i) => '<details class="jrun"' + (i === 0 ? " open" : "") + '><summary><span class="jstate ' + (x.ok ? "ok" : "err") + '">' + (x.ok ? "✓" : "⚠") + '</span> ' + when(x.at) + " · " + dur(x.ms) + (x.cost ? " · " + U().usd(x.cost) : "") + (x.manual ? " · von Hand" : "") + (x.delivered && x.delivered.length ? " · " + x.delivered.join(", ") : "") + '</summary>' +
-        (x.error ? '<div class="jerr">' + esc(x.error) + '</div>' : "") + '<div class="msg-text">' + U().mdText(x.text || "Keine Ausgabe") + '</div></details>').join("") : '<div class="hint">Noch kein Lauf.</div>';
+      el.innerHTML = r.runs.length ? r.runs.map((x, i) => '<details class="jrun"' + (i === 0 ? " open" : "") + '><summary><span class="jstate ' + (x.ok ? "ok" : "err") + '">' + (x.ok ? "✓" : "⚠") + '</span> ' + when(x.at) + " · " + dur(x.ms) + (x.cost ? " · " + U().usd(x.cost) : "") + (x.manual ? " · von Hand" : "") + (x.silent ? " · still" : "") + (x.delivered && x.delivered.length ? " · " + x.delivered.join(", ") : "") + '</summary>' +
+        (x.error ? '<div class="jerr">' + esc(x.error) + '</div>' : "") + '<div class="msg-text">' + (x.silent ? '<span class="muted">Nichts zu melden, nichts zugestellt' + (x.text ? ": " + esc(x.text) : "") + '</span>' : U().mdText(x.text || "Keine Ausgabe")) + '</div></details>').join("") : '<div class="hint">Noch kein Lauf.</div>';
     }, e => U().toast(e.message));
   }
 
@@ -137,6 +173,8 @@
     const d = t.dataset;
     if (t.hasAttribute("data-job-new")) { openEditor(null); return true; }
     if (d.jobEdit) { openEditor(d.jobEdit); return true; }
+    if (d.jobCopy) { openEditor(d.jobCopy, true); return true; }
+    if (d.jobDel) { del(t, d.jobDel, () => {}); return true; }
     if (d.jobRuns) { runsSheet(d.jobRuns); return true; }
     if (d.jobRun) { t.disabled = true; U().API.post("/api/jobs/" + encodeURIComponent(d.jobRun) + "/run").then(() => { U().toast("Gestartet, das Ergebnis kommt per Push"); load(); }, e => { U().toast(e.message); t.disabled = false; }); return true; }
     if (d.jobToggle) {
@@ -150,11 +188,9 @@
     if (d.jeffort) { readForm(); ed.effort = d.jeffort; paintEditor(); return true; }
     if (t.hasAttribute("data-jtg")) { readForm(); ed.telegram = !ed.telegram; paintEditor(); return true; }
     if (t.hasAttribute("data-jsave")) { save(); return true; }
-    if (t.hasAttribute("data-jdel")) {
-      if (Date.now() - delArmed > 4000) { delArmed = Date.now(); t.textContent = "Wirklich löschen?"; return true; }
-      U().API.del("/api/jobs/" + encodeURIComponent(ed.id)).then(() => { $("#sheetHost").innerHTML = ""; ed = null; U().toast("Gelöscht"); load(); }, e => U().toast(e.message));
-      return true;
-    }
+    if (t.hasAttribute("data-jopt")) { optimize(); return true; }
+    if (t.hasAttribute("data-jopt-undo")) { readForm(); ed.prompt = ed.promptBefore; ed.promptBefore = null; paintEditor(); return true; }
+    if (t.hasAttribute("data-jdel")) { del(t, ed.id, () => { $("#sheetHost").innerHTML = ""; ed = null; }); return true; }
     return false;
   }
   document.addEventListener("change", e => {

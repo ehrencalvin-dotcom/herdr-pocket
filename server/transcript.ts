@@ -235,8 +235,50 @@ export async function readTail(path: string, maxBytes = MAX_READ): Promise<strin
   return nl >= 0 ? t.slice(nl + 1) : "";
 }
 
+// Bilder (Screenshots, Videobilder) stehen als base64 im Verlauf, dazu Kopien ganzer API-Anfragen ("api-request-blob").
+// Das sind schnell Dutzende MB, die den eigentlichen Chat aus dem gelesenen Ende verdrängen. Für den Feed braucht es beides nicht.
+const BLOB_LINE = /^\{"type":"api-request-blob"/;
+const BASE64 = /"(data|base64)":"[A-Za-z0-9+/=]{1000,}"/g;
+export function slimLine(l: string): string | null {
+  if (!l.trim() || BLOB_LINE.test(l)) return null;
+  return l.length > 2000 ? l.replace(BASE64, '"$1":""') : l;
+}
+
+// Verlauf verschlankt lesen. JSONL wird nur angehängt: deshalb je Datei merken, bis wohin gelesen ist, und nur Neues nachlesen.
+const slimCache = new Map<string, { off: number; text: string }>();
+const CHUNK = 8 * 1024 * 1024;
+export async function readSlim(path: string, maxBytes = MAX_READ): Promise<string> {
+  const f = Bun.file(path);
+  const size = f.size;
+  let c = slimCache.get(path);
+  if (!c || size < c.off) c = { off: 0, text: "" };
+  let off = c.off;
+  const parts: string[] = [c.text];
+  let carry = "";
+  // Stückgrenzen können mitten in einem UTF-8-Zeichen liegen: fortlaufend dekodieren
+  const dec = new TextDecoder();
+  while (off < size) {
+    const end = Math.min(size, off + CHUNK);
+    const t = carry + dec.decode(new Uint8Array(await f.slice(off, end).arrayBuffer()), { stream: end < size });
+    off = end;
+    const nl = t.lastIndexOf("\n");
+    if (nl < 0) { carry = t; continue; }
+    carry = t.slice(nl + 1);
+    for (const l of t.slice(0, nl).split("\n")) { const s = slimLine(l); if (s !== null) parts.push(s + "\n"); }
+  }
+  let text = parts.join("");
+  if (text.length > maxBytes) {
+    const cut = text.slice(text.length - maxBytes);
+    const nl = cut.indexOf("\n");
+    text = nl >= 0 ? cut.slice(nl + 1) : "";
+  }
+  // Unvollständige letzte Zeile beim nächsten Mal neu lesen
+  slimCache.set(path, { off: size - Buffer.byteLength(carry), text });
+  return text;
+}
+
 export async function readSession(cwd: string, sessionId: string): Promise<SessionInfo | null> {
   const p = transcriptPath(cwd, sessionId);
   if (!(await Bun.file(p).exists())) return null;
-  try { return parseTranscript(await readTail(p)); } catch { return null; }
+  try { return parseTranscript(await readSlim(p)); } catch { return null; }
 }

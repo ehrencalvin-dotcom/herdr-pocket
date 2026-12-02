@@ -114,6 +114,9 @@
   let settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12 };
   let seenDone = store.get("seenDone", {});
   let drafts = store.get("drafts", {});
+  // Nachricht im Eingabefeld von Claude verbessern lassen: Modell wird gemerkt, Rückgängig je Agent
+  const OPT_MODELS = [["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]];
+  let optModel = store.get("optModel", "opus"), optBusy = null, optUndo = null;
   let armed = null, armT, toastT, undoT, undoFn = null, pending = [], cfgAgent = null;
   const draft = Object.assign({ mode: "auto", model: "opus", effort: "high" }, store.get("newDraft", {}));
 
@@ -906,6 +909,9 @@
         '<div class="composer gutter">' +
           '<div class="keys">' +
             (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '">' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
+            '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von Claude verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>' +
+            '<select class="optsel" data-optmodel aria-label="Modell zum Optimieren"' + (optBusy === a.id ? " disabled" : "") + '>' + OPT_MODELS.map(([k, l]) => '<option value="' + k + '"' + (optModel === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select>' +
+            (optUndo && optUndo.key === a.id && optBusy !== a.id ? '<button type="button" data-optimize-undo>↶ Rückgängig</button>' : "") +
             '<button type="button" data-key="Enter">⏎ Enter</button><button type="button" data-key="Esc">Esc</button><button type="button" data-key="/compact">/compact</button><button type="button" data-key="/clear">/clear</button>' +
             // Pfeile wirken nur im Terminal sichtbar (Verlauf, Menüs), im Chat passiert scheinbar nichts
             (state.view === "term" ? '<button type="button" data-key="↑">↑</button><button type="button" data-key="↓">↓</button>' : "") +
@@ -1008,7 +1014,7 @@
       '<div class="group" id="voiceGroup">' + voiceSetHTML() + '</div>' +
       '<div class="gh">Gespräch und Stimme</div>' +
       '<div class="group" id="ttsGroup">' + ttsSetHTML() + '</div>' +
-      '<div class="gh">Telegram (für Aufträge)</div>' +
+      '<div class="gh">Telegram</div>' +
       '<div class="group" id="tgGroup">' + tgSetHTML() + '</div>' +
       '<div class="gh">Anhänge</div>' +
       '<div class="group" id="storeGroup">' + storeSetHTML() + '</div>' +
@@ -1046,11 +1052,24 @@
   function tgSetHTML() {
     const v = integ.tg;
     if (!v) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const groups = v.groups || [];
     return '<div class="row col">' +
-      '<div class="lbl">Ergebnisse von Aufträgen per Telegram<small>' + (v.keyHint && v.chat ? "Eingerichtet, Bot " + esc(v.keyHint) : "Bot bei @BotFather anlegen, ihm einmal schreiben, dann Token und deine Chat-ID eintragen") + '</small></div>' +
+      '<div class="lbl">Bot<small>' + (v.keyHint ? "Eingerichtet, Bot " + esc(v.keyHint) : "Bot bei @BotFather anlegen und den Token hier eintragen") + '</small></div>' +
       field("gToken", "Bot-Token", "", ' type="password" placeholder="' + esc(v.keyHint ? "gespeichert: " + v.keyHint + ", leer lassen zum Behalten" : "123456789:ABC…") + '"') +
-      field("gChat", "Chat-ID", v.chat, ' inputmode="numeric" placeholder="z. B. 123456789"') +
-      '<div class="btnrow"><button type="button" class="btn primary" data-gsave>Speichern</button><button type="button" class="btn" data-gtest>Test senden</button></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-gsave>Token speichern</button></div>' +
+    '</div>' +
+    groups.map(g => {
+      const def = g.id === v.chat;
+      return '<div class="row tgrow"><div class="lbl">' + esc(g.title || "Ohne Namen") + (def ? ' <span class="tgdef">Standard</span>' : "") + '<small>' + esc(g.id) + (def ? " · allgemeine Benachrichtigungen und Aufträge ohne eigene Gruppe" : "") + '</small></div>' +
+        '<div class="btnrow">' + (def ? "" : '<button type="button" class="btn" data-gdef="' + esc(g.id) + '">Als Standard</button>') +
+        '<button type="button" class="btn" data-gtest="' + esc(g.id) + '">Test</button>' +
+        (g.title ? "" : '<button type="button" class="btn" data-gname="' + esc(g.id) + '">Namen holen</button>') +
+        '<button type="button" class="btn danger" data-gdel="' + esc(g.id) + '">Entfernen</button></div></div>';
+    }).join("") +
+    '<div class="row col">' +
+      '<div class="lbl">Gruppe hinzufügen<small>Bot in die Gruppe aufnehmen, dann die Chat-ID eintragen. Die steht z. B. in web.telegram.org in der Adresse der Gruppe (Zahl mit Minus).</small></div>' +
+      field("gNew", "Chat-ID", "", ' inputmode="numeric" placeholder="z. B. -5119708328" autocapitalize="off" spellcheck="false"') +
+      '<div class="btnrow"><button type="button" class="btn primary" data-gadd' + (v.keyHint ? "" : " disabled") + '>Hinzufügen</button></div>' +
     '</div>';
   }
   const mb = b => b >= 1e9 ? de(b / 1e9, 1) + " GB" : b >= 1e6 ? de(b / 1e6, 1) + " MB" : Math.round(b / 1e3) + " kB";
@@ -1125,10 +1144,24 @@
     if (t.hasAttribute("data-tsave")) { saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tclear")) { saveTtsSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-ttest")) { saveTtsSet().then(() => window.HerdrTalk && window.HerdrTalk.sample("Hallo, so klinge ich im Gespräch. Frag mich einfach, was dein Agent gerade macht.")).catch(e => toast(e.message)); return true; }
-    if (t.hasAttribute("data-gsave") || t.hasAttribute("data-gtest")) {
-      const body = { chat: val("gChat") }; const tk = val("gToken"); if (tk) body.token = tk;
-      const test = t.hasAttribute("data-gtest");
-      API.put("/api/settings/telegram", body).then(v => { integ.tg = v; paintInteg(); if (!test) toast("Gespeichert"); return test ? API.post("/api/settings/telegram/test").then(() => toast("Testnachricht gesendet")) : null; }).catch(e => toast(e.message));
+    const setTg = v => { integ.tg = v; paintInteg(); };
+    if (t.hasAttribute("data-gsave")) {
+      const tk = val("gToken"); if (!tk) { toast("Erst einen Token eintragen"); return true; }
+      API.put("/api/settings/telegram", { token: tk }).then(v => { setTg(v); toast("Gespeichert"); }).catch(e => toast(e.message));
+      return true;
+    }
+    if (t.hasAttribute("data-gadd") || t.dataset.gname) {
+      const id = t.dataset.gname || val("gNew"); if (!id) { toast("Chat-ID fehlt"); return true; }
+      const had = !t.dataset.gname && ((integ.tg && integ.tg.groups) || []).some(x => x.id === id);
+      t.disabled = true;
+      API.post("/api/settings/telegram/groups", { id }).then(v => { setTg(v); const g = (v.groups || []).find(x => x.id === id); toast("Die ID " + id + " ist die Gruppe „" + (g && g.title || id) + "“, " + (t.dataset.gname ? "Name aktualisiert" : had ? "sie war schon eingetragen" : "hinzugefügt")); }).catch(e => { t.disabled = false; toast(e.message); });
+      return true;
+    }
+    if (t.dataset.gdef) { API.put("/api/settings/telegram", { chat: t.dataset.gdef }).then(v => { setTg(v); toast("Standardgruppe geändert"); }).catch(e => toast(e.message)); return true; }
+    if (t.dataset.gtest) { API.post("/api/settings/telegram/test", { chat: t.dataset.gtest }).then(() => toast("Testnachricht gesendet")).catch(e => toast(e.message)); return true; }
+    if (t.dataset.gdel) {
+      if (t.dataset.armed !== "1") { t.dataset.armed = "1"; t.textContent = "Wirklich entfernen?"; setTimeout(() => { if (t.isConnected) { t.dataset.armed = ""; t.textContent = "Entfernen"; } }, 4000); return true; }
+      API.del("/api/settings/telegram/groups/" + encodeURIComponent(t.dataset.gdel)).then(v => { setTg(v); toast("Entfernt"); }).catch(e => toast(e.message));
       return true;
     }
     if (t.dataset.storeDays !== undefined) { API.put("/api/settings/storage", { days: Number(t.dataset.storeDays) }).then(v => { integ.store = v; paintInteg(); toast("Gespeichert"); }, e => toast(e.message)); return true; }
@@ -1574,7 +1607,24 @@
         if (v.startsWith("/")) { const id = state.agent; setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }
       }
       ta.value = ""; closeSlash(); delete drafts[key]; store.set("drafts", drafts); delete imgs[key]; store.set("imgs", imgs); autoGrow(ta);
+      if (optUndo && optUndo.key === key) { optUndo = null; renderMain(); }
     } catch (e) { toast(e.message); }
+  }
+  async function optimizeMsg() {
+    const ta = $("#msg"), key = state.agent, a = byId(key);
+    if (!ta || !a || state.shell || optBusy) return;
+    const before = ta.value;
+    if (!before.trim()) { toast("Erst eine Nachricht eintippen"); return; }
+    optBusy = key; renderMain();
+    try {
+      const r = await API.post("/api/optimize", { prompt: before, model: optModel, cwd: a.cwd });
+      const el = $("#msg");
+      if (state.agent === key && el && el.value === before) { el.value = r.prompt; autoGrow(el); }
+      else if (state.agent === key && el) { toast("Text wurde inzwischen geändert, Vorschlag verworfen"); return; }
+      drafts[key] = r.prompt; store.set("drafts", drafts);
+      optUndo = { key, text: before };
+    } catch (e) { toast(e.message); }
+    finally { optBusy = null; renderMain(); }
   }
   async function sendKey(label) {
     const id = state.shell || state.agent; if (!id) return;
@@ -1591,6 +1641,12 @@
     toast("Lege schlafen …");
     try { await API.post("/api/agents/" + enc(id) + "/sleep"); if (state.agent === id) goBack(); toast(a.project + " schläft, aufwecken unter „Schlafend“"); }
     catch (e) { toast(e.message); }
+  }
+  async function restartAgent(id, fresh) {
+    const a = byId(id); if (!a) return;
+    toast("Starte neu …");
+    try { await API.post("/api/agents/" + enc(id) + "/restart", { fresh }); toast(a.project + (fresh ? " startet mit neuer Sitzung" : " neu gestartet")); refreshState(); }
+    catch (e) { toast(e.message || "Neu starten ging nicht"); }
   }
   async function endAgent(id, keepShell) {
     const a = byId(id); if (!a) return;
@@ -1879,6 +1935,10 @@
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
         ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : []),
         ...(isClaude(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
+        ...(isClaude(a) ? [{ l: "Neu starten", act: () => confirmSheet("Claude neu starten?", "Beendet Claude in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt. Modell, Effort und Modus bleiben.", [
+          ...(a.sessionId ? [{ l: "Neu starten und Sitzung fortsetzen", kind: "primary", act: () => restartAgent(a.id, false) }] : []),
+          { l: "Neu starten mit neuer Sitzung", kind: a.sessionId ? undefined : "primary", act: () => restartAgent(a.id, true) },
+          { l: "Abbrechen" }]) }] : []),
         { l: "Agent beenden", kind: "danger", act: () => confirmSheet("Agent beenden?", "Claude wird beendet. Die Sitzung lässt sich später fortsetzen.", [
           { l: "Beenden, Shell offen lassen", kind: "primary", act: () => endAgent(a.id, true) },
           { l: "Beenden und Fenster schließen", kind: "danger", act: () => endAgent(a.id, false) },
@@ -1990,6 +2050,12 @@
     }
     if (t.hasAttribute("data-mic")) { dictate(t); return; }
     if (t.hasAttribute("data-send")) { send(); return; }
+    if (t.hasAttribute("data-optimize")) { optimizeMsg(); return; }
+    if (t.hasAttribute("data-optimize-undo")) {
+      const ta = $("#msg"), u = optUndo; optUndo = null;
+      if (ta && u && u.key === state.agent) { ta.value = u.text; autoGrow(ta); drafts[u.key] = u.text; store.set("drafts", drafts); }
+      renderMain(); return;
+    }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
       if (k === "quiet") settings.quiet = !settings.quiet; else settings.notify[k] = !settings.notify[k];
@@ -2262,6 +2328,7 @@
   // Aufgeklappte Erklärung beim Neuzeichnen offen lassen
   document.addEventListener("toggle", e => { const d = e.target; if (d && d.dataset && d.dataset.tipx) tipOpen[d.dataset.tipx] = d.open; }, true);
   document.addEventListener("change", e => {
+    if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { optModel = e.target.value; store.set("optModel", optModel); return; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }
   });

@@ -2,7 +2,7 @@ import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseCron, cronMatches, nextRun, describeCron, validateJob, jobPrompt, claudeArgs, parseResult, telegramChunks, sendTelegram, runMessage, JobStore, JobError } from "../server/jobs.ts";
+import { parseCron, cronMatches, nextRun, describeCron, validateJob, jobPrompt, claudeArgs, parseResult, silentNote, SILENT, telegramChunks, sendTelegram, mdToTelegram, runMessage, optimizePrompt, JobStore, JobError } from "../server/jobs.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "herdr-jobs-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -42,6 +42,9 @@ test("validateJob: Pflichtfelder, Ordner, Modell, Mail", () => {
   expect(() => validateJob({ ...ok, cwd: "/gibt/es/nicht" })).toThrow("Ordner");
   expect(() => validateJob({ ...ok, model: "gpt" })).toThrow("Modell");
   expect(() => validateJob({ ...ok, email: "kaputt" })).toThrow("E-Mail");
+  // mehrere Adressen: Komma, Semikolon oder Leerzeichen, wird einheitlich mit ", " gespeichert
+  expect(validateJob({ ...ok, email: " a@b.de; c@d.de,e@f.de  g@h.de ;" }).email).toBe("a@b.de, c@d.de, e@f.de, g@h.de");
+  expect(() => validateJob({ ...ok, email: "a@b.de; kaputt" })).toThrow("„kaputt“");
   // Teilupdate behält den Rest
   expect(validateJob({ enabled: false }, j)).toMatchObject({ id: j.id, name: "Morgen", enabled: false });
 });
@@ -50,6 +53,9 @@ test("Prompt und Aufruf: Mail-Anweisung nur mit Adresse, volle Rechte, Modell un
   const j = validateJob({ name: "M", prompt: "Tu was", cwd: dir, cron: "0 7 * * *", model: "haiku", effort: "low", email: "a@b.de" });
   expect(jobPrompt(j)).toContain("E-Mail an a@b.de");
   expect(jobPrompt({ ...j, email: "" })).not.toContain("E-Mail");
+  expect(jobPrompt({ ...j, email: "a@b.de, c@d.de" })).toContain("E-Mail an a@b.de, c@d.de (eine Mail mit allen als Empfänger");
+  expect(jobPrompt(j)).not.toContain("Telegram");
+  expect(jobPrompt({ ...j, telegram: true })).toContain("keine Tabellen");
   expect(claudeArgs(j).slice(0, 9)).toEqual(["claude", "-p", "--model", "haiku", "--effort", "low", "--permission-mode", "bypassPermissions", "--output-format"]);
   expect(parseResult('{"type":"result","result":"Fertig","total_cost_usd":0.12,"is_error":false}')).toEqual({ text: "Fertig", cost: 0.12, ok: true });
   expect(parseResult("kaputt").ok).toBe(false);
@@ -63,6 +69,84 @@ test("Telegram: lange Texte in Teilen, Fehler mit Beschreibung", async () => {
   expect(sent[0][0]).toBe("https://api.telegram.org/bot1:x/sendMessage");
   expect(sent[0][1]).toMatchObject({ chat_id: "42", text: "hallo" });
   await expect(sendTelegram("1:x", "42", "x", (async () => Response.json({ description: "chat not found" }, { status: 400 })) as any)).rejects.toThrow("chat not found");
+});
+
+test("Telegram: Markdown wird zu HTML, Tabellen zu Listenpunkten, Links zu kurzen Titeln", () => {
+  const md = [
+    "**Audio, TV-Empfang und Kleinkram:**",
+    "",
+    "| Artikel | Ort | Hinweis |",
+    "|---|---|---|",
+    "| [Radiowecker](https://www.kleinanzeigen.de/s-anzeige/radiowecker/3583647392-192-1202) | Erkelenz (7 km) | funktioniert |",
+    "| [Mini-Klimagerät](https://www.kleinanzeigen.de/s-anzeige/mini/3568100097-176-1210) | Waldfeucht | |",
+    "",
+    "## Weggelassen",
+    "- alles Defekte, z. B. <Fernseher> & Drucker",
+    "Siehe https://www.kleinanzeigen.de/s-anzeige/x/123 und `a<b`",
+  ].join("\n");
+  expect(mdToTelegram(md)).toBe([
+    "<b>Audio, TV-Empfang und Kleinkram:</b>",
+    "",
+    '• <a href="https://www.kleinanzeigen.de/s-anzeige/radiowecker/3583647392-192-1202">Radiowecker</a> · Erkelenz (7 km) · funktioniert',
+    '• <a href="https://www.kleinanzeigen.de/s-anzeige/mini/3568100097-176-1210">Mini-Klimagerät</a> · Waldfeucht',
+    "",
+    "<b>Weggelassen</b>",
+    "• alles Defekte, z. B. &lt;Fernseher&gt; &amp; Drucker",
+    'Siehe <a href="https://www.kleinanzeigen.de/s-anzeige/x/123">kleinanzeigen.de</a> und <code>a&lt;b</code>',
+  ].join("\n"));
+  expect(mdToTelegram("| A | B |\n|---|---|\n| eins | zwei |")).toBe("• <b>eins</b> · zwei");
+  expect(mdToTelegram("*kursiv* und **fett**")).toBe("<i>kursiv</i> und <b>fett</b>");
+});
+
+test("Telegram: HTML-Modus, bei Parse-Fehler derselbe Teil als reiner Text", async () => {
+  const sent: any[] = [];
+  await sendTelegram("1:x", "42", "**fett** [L](https://a.de/x)", (async (_u: string, o: any) => {
+    const b = JSON.parse(o.body); sent.push(b);
+    return b.parse_mode ? Response.json({ description: "Bad Request: can't parse entities" }, { status: 400 }) : Response.json({ ok: true });
+  }) as any);
+  expect(sent[0]).toMatchObject({ parse_mode: "HTML", text: '<b>fett</b> <a href="https://a.de/x">L</a>' });
+  expect(sent[1]).toMatchObject({ text: "fett L (https://a.de/x)" });
+  expect(sent[1].parse_mode).toBeUndefined();
+});
+
+test("Aufgabe optimieren: Modell wählbar, ohne Werkzeuge, kennt Zustellung, Fehler verständlich", async () => {
+  const seen: any[] = [];
+  const spawn = (async (cmd: string[], cwd: string) => { seen.push({ cmd, cwd }); return { code: 0, out: '{"type":"result","result":"  Neue Aufgabe\\n","is_error":false}', err: "" }; }) as any;
+  const j = { name: "Kleinanzeigen", prompt: "such radios", cwd: dir, email: "a@b.de", telegram: true };
+  expect(await optimizePrompt(spawn, j)).toBe("Neue Aufgabe");
+  const cmd: string[] = seen[0].cmd;
+  expect(cmd.slice(0, 4)).toEqual(["claude", "-p", "--model", "opus"]);
+  expect(cmd).toContain("--strict-mcp-config");
+  expect(cmd[cmd.indexOf("--tools") + 1]).toBe("");
+  const sys = cmd[cmd.indexOf("--system-prompt") + 1];
+  expect(sys).toContain("Gib nur die überarbeitete Aufgabe zurück");
+  const user = cmd[cmd.length - 1];
+  expect(user).toContain("such radios");
+  expect(user).toContain("Telegram");
+  expect(user).toContain("a@b.de");
+  expect(seen[0].cwd).toBe(dir);
+  await optimizePrompt(spawn, j, "haiku");
+  expect(seen[1].cmd[3]).toBe("haiku");
+  await expect(optimizePrompt(spawn, j, "gpt")).rejects.toThrow("Modell");
+  await expect(optimizePrompt(spawn, { ...j, prompt: " " })).rejects.toThrow("Aufgabe fehlt");
+  const bad = (async () => ({ code: 1, out: "", err: "Not logged in" })) as any;
+  await expect(optimizePrompt(bad, j)).rejects.toThrow("Not logged in");
+});
+
+test("Nachricht an einen Agenten optimieren: eigene Anweisung, Anhang-Marken bleiben", async () => {
+  const seen: any[] = [];
+  const spawn = (async (cmd: string[], cwd: string) => { seen.push({ cmd, cwd }); return { code: 0, out: '{"type":"result","result":"Bau den Login","is_error":false}', err: "" }; }) as any;
+  expect(await optimizePrompt(spawn, { prompt: "mach login [Bild 1]", cwd: dir }, "sonnet", "agent")).toBe("Bau den Login");
+  const cmd: string[] = seen[0].cmd;
+  expect(cmd[3]).toBe("sonnet");
+  const sys = cmd[cmd.indexOf("--system-prompt") + 1];
+  expect(sys).toContain("interaktiven Claude-Code-Agenten");
+  expect(sys).toContain("[Bild 1]");
+  expect(sys).not.toContain("geplante Aufträge");
+  const user = cmd[cmd.length - 1];
+  expect(user).toContain("mach login [Bild 1]");
+  expect(user).not.toContain("Ergebnis geht automatisch");
+  expect(seen[0].cwd).toBe(dir);
 });
 
 test("JobStore: anlegen, Lauf mit Zustellung, Verlauf, kein Doppelstart, tick zur passenden Minute", async () => {
@@ -101,4 +185,62 @@ test("JobStore: Fehler beim Lauf landen im Verlauf, Nachricht sagt es", async ()
   expect(r.ok).toBe(false);
   expect(r.error).toBe("boom");
   expect(runMessage(j, r)).toStartWith("⚠️ Kaputt");
+});
+
+test("Prompt nennt den letzten erfolgreichen Lauf und das Stichwort für nichts zu melden", () => {
+  const j = validateJob({ name: "M", prompt: "Tu was", cwd: dir, cron: "0 7 * * *" });
+  const at = Date.UTC(2026, 11, 1, 6, 0);
+  expect(jobPrompt(j, new Date(), at)).toContain("letzte erfolgreiche Lauf dieses Auftrags begann am");
+  expect(jobPrompt(j, new Date(), at)).toContain(new Date(at).toISOString());
+  expect(jobPrompt(j)).toContain("noch nie erfolgreich gelaufen");
+  expect(jobPrompt(j)).toContain(SILENT);
+  expect(claudeArgs(j, at).at(-1)).toContain(new Date(at).toISOString());
+  expect(jobPrompt(j)).toContain("niemals als KEINE_MELDUNG");
+  expect(silentNote("KEINE_MELDUNG")).toBe("");
+  expect(silentNote(" `KEINE_MELDUNG`: 14 Mails geprüft, keine braucht eine Antwort. ")).toBe("14 Mails geprüft, keine braucht eine Antwort.");
+  expect(silentNote("**KEINE_MELDUNG** (3 Anzeigen geprüft)")).toBe("3 Anzeigen geprüft");
+  // Leer ist verdächtig, nicht still; das Stichwort mitten im Text auch nicht
+  expect(silentNote("")).toBeNull();
+  expect(silentNote("Gmail ging nicht, daher KEINE_MELDUNG")).toBeNull();
+  expect(silentNote("2 Mails brauchen eine Antwort")).toBeNull();
+});
+
+test("JobStore: nichts zu melden heißt keine Zustellung; nächster Lauf bekommt den letzten erfolgreichen Zeitpunkt", async () => {
+  const prompts: string[] = [];
+  let out = '{"result":"KEINE_MELDUNG: 5 Mails geprüft","total_cost_usd":0.1}';
+  const delivered: string[] = [];
+  const s = new JobStore(join(dir, "silent"), async cmd => { prompts.push(cmd.at(-1)!); return { code: 0, out, err: "" }; }, async (_j, r) => { delivered.push(r.text); return ["telegram"]; });
+  const j = s.upsert({ name: "Still", prompt: "x", cwd: dir, cron: "0 7 * * *" });
+  const r1 = await s.run(j.id);
+  expect(r1).toMatchObject({ ok: true, silent: true, text: "5 Mails geprüft", delivered: [] });
+  expect(delivered).toEqual([]);
+  expect(prompts[0]).toContain("noch nie erfolgreich");
+  out = '{"result":"Eine Mail wartet","total_cost_usd":0.1}';
+  const r2 = await s.run(j.id);
+  expect(r2.silent).toBeUndefined();
+  expect(delivered).toEqual(["Eine Mail wartet"]);
+  expect(prompts[1]).toContain(new Date(r1.at).toISOString());
+  // Leere Antwort wird zugestellt (sieht nach Problem aus, nicht nach "nichts zu melden")
+  out = '{"result":"","total_cost_usd":0.1}';
+  expect((await s.run(j.id)).silent).toBeUndefined();
+  expect(delivered).toEqual(["Eine Mail wartet", ""]);
+  // Fehlgeschlagene Läufe zählen nicht als letzter Lauf
+  const s2 = new JobStore(join(dir, "silent2"), async () => ({ code: 1, out: "", err: "boom" }), async () => { delivered.push("fehler"); return []; });
+  const j2 = s2.upsert({ name: "Kaputt", prompt: "x", cwd: dir, cron: "0 7 * * *" });
+  expect((await s2.run(j2.id)).silent).toBeUndefined();
+  expect(delivered.at(-1)).toBe("fehler");
+});
+
+test("Auftrag mit eigener Telegram-Gruppe: wird geprüft, gespeichert und als HERDR_TELEGRAM_CHAT an den Lauf gegeben", async () => {
+  expect(() => validateJob({ name: "G", prompt: "x", cwd: dir, cron: "0 7 * * *", tgChat: "kaputt" })).toThrow("Telegram-Gruppe");
+  const envs: any[] = [];
+  const s = new JobStore(join(dir, "tg"), async (_c, _w, _t, env) => { envs.push(env); return { code: 0, out: '{"result":"ok"}', err: "" }; }, async () => [], () => {}, 1000, j => ({ HERDR_TELEGRAM_CHAT: j.tgChat || "-standard" }));
+  const j = s.upsert({ name: "G", prompt: "x", cwd: dir, cron: "0 7 * * *", tgChat: "-4200" });
+  expect(j.tgChat).toBe("-4200");
+  await s.run(j.id);
+  expect(envs[0]).toEqual({ HERDR_TELEGRAM_CHAT: "-4200" });
+  // Zurück auf Standard
+  expect(s.upsert({ tgChat: "" }, j.id).tgChat).toBe("");
+  await s.run(j.id);
+  expect(envs[1]).toEqual({ HERDR_TELEGRAM_CHAT: "-standard" });
 });

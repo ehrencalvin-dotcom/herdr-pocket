@@ -3,8 +3,25 @@ import { parseTip } from "./tip.ts";
 import { call as herdrCall, HerdrError } from "./herdr.ts";
 import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
+import { readFileSync, readdirSync } from "fs";
 
 type CallFn = (method: string, params: object, opts?: object) => Promise<any>;
+export type KillFn = (pane: string, signal: "SIGTERM" | "SIGKILL") => number;
+
+// Claude-Prozesse einer Pane finden: herdr gibt jedem Kind HERDR_PANE_ID mit. Nur die oberste Claude-Instanz
+// (Elternprozess ist kein claude), Kinder wie Subagents oder MCP-Server enden mit ihr.
+export function killPaneClaude(pane: string, signal: "SIGTERM" | "SIGKILL"): number {
+  const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
+  let n = 0;
+  for (const d of readdirSync("/proc")) {
+    if (!/^\d+$/.test(d) || read(`/proc/${d}/comm`).trim() !== "claude") continue;
+    if (!read(`/proc/${d}/environ`).split("\0").includes("HERDR_PANE_ID=" + pane)) continue;
+    const ppid = read(`/proc/${d}/stat`).replace(/^.*\) /, "").split(" ")[1];
+    if (ppid && read(`/proc/${ppid}/comm`).trim() === "claude") continue;
+    try { process.kill(+d, signal); n++; } catch {}
+  }
+  return n;
+}
 export type Mode = "default" | "acceptEdits" | "plan" | "auto";
 export type Cfg = { mode?: Mode; model?: string; effort?: string };
 
@@ -31,7 +48,7 @@ export function footerMode(screen: string): Mode | null {
 }
 
 export class Actions {
-  constructor(private callFn: CallFn = herdrCall, private snapshot: () => Snapshot, private waitMs = 400) {}
+  constructor(private callFn: CallFn = herdrCall, private snapshot: () => Snapshot, private waitMs = 400, private killFn: KillFn = killPaneClaude) {}
 
   private agent(pane: string): Agent {
     const a = this.snapshot().agents.find(x => x.id === pane);
@@ -331,6 +348,42 @@ export class Actions {
       await this.startIn(pane, info.cwd, args);
       return pane;
     })());
+  }
+
+  // Neu starten in derselben Pane: auch wenn Claude arbeitet, wartet oder hängt. Erst /exit (wenn er ruhig ist),
+  // dann zweimal Strg+C, zuletzt SIGTERM und SIGKILL. Danach --resume mit Modell, Effort und Modus von vorher,
+  // bei fresh eine neue Sitzung im selben Ordner mit denselben Einstellungen.
+  async restartAgent(pane: string, cfg: { model?: string | null; effort?: string | null; mode?: string | null } = {}, fresh = false) {
+    const a = this.agent(pane);
+    if (a.kind && a.kind !== "claude") throw new ActionError(400, "Neu starten geht nur bei Claude");
+    if (!fresh && !a.sessionId) throw new ActionError(409, "Sitzung unbekannt");
+    return this.wrap((async () => {
+      const mode = footerMode(await this.screen(pane).catch(() => "")) || (MODES.includes(cfg.mode as Mode) ? cfg.mode as Mode : undefined);
+      const model = [...MODELS].find(m => cfg.model && (cfg.model === m || cfg.model.includes("-" + m)));
+      const effort = cfg.effort && EFFORTS.has(cfg.effort) ? cfg.effort : undefined;
+      await this.stopHard(pane, a.status === "idle" || a.status === "done");
+      const args = this.args({ mode, model, effort });
+      await this.startIn(pane, a.cwd, fresh ? args : ["--resume", a.sessionId!, ...args]);
+      return pane;
+    })());
+  }
+  private async gone(pane: string, tries: number) {
+    for (let i = 0; i < tries; i++) {
+      await this.sleep(this.waitMs ? 250 : 0);
+      const p = await this.callFn("pane.get", { pane_id: pane }).catch(() => null);
+      if (!p || !(p.pane?.agent)) return true;
+    }
+    return false;
+  }
+  private async stopHard(pane: string, calm: boolean) {
+    if (calm) { try { await this.exitAgent(pane); return; } catch {} }
+    await this.callFn("pane.send_keys", { pane_id: pane, keys: ["ctrl+c"] }).catch(() => {});
+    await this.sleep(this.waitMs ? 300 : 0);
+    await this.callFn("pane.send_keys", { pane_id: pane, keys: ["ctrl+c"] }).catch(() => {});
+    if (await this.gone(pane, 12)) return;
+    if (this.killFn(pane, "SIGTERM") && await this.gone(pane, 12)) return;
+    this.killFn(pane, "SIGKILL");
+    if (!await this.gone(pane, 12)) throw new ActionError(504, "Claude ließ sich nicht beenden");
   }
 
   claudeHere(pane: string, cfg: Cfg) {

@@ -7,7 +7,8 @@ export type TipOption = { key: string; label: string };
 export type Tip = { tag: string; text: string; options: TipOption[] };
 export type TipInfo = { tag: string; line: string; explanation: string };
 
-const HEAD = /^✦\s+(.+?)\s+·\s+(.*\S)\s*$/;
+// Der Stern vor dem Kennzeichen blinkt: im ausgeschalteten Moment stehen dort zwei Leerzeichen
+const HEAD = /^(?:✦ |  )([A-Z][\w' ]{0,30}?)\s+·\s+(.*\S)\s*$/;
 const OPTS = /^\s*\d+:\s+\S/;
 const RULE = /^\s*[─━]{10,}\s*$/;
 

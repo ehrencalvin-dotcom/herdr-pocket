@@ -16,22 +16,58 @@ function saveKey(dir: string, name: string, key: string) {
 function clearKey(dir: string, name: string) { const p = join(dir, name + ".key"); if (existsSync(p)) unlinkSync(p); }
 
 // ---------- Telegram ----------
+// Ein Bot, mehrere Gruppen: "chat" ist die Standardgruppe (allgemeine Benachrichtigungen, Aufträge ohne eigene Gruppe),
+// "groups" die bekannten Gruppen mit Namen, damit man sie bei Aufträgen auswählen kann.
 export type Telegram = { token: string; chat: string };
+export type TgGroup = { id: string; title: string };
+type TgFile = { chat?: string; groups?: TgGroup[] };
+export const TG_CHAT_RE = /^(-?\d{3,20}|@[\w]{4,40})$/;
+const tgFile = (dir: string) => readJson<TgFile>("telegram.json", {}, dir);
+export function telegramToken(dir: string): string | null { return readKey(join(dir, "telegram.key")); }
 export function telegramOf(dir: string): Telegram | null {
-  const token = readKey(join(dir, "telegram.key")), chat = readJson<{ chat?: string }>("telegram.json", {}, dir).chat;
+  const token = telegramToken(dir), chat = tgFile(dir).chat;
   return token && chat ? { token, chat } : null;
 }
+// Ältere Einrichtung kennt nur "chat": die steht dann ohne Namen mit in der Liste
+export function telegramGroups(dir: string): TgGroup[] {
+  const f = tgFile(dir), g = [...(f.groups || [])];
+  if (f.chat && !g.some(x => x.id === f.chat)) g.unshift({ id: f.chat, title: "" });
+  return g;
+}
 export function telegramView(dir: string) {
-  const token = readKey(join(dir, "telegram.key"));
-  return { chat: readJson<{ chat?: string }>("telegram.json", {}, dir).chat || "", keyHint: token ? keyHint(token) : null };
+  const token = telegramToken(dir);
+  return { chat: tgFile(dir).chat || "", groups: telegramGroups(dir), keyHint: token ? keyHint(token) : null };
 }
 export function saveTelegram(dir: string, b: { chat?: unknown; token?: unknown; clearKey?: unknown }) {
-  const chat = String(b.chat ?? "").trim();
-  if (chat && !/^(-?\d{3,20}|@[\w]{4,40})$/.test(chat)) throw new IntegError("Chat-ID ist eine Zahl (bei Gruppen mit Minus) oder @kanalname");
+  const f = tgFile(dir);
+  const chat = b.chat === undefined ? f.chat || "" : String(b.chat ?? "").trim();
+  if (chat && !TG_CHAT_RE.test(chat)) throw new IntegError("Chat-ID ist eine Zahl (bei Gruppen mit Minus) oder @kanalname");
   const token = String(b.token ?? "").trim();
   if (token && !/^\d{5,15}:[\w-]{20,60}$/.test(token)) throw new IntegError("Bot-Token sieht anders aus (123456:ABC…)");
-  writeJson("telegram.json", { chat }, dir);
+  const groups = telegramGroups(dir);
+  if (chat && !groups.some(x => x.id === chat)) groups.push({ id: chat, title: "" });
+  writeJson("telegram.json", { ...f, chat, groups }, dir);
   if (b.clearKey) clearKey(dir, "telegram"); else if (token) saveKey(dir, "telegram", token);
+}
+// Gruppe aufnehmen oder Namen auffrischen; die erste wird automatisch Standard
+export function saveTelegramGroup(dir: string, g: TgGroup) {
+  if (!TG_CHAT_RE.test(g.id)) throw new IntegError("Chat-ID ist eine Zahl (bei Gruppen mit Minus) oder @kanalname");
+  const f = tgFile(dir), list = telegramGroups(dir);
+  const i = list.findIndex(x => x.id === g.id);
+  if (i >= 0) list[i] = g; else list.push(g);
+  writeJson("telegram.json", { ...f, chat: f.chat || g.id, groups: list }, dir);
+}
+export function removeTelegramGroup(dir: string, id: string) {
+  const f = tgFile(dir), list = telegramGroups(dir).filter(x => x.id !== id);
+  writeJson("telegram.json", { ...f, chat: f.chat === id ? list[0]?.id || "" : f.chat || "", groups: list }, dir);
+}
+// Name der Gruppe über den Bot: klappt nur, wenn der Bot Mitglied ist, prüft also gleich die Einrichtung
+export async function telegramChatTitle(token: string, id: string, fetchFn: typeof fetch = fetch): Promise<string> {
+  const r = await fetchFn("https://api.telegram.org/bot" + token + "/getChat?chat_id=" + encodeURIComponent(id)).catch(() => null);
+  const d: any = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !d.ok) throw new IntegError("Gruppe nicht gefunden oder der Bot ist dort nicht Mitglied" + (d.description ? " (" + d.description + ")" : ""));
+  const c = d.result || {};
+  return String(c.title || [c.first_name, c.last_name].filter(Boolean).join(" ") || c.username || id);
 }
 
 // ---------- Stimme (OpenAI-kompatibles /audio/speech) ----------

@@ -19,9 +19,9 @@ import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
-import { JobStore, JobError, sendTelegram, runMessage, type Spawn } from "./jobs.ts";
+import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spawn } from "./jobs.ts";
 import { matchRoute } from "./route.ts";
-import { IntegError, telegramOf, telegramView, saveTelegram, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
+import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
 import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
@@ -98,17 +98,19 @@ const runCleanup = () => { try { const n = cleanOld(UPLOAD_DIR, IMG_DIR, cleanup
 setTimeout(runCleanup, 60_000); setInterval(runCleanup, 3600_000);
 
 // Geplante Aufträge: claude -p im Ordner des Auftrags, Ergebnis per Telegram und Push
-const jobSpawn: Spawn = (cmd, cwd, timeoutMs) => exec(cmd, { cwd, timeoutMs });
+const jobSpawn: Spawn = (cmd, cwd, timeoutMs, env) => exec(cmd, { cwd, timeoutMs, env });
+// Gruppe des Auftrags, sonst die Standardgruppe
+const jobChat = (j: { tgChat?: string }) => j.tgChat || telegramOf(STATE_DIR)?.chat || "";
 const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
   const done: string[] = [];
   if (j.telegram) {
-    const t = telegramOf(STATE_DIR);
-    if (!t) throw new Error("Telegram ist nicht eingerichtet");
-    await sendTelegram(t.token, t.chat, runMessage(j, r)); done.push("telegram");
+    const token = telegramToken(STATE_DIR), chat = jobChat(j);
+    if (!token || !chat) throw new Error("Telegram ist nicht eingerichtet");
+    await sendTelegram(token, chat, runMessage(j, r)); done.push("telegram");
   }
   try { await pushHub.notifyAll({ title: (r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ") + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
   return done;
-}, () => broadcastJobs());
+}, () => broadcastJobs(), undefined, (j): Record<string, string> => { const c = jobChat(j); return c ? { HERDR_TELEGRAM_CHAT: c } : {}; });
 setInterval(() => jobs.tick(), 30_000);
 function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
 
@@ -245,12 +247,18 @@ setInterval(async () => {
 
 // Verläufe beobachten: geänderte Datei heißt neuer Feed
 const lastMtime = new Map<string, number>();
+const lastSid = new Map<string, string>();
 setInterval(() => {
   const um = (() => { try { return statSync(join(STATE_DIR, "usage.json")).mtimeMs; } catch { return 0; } })();
   if (um !== usageMtime) { usageMtime = um; scheduleState(); }
   const tm = tipMtimeNow();
   if (tm !== tipMtime) { const first = tipMtime < 0; tipMtime = tm; if (!first) { scheduleState(); for (const a of poller.snapshot.agents) broadcast({ type: "feed", pane: a.id }); } }
   for (const a of poller.snapshot.agents) {
+    // Neustart oder /clear: herdr meldet kurz keine Sitzung. Kommt sie wieder, ohne dass der Verlauf sich ändert
+    // (claude --resume schreibt erst mit der nächsten Nachricht), müssen Chat und Kopfzeile trotzdem neu laden.
+    const sid = a.sessionId || "";
+    if (lastSid.has(a.id) && lastSid.get(a.id) !== sid) { broadcast({ type: "feed", pane: a.id }); scheduleState(); }
+    lastSid.set(a.id, sid);
     const m = mtimeOf(a);
     if (m && lastMtime.get(a.id) !== m) {
       const first = !lastMtime.has(a.id);
@@ -488,6 +496,16 @@ async function route(req: Request, url: URL): Promise<Response> {
     undo.set(token, { info, exp: Date.now() + 120000 });
     return json({ undo: token });
   }
+  // Hart neu starten: dieselbe Sitzung fortsetzen (fresh: neue Sitzung), Modell, Effort und Modus wie vorher
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/restart$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const fresh = !!(await body()).fresh;
+    const i = await session(a);
+    await actions.restartAgent(a.id, { model: cfgOf(a.sessionId, i, "model") || i?.model, effort: cfgOf(a.sessionId, i, "effort") || i?.effort, mode: i?.mode }, fresh);
+    activity.add({ s: "end", pane: a.id, project: a.project, w: fresh ? "Neu gestartet (neue Sitzung)" : "Neu gestartet", d: a.title });
+    sessions.delete(a.id); scheduleState();
+    return json({ pane: a.id });
+  }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/sleep$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     if (a.status === "working" || a.status === "blocked") return fail(409, "Der Agent arbeitet gerade oder wartet auf dich");
@@ -611,15 +629,39 @@ async function route(req: Request, url: URL): Promise<Response> {
     try { saveTelegram(STATE_DIR, await body()); } catch (e) { if (e instanceof IntegError) return fail(400, e.message); throw e; }
     return json(telegramView(STATE_DIR));
   }
+  // Gruppe aufnehmen: Name kommt vom Bot (getChat), das prüft zugleich, ob der Bot dort Mitglied ist
+  if (req.method === "POST" && p === "/api/settings/telegram/groups") {
+    const id = String((await body()).id || "").trim();
+    const token = telegramToken(STATE_DIR); if (!token) return fail(400, "Erst den Bot-Token speichern");
+    if (!TG_CHAT_RE.test(id)) return fail(400, "Chat-ID ist eine Zahl (bei Gruppen mit Minus) oder @kanalname");
+    try { saveTelegramGroup(STATE_DIR, { id, title: await telegramChatTitle(token, id) }); } catch (e) { if (e instanceof IntegError) return fail(400, e.message); throw e; }
+    return json(telegramView(STATE_DIR));
+  }
+  if (req.method === "DELETE" && (r = m(/^\/api\/settings\/telegram\/groups\/([^/]+)$/))) {
+    const id = decodeURIComponent(r[1]);
+    const used = jobs.jobs.filter(j => j.tgChat === id).map(j => j.name);
+    if (used.length) return fail(409, "Wird noch von Aufträgen genutzt: " + used.join(", "));
+    removeTelegramGroup(STATE_DIR, id);
+    return json(telegramView(STATE_DIR));
+  }
   if (req.method === "POST" && p === "/api/settings/telegram/test") {
-    const t = telegramOf(STATE_DIR); if (!t) return fail(400, "Erst Bot-Token und Chat-ID speichern");
-    try { await sendTelegram(t.token, t.chat, "herdr: Testnachricht, Telegram funktioniert."); return json({ ok: true }); }
+    const token = telegramToken(STATE_DIR), chat = String((await body()).chat || "") || telegramOf(STATE_DIR)?.chat;
+    if (!token || !chat) return fail(400, "Erst Bot-Token und eine Gruppe speichern");
+    try { await sendTelegram(token, chat, "herdr: Testnachricht, Telegram funktioniert."); return json({ ok: true }); }
     catch (e: any) { return fail(502, e?.message || String(e)); }
   }
   // ---------- Aufträge ----------
-  if (req.method === "GET" && p === "/api/jobs") return json({ jobs: jobs.view(), telegram: !!telegramOf(STATE_DIR) });
+  if (req.method === "GET" && p === "/api/jobs") return json({ jobs: jobs.view(), telegram: !!telegramToken(STATE_DIR) && telegramGroups(STATE_DIR).length > 0, tgGroups: telegramGroups(STATE_DIR), tgDefault: telegramOf(STATE_DIR)?.chat || "" });
   if (req.method === "POST" && p === "/api/jobs") {
     try { return json(jobs.upsert(await body())); } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
+  }
+  if (req.method === "POST" && p === "/api/optimize") {
+    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, b.model || "opus", "agent") }); }
+    catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
+  }
+  if (req.method === "POST" && p === "/api/jobs/optimize") {
+    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, b, b.optModel || "opus") }); }
+    catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if ((r = m(/^\/api\/jobs\/([\w-]+)(\/run|\/runs)?$/))) {
     try {
