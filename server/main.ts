@@ -127,6 +127,21 @@ const activity = new Activity();
 let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
 if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
+// Gesendete "!"-Zeilen aus Codeblöcken: Sitzung|Zeile -> Zeitpunkt, damit jedes Gerät "Gesendet" anzeigt
+const RUNSENT_MAX = 500;
+let runSent: Record<string, number> = readJson("runsent.json", {});
+const runSentKey = (a: Agent, line: string) => (a.sessionId || a.id) + "|" + line;
+function markRunSent(a: Agent, line: string) {
+  runSent[runSentKey(a, line)] = Date.now();
+  const ks = Object.keys(runSent).sort((x, y) => runSent[y] - runSent[x]);
+  for (const k of ks.slice(RUNSENT_MAX)) delete runSent[k];
+  writeJson("runsent.json", runSent);
+}
+function runSentOf(a: Agent): Record<string, number> {
+  const pre = (a.sessionId || a.id) + "|", out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(runSent)) if (k.startsWith(pre)) out[k.slice(pre.length)] = v;
+  return out;
+}
 let seen: Record<string, number> = readJson("seen.json", {});
 // Schlafende Agents: beendet, um RAM zu sparen, mit einem Tipp wieder aufzuwecken (siehe sleep.ts)
 let sleeping: Sleeper[] = readJson("sleeping.json", []);
@@ -400,7 +415,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     // MCP-Anmeldung im Terminal: als Karte mit sauberem Link und Feld für die Adresse aus dem Browser
     const auth = a.status === "working" || a.status === "blocked" ? parseAuth(visible) : null;
     // Maßgeblich ist das Terminal: steht dort kein Tipp mehr (z. B. nach "Dismiss"), gibt es keine Karte, auch wenn die Plugin-Datei noch hinterherhinkt
-    return json({ feed: i?.feed.slice(-300) ?? [], screen, dialog, tip: tipInfoNow && tipScreen ? { ...tipInfoNow, options: tipScreen.options } : null, auth,
+    return json({ feed: i?.feed.slice(-300) ?? [], screen, dialog, runsent: runSentOf(a), tip: tipInfoNow && tipScreen ? { ...tipInfoNow, options: tipScreen.options } : null, auth,
       // Sonstiges offenes Menü im Terminal (z. B. /mcp): im Chat zeigen, sonst sieht man es nur im Terminal
       panel: !auth && !tipScreen && !dialog ? parsePanel(visible, a.kind === "claude") : null,
       // Statuszeile beim Arbeiten (Dauer, Tokens), damit man sieht, dass wirklich noch etwas passiert
@@ -444,8 +459,14 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
     const text = String(b.text || "").trim(); if (!text) return fail(400, "Leere Nachricht");
-    if (a.status === "working" && !b.now) { queue.push(a.id, text); scheduleState(); return json({ queued: true }); }
-    await actions.sendPrompt(a.id, text); return json({ ok: true });
+    if (a.status === "working" && !b.now) {
+      queue.push(a.id, text); scheduleState();
+      if (b.runline) { markRunSent(a, text); broadcast({ type: "feed", pane: a.id }); }
+      return json({ queued: true });
+    }
+    await actions.sendPrompt(a.id, text);
+    if (b.runline) { markRunSent(a, text); broadcast({ type: "feed", pane: a.id }); }
+    return json({ ok: true });
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/dropped$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");

@@ -18,6 +18,7 @@ const STATE = {
 const VOICE = { baseUrl: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo", language: "de", keyHint: "gsk_…1234", keySource: "dienst" };
 const BSTAT = { container: { state: "running", since: "2026-11-23T03:00:40Z" }, cdp: { ok: true, browser: "Chrome/158.0.1" }, mcp: { connected: true, status: "Connected", version: "0.0.84", cdp: "http://127.0.0.1:9222", outputDir: "/home/alex/.cache/playwright-mcp" }, latest: "0.0.86" };
 let srv: any;
+let runsentMock: Record<string, number> = {};   // was der Server als gesendet kennt (geräteübergreifend)
 beforeAll(() => {
   srv = Bun.serve({
     port: 0, hostname: "127.0.0.1",
@@ -31,6 +32,7 @@ beforeAll(() => {
       const body = req.method === "GET" ? null : await req.json().catch(() => null);
       calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body });
       const J = (d: any) => Response.json(d);
+      if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname === "/api/brief") return J(BRIEF);
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
       if (u.pathname.endsWith("/git")) return J(GIT);
@@ -78,7 +80,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/feed") && withPanel) return J({ feed: [{ t: "user", v: "Hallo" }], screen: null, dialog: null, tip: null, auth: null, panel: { text: "Manage MCP servers\n❯ 1. higgsfield", footer: "↑↓ to navigate · Enter to confirm · Esc to cancel" } });
       if (u.pathname.endsWith("/feed") && withAuth) return J({ feed: [{ t: "user", v: "Hallo" }], screen: null, dialog: null, tip: null, auth: { server: "higgsfield", url: "https://example.ai/oauth?a=1&redirect_uri=http%3A%2F%2Flocalhost%3A5%2Fcallback", paste: true } });
       if (u.pathname.endsWith("/feed") && withTip) return J({ feed: [{ t: "user", v: "Hallo" }], screen: null, dialog: null, tip: tipNow });
-      if (u.pathname.endsWith("/feed")) return J({ feed: [{ t: "user", v: "Hallo" }, { t: "user", v: "Schau Bild: /home/alex/bilder/herdr-app-2026-11-20T08-15-14-439Z.png und /tmp/ab/x.JPG an" }, { t: "text", v: "Antwort" }, { t: "text", v: "Bitte so:\n1. Anmelden:\n   ```\n   ! codex login --device-auth\n   ```\n2. Fertig. Und `inline` bleibt. Link: https://auth.openai.com/codex/device?x=1&y=2. Format `x-safari-https://a.b/c` und **https://fett.example/x** und \"https://q.example/z\".\n```\nzeile eins\nzeile <zwei>\n```" }, { t: "text", v: "Übersicht:\n| Name | Wert |\n|---|:-:|\n| eins | **fett** |\n| zwei <b> | 2 |\nEnde." }], screen: null, dialog: DIALOG });
+      if (u.pathname.endsWith("/feed")) return J({ feed: [{ t: "user", v: "Hallo" }, { t: "user", v: "Schau Bild: /home/alex/bilder/herdr-app-2026-11-20T08-15-14-439Z.png und /tmp/ab/x.JPG an" }, { t: "text", v: "Antwort" }, { t: "text", v: "Bitte so:\n1. Anmelden:\n   ```\n   ! codex login --device-auth\n   ```\n2. Fertig. Und `inline` bleibt. Link: https://auth.openai.com/codex/device?x=1&y=2. Format `x-safari-https://a.b/c` und **https://fett.example/x** und \"https://q.example/z\".\n```\nzeile eins\nzeile <zwei>\n```" }, { t: "text", v: "Übersicht:\n| Name | Wert |\n|---|:-:|\n| eins | **fett** |\n| zwei <b> | 2 |\nEnde." }], screen: null, dialog: DIALOG, runsent: { ...runsentMock } });
       return J({ ok: true });
     },
   });
@@ -311,8 +313,25 @@ test("Codeblöcke: Kasten mit Kopieren, einzelne !-Zeile mit Senden-Knopf, der g
   calls.length = 0;
   (d.querySelector(".feed [data-runline]") as any).click();
   await new Promise(r => setTimeout(r, 30));
-  expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body).toEqual({ text: "! codex login --device-auth" });
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body).toEqual({ text: "! codex login --device-auth", runline: true });
+  // Danach steht am Knopf, dass und wann gesendet wurde; ein Tippen schickt nichts, erst das zweite
+  const sent = d.querySelector(".feed [data-runline]") as any;
+  expect(sent.dataset.sent).toBe("1");
+  expect(sent.textContent).toMatch(/^✓ Gesendet \d\d:\d\d$/);
+  calls.length = 0;
+  sent.click(); await new Promise(r => setTimeout(r, 30));
+  expect(calls.some(c => c.p === "/api/agents/w1:p2/prompt")).toBe(false);
+  expect(sent.textContent).toBe("Nochmal senden?");
+  sent.click(); await new Promise(r => setTimeout(r, 30));
+  expect(calls.filter(c => c.p === "/api/agents/w1:p2/prompt").length).toBe(1);
   await w.happyDOM.abort(); w.close();
+  // Ein anderes Gerät (frisches Fenster ohne lokalen Speicher) sieht es auch, weil der Server es mitliefert
+  const w2 = await boot();
+  (w2.document.querySelector('[data-agent="w1:p2"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect((w2.document.querySelector(".feed [data-runline]") as any).textContent).toContain("✓ Gesendet");
+  runsentMock = {};
+  await w2.happyDOM.abort(); w2.close();
 });
 
 test("Links im Antworttext sind anklickbar und öffnen in neuem Tab", async () => {

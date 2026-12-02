@@ -472,6 +472,8 @@ input, textarea, select { font-size: 16px !important; }
 .codeblock { margin: 0; padding: 10px 12px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .codewrap .cbtns { display: flex; gap: 6px; justify-content: flex-end; padding: 6px 8px; border-top: 1px solid var(--line); }
 .codewrap .cbtns .btn { padding: 6px 12px; font-size: 13px; }
+.codewrap .cbtns .btn.sent { color: var(--muted); border-style: dashed; }
+.codewrap .cbtns .btn.sent.armed { color: #fff; background: #d14343; border-color: transparent; border-style: solid; }
 .msg-text a, .tipcard a { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
 /* Eingabezeile nie breiter als der Platz: Rasterspalte darf schrumpfen */
 .composer { grid-template-columns: minmax(0, 1fr); }

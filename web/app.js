@@ -30,6 +30,20 @@
     flush();
     return out.join("");
   }
+  // Senden-Knopf einer "!"-Zeile: nach dem Senden steht dort, wann (der Server merkt es sich je Sitzung, also auf
+  // jedem Gerät); nochmal senden nur mit zweitem Tippen
+  const runSentAt = line => { const f = feeds[state.agent]; return (f && f.runsent && f.runsent[line]) || 0; };
+  function markRunSent(line) { const f = feeds[state.agent]; if (f) (f.runsent = f.runsent || {})[line] = Date.now(); }
+  function sentLabel(ts) {
+    const d = new Date(ts), hm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    return "✓ Gesendet " + (new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) + " " + hm);
+  }
+  function runBtnHTML(line) {
+    const ts = runSentAt(line);
+    return ts
+      ? '<button type="button" class="btn sent" data-runline="' + esc(line) + '" data-sent="1" title="Gesendet am ' + esc(new Date(ts).toLocaleString("de-DE")) + ', nochmal senden mit zweitem Tippen">' + sentLabel(ts) + '</button>'
+      : '<button type="button" class="btn primary" data-runline="' + esc(line) + '">Senden</button>';
+  }
   // Antworttext mit Codeblöcken (```): eigener Kasten mit Kopieren; eine einzelne "!"-Zeile bekommt einen Senden-Knopf
   const FENCE = /^([ \t]*)```[^\n]*\n([\s\S]*?)\n[ \t]*```[ \t]*$/gm;
   function mdText(s) {
@@ -41,7 +55,7 @@
       const code = m[2].split("\n").map(l => l.slice(Math.min(ind, l.length - l.trimStart().length))).join("\n");
       const one = code.trim(), run = !one.includes("\n") && /^!\s*\S/.test(one);
       out += '<div class="codewrap"><pre class="codeblock"><code>' + esc(code) + '</code></pre><div class="cbtns">' +
-        (run ? '<button type="button" class="btn primary" data-runline="' + esc(one) + '">Senden</button>' : "") +
+        (run ? runBtnHTML(one) : "") +
         '<button type="button" class="btn" data-copy="' + esc(code) + '">Kopieren</button></div></div>';
       last = FENCE.lastIndex;
     }
@@ -2034,8 +2048,18 @@
       return;
     }
     if (t.dataset.runline) {
-      const id = state.agent; if (!id) return;
-      act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: t.dataset.runline }), "Gesendet: " + t.dataset.runline.slice(0, 40)).catch(() => {});
+      const id = state.agent, line = t.dataset.runline; if (!id || t.disabled) return;
+      const again = t.dataset.sent === "1";
+      if (again && t.dataset.armed !== "1") {
+        const was = t.textContent;
+        t.dataset.armed = "1"; t.classList.add("armed"); t.textContent = "Nochmal senden?";
+        setTimeout(() => { if (t.isConnected && t.dataset.armed === "1") { t.dataset.armed = ""; t.classList.remove("armed"); t.textContent = was; } }, 4000);
+        return;
+      }
+      t.disabled = true; t.dataset.armed = ""; t.classList.remove("armed"); t.textContent = "Sende …";
+      act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: line, runline: true }), (again ? "Erneut gesendet: " : "Gesendet: ") + line.slice(0, 40))
+        .then(() => { markRunSent(line); document.querySelectorAll(".feed [data-runline]").forEach(b => { if (b.dataset.runline === line) b.outerHTML = runBtnHTML(line); }); })
+        .catch(() => { if (t.isConnected) t.outerHTML = runBtnHTML(line); });
       return;
     }
     if (t.dataset.copy != null) {
