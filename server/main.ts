@@ -1,6 +1,7 @@
 // herdr App: HTTP-API, WebSocket und statische Dateien.
 import { DialogWatch } from "./dialogwatch.ts";
 import { usageView, limitAlerts } from "./usage.ts";
+import { cleanSnippets } from "./snippets.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
 import { versionPage } from "./assets.ts";
@@ -1254,6 +1255,11 @@ async function route(req: Request, url: URL): Promise<Response> {
     await costIndex.refresh();
     const r2 = costIndex.report(days);
     return json({ ...r2, bySession: r2.bySession.map(s => ({ ...s, pane: poller.snapshot.agents.find(a => a.sessionId === s.sessionId)?.id ?? null, sleeping: sleeping.some(x => x.sessionId === s.sessionId) })) });
+  }
+  if (req.method === "GET" && p === "/api/snippets") return json({ snippets: cleanSnippets(readJson("snippets.json", [])) });
+  if (req.method === "PUT" && p === "/api/snippets") {
+    const snippets = cleanSnippets((await body()).snippets);
+    writeJson("snippets.json", snippets); return json({ snippets });
   }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
   if (req.method === "GET" && p === "/api/settings") return json(settings);
