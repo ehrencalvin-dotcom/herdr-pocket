@@ -21,10 +21,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
+      - name: Werkzeuge, die die App nutzt (Suche braucht ripgrep)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep shellcheck >/dev/null
       - run: bun install --frozen-lockfile
       - run: bun test
       - name: Shell-Skripte prüfen
@@ -38,7 +40,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: install.sh mit allen Bausteinen, Update, Abwählen

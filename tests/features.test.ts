@@ -23,7 +23,7 @@ test("features.json hat Vorrang, unbekannte Agents fallen weg, ohne Agent bleibt
   expect(loadFeatures(s, h, () => null).mail).toBe(false);
 });
 
-import { saveFeatures, answersState, setAnswers, usageState, setUsage } from "../server/features.ts";
+import { saveFeatures, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "../server/features.ts";
 import { readFileSync, mkdirSync, existsSync, statSync } from "fs";
 
 test("saveFeatures: übernimmt nur gültige Werte, mindestens ein Agent, Datei 600", () => {
@@ -35,23 +35,47 @@ test("saveFeatures: übernimmt nur gültige Werte, mindestens ein Agent, Datei 6
   expect(loadFeatures(s, h, () => "/bin/x").telegram).toBe(false);
 });
 
-test("Antwortknöpfe: Block setzen und spurlos entfernen, von Hand eingetragene Regel bleibt unberührt", () => {
+test("Antwortknöpfe: Block in jede Agent-Datei setzen und spurlos entfernen, von Hand eingetragene Regel bleibt", () => {
   const { h } = dirs();
   const rule = join(import.meta.dir, "..", "install", "claude-md", "antworten.md");
   mkdirSync(join(h, ".claude"));
-  const md = join(h, ".claude", "CLAUDE.md");
+  const md = join(h, ".claude", "CLAUDE.md"), cx = join(h, ".codex", "AGENTS.md"), oc = join(h, ".config", "opencode", "AGENTS.md");
   writeFileSync(md, "# Regeln\n\nEtwas.\n");
-  expect(answersState(h)).toBe("aus");
-  setAnswers(h, true, rule);
-  expect(answersState(h)).toBe("an");
+  const all = ["claude", "codex", "opencode"];
+  expect(answersState(h, all).state).toBe("aus");
+  setAnswers(h, all, true, rule);
+  expect(answersState(h, all)).toEqual({ state: "an", agents: { claude: "an", codex: "an", opencode: "an" } });
   expect(readFileSync(md, "utf8")).toContain("<!-- herdr-pocket:antworten:start -->\n## Rückfragen");
+  expect(readFileSync(cx, "utf8").startsWith("<!-- herdr-pocket:antworten:start -->")).toBe(true);
   expect(existsSync(md + ".bak-herdr-pocket")).toBe(true);
-  setAnswers(h, true, rule);
-  setAnswers(h, false, rule);
+  setAnswers(h, all, true, rule);
+  setAnswers(h, all, false, rule);
   expect(readFileSync(md, "utf8")).toBe("# Regeln\n\nEtwas.\n");
+  expect(readFileSync(oc, "utf8")).toBe("");
+  // nur Claude von Hand: Codex bekommt die Regel trotzdem, Claude bleibt unberührt
   writeFileSync(md, "## Rückfragen mit Antwortknöpfen abschließen\nvon Hand\n");
-  expect(answersState(h)).toBe("eigen");
-  expect(() => setAnswers(h, false, rule)).toThrow("von Hand");
+  expect(answersState(h, ["claude", "codex"])).toEqual({ state: "teil", agents: { claude: "eigen", codex: "aus" } });
+  setAnswers(h, ["claude", "codex"], true, rule);
+  expect(readFileSync(md, "utf8")).toBe("## Rückfragen mit Antwortknöpfen abschließen\nvon Hand\n");
+  expect(answersState(h, ["claude", "codex"]).state).toBe("an");
+  expect(() => setAnswers(h, ["claude"], false, rule)).toThrow("von Hand");
+  // Agent abgeschaltet: seine Datei verliert die Regel
+  setAnswers(h, ["claude", "opencode"], true, rule);
+  expect(readFileSync(cx, "utf8")).not.toContain("herdr-pocket:antworten");
+  expect(readFileSync(oc, "utf8")).toContain("herdr-pocket:antworten");
+});
+
+test("Tipps-Plugin: enabledPlugins setzen, andere Plugins bleiben", () => {
+  const { h } = dirs();
+  mkdirSync(join(h, ".claude"));
+  const p = join(h, ".claude", "settings.json");
+  writeFileSync(p, JSON.stringify({ enabledPlugins: { "x@y": true } }));
+  expect(tipsState(h)).toBe(false);
+  setTips(h, true);
+  expect(JSON.parse(readFileSync(p, "utf8")).enabledPlugins).toEqual({ "x@y": true, "cc-plugin-you-should-know@builtin": true });
+  expect(tipsState(h)).toBe(true);
+  setTips(h, false);
+  expect(tipsState(h)).toBe(false);
 });
 
 test("Abo-Anzeige: Statuszeile setzen und entfernen, fremde und kaputte Datei bleiben", () => {

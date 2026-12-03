@@ -1155,7 +1155,8 @@
       row("mail", "E-Mail für Aufträge", a.mailMcp ? "Versand über den Gmail-MCP-Server" : "kein Gmail-MCP-Server in Claude Code gefunden", f.mail, true) +
       row("search", "Suche in allen Verläufen", a.rg ? "über ripgrep" : "ripgrep fehlt", f.search, a.rg || f.search) +
       row("gh", "Pull Requests und CI", a.gh ? "über die GitHub CLI" : "GitHub CLI fehlt", f.gh, a.gh || f.gh) +
-      row("answers", "Antwortknöpfe", v.answers === "eigen" ? "Regel steht von Hand in ~/.claude/CLAUDE.md" : "Regel in ~/.claude/CLAUDE.md, gilt für neu gestartete Sitzungen", v.answers !== "aus", v.answers !== "eigen") +
+      row("answers", "Antwortknöpfe", answersSub(v.answers), v.answers.state !== "aus", Object.values(v.answers.agents).some(x => x !== "eigen")) +
+      (a.claude && f.kinds.includes("claude") ? row("tips", "Tipps in Claude Code", "Plugin „You should know“ mit „Wusste ich schon“", v.tips, true) : "") +
       row("usage", "Abo-Anzeige im Kopf", v.usage === "fremd" ? "es gibt schon eine andere Statuszeile in ~/.claude/settings.json" : "Statuszeile in ~/.claude/settings.json", v.usage === "an", v.usage !== "fremd");
   }
   // Update aus GitHub: Stand, neue Commits, Testergebnis, ein Knopf. Punkt am Tab Einstellungen, wenn es losgehen kann.
@@ -1200,6 +1201,12 @@
       }
       location.reload();
     } catch (e) { updApplying = false; toast(e.message || "Update ging nicht"); loadUpd(); }
+  }
+  // Antwortknöpfe je Agent: in welcher globalen Anweisungsdatei die Regel steht
+  const RULE_PATH = { claude: "~/.claude/CLAUDE.md", codex: "~/.codex/AGENTS.md", opencode: "~/.config/opencode/AGENTS.md" };
+  function answersSub(x) {
+    const parts = Object.entries(x.agents).map(([k, st]) => (KIND_CHIP[k] || k) + ": " + (st === "eigen" ? "von Hand" : st === "an" ? "an" : "aus"));
+    return "Regel in " + Object.keys(x.agents).map(k => RULE_PATH[k] || k).join(", ") + (parts.length > 1 || x.state !== "aus" ? " (" + parts.join(", ") + ")" : "") + ". Gilt für neu gestartete Sitzungen";
   }
   function saveFeat(patch) {
     API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg(); refreshState(); toast("Gespeichert"); })

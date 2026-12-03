@@ -110,10 +110,11 @@ if [ -f "$CONF" ] && [ -s "$STATE/features.json" ] && command -v jq >/dev/null; 
   [ "$(fj '.localModel | type')" = string ] && LOCAL_MODEL=$(fj .localModel)
   TELEGRAM=$(yn "$(fj .telegram)" "${TELEGRAM:-}"); MAIL=$(yn "$(fj .mail)" "${MAIL:-}")
   SEARCH=$(yn "$(fj .search)" "${SEARCH:-}"); GH=$(yn "$(fj .gh)" "${GH:-}")
-  grep -q '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md" 2>/dev/null && ANSWERS=j || { [ "${ANSWERS:-}" = j ] && ANSWERS=n; }
+  grep -qs '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md" "$HOME/.config/opencode/AGENTS.md" && ANSWERS=j || { [ "${ANSWERS:-}" = j ] && ANSWERS=n; }
+  [ -s "$HOME/.claude/settings.json" ] && { [ "$(jq -r '.enabledPlugins["cc-plugin-you-should-know@builtin"] // false' "$HOME/.claude/settings.json")" = true ] && TIPS=j || { [ "${TIPS:-}" = j ] && TIPS=n; }; }
   [ -s "$HOME/.claude/settings.json" ] && { jq -r '.statusLine.command // ""' "$HOME/.claude/settings.json" | grep -q usage-statusline.sh && USAGE=j || { [ "${USAGE:-}" = j ] && USAGE=n; }; }
 fi
-PREV_BROWSER=${BROWSER:-n}; PREV_FIREWALL=${FIREWALL:-n}; PREV_ANSWERS=${ANSWERS:-n}; PREV_USAGE=${USAGE:-n}
+PREV_BROWSER=${BROWSER:-n}; PREV_FIREWALL=${FIREWALL:-n}; PREV_ANSWERS=${ANSWERS:-n}; PREV_USAGE=${USAGE:-n}; PREV_TIPS=${TIPS:-n}
 
 printf '%sInstallationsassistent herdr-pocket%s\n' "$B" "$N"
 [ -f "$CONF" ] && echo "Vorgaben aus dem letzten Lauf: $CONF"
@@ -154,7 +155,8 @@ yesno VOICE "Sprachnachrichten über Groq Whisper (sonst Diktat des Handys)" n
 on VOICE && secret GROQ_NEW "Groq-API-Key"
 yesno TELEGRAM "Telegram für Ergebnisse von Aufträgen (Bot-Token und Chat in den Einstellungen der App)" n
 yesno MAIL "E-Mail für Aufträge (braucht einen Gmail-MCP-Server in Claude Code)" n
-on AG_CLAUDE && yesno ANSWERS "Antwortknöpfe: Regel in ~/.claude/CLAUDE.md eintragen" j || ANSWERS=${ANSWERS:-n}
+yesno ANSWERS "Antwortknöpfe: Regel in die globale Anweisungsdatei jedes gewählten Agents eintragen" j
+on AG_CLAUDE && yesno TIPS "Tipps in Claude Code (Plugin „You should know“ mit „Wusste ich schon“)" j || TIPS=${TIPS:-n}
 on AG_CLAUDE && yesno USAGE "Abo-Anzeige im Kopf der App (Statuszeile in ~/.claude/settings.json)" j || USAGE=${USAGE:-n}
 yesno GH "GitHub CLI für Pull Requests und CI" j
 yesno SEARCH "Suche über alle Verläufe (ripgrep)" j
@@ -166,7 +168,7 @@ else FIREWALL=n; fi
 # Antworten speichern (ohne Schlüssel)
 {
   echo "# herdr-pocket install.sh, $(date -Iseconds)"
-  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS USAGE GH SEARCH FIREWALL FW_FROM; do
+  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS USAGE GH SEARCH FIREWALL FW_FROM; do
     printf '%s=%q\n' "$v" "${!v:-}"
   done
 } | write_if_changed "$CONF" 600 && ok "Antworten gespeichert: $CONF" || true
@@ -265,9 +267,10 @@ esac
 
 # ---------- Wählbare Bausteine ----------
 step "Wählbare Bausteine"
-md_block() { # md_block name datei|"" : Block in ~/.claude/CLAUDE.md setzen oder entfernen
-  local name=$1 src=$2 f="$HOME/.claude/CLAUDE.md" s="<!-- herdr-pocket:$1:start -->" e="<!-- herdr-pocket:$1:end -->" tmp
-  mkdir -p "$HOME/.claude"; touch "$f"; tmp=$(mktemp)
+md_block() { # md_block name quelle|"" [ziel] : markierten Block in eine Anweisungsdatei setzen oder entfernen
+  local name=$1 src=$2 f="${3:-$HOME/.claude/CLAUDE.md}" s="<!-- herdr-pocket:$1:start -->" e="<!-- herdr-pocket:$1:end -->" tmp
+  [ -z "$src" ] && ! grep -qsF "$s" "$f" && return 1   # nichts zu entfernen: Datei nicht anfassen
+  mkdir -p "$(dirname "$f")"; touch "$f"; tmp=$(mktemp)
   awk -v s="$s" -v e="$e" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$f" > "$tmp"
   sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp"   # Leerzeilen am Ende weg, sonst wachsen sie bei jedem Lauf
   if [ -n "$src" ]; then
@@ -277,9 +280,25 @@ md_block() { # md_block name datei|"" : Block in ~/.claude/CLAUDE.md setzen oder
   cp "$f" "$f.bak-herdr-pocket"; mv "$tmp" "$f"; return 0
 }
 
+# Globale Anweisungsdatei je Agent: dort stehen die Regeln für Antwortknöpfe und Browser
+rule_file() { case $1 in claude) echo "$HOME/.claude/CLAUDE.md" ;; codex) echo "${CODEX_HOME:-$HOME/.codex}/AGENTS.md" ;; opencode) echo "$HOME/.config/opencode/AGENTS.md" ;; esac; }
+agent_on() { case $1 in claude) on AG_CLAUDE ;; codex) on AG_CODEX ;; opencode) on AG_OPENCODE ;; esac; }
+rules() { # rules name quelle|"" bedingung : Regel bei jedem gewählten Agent setzen, sonst entfernen
+  local name=$1 src=$2 want=$3 a f
+  for a in claude codex opencode; do
+    f=$(rule_file $a)
+    if [ "$want" = j ] && agent_on $a; then
+      # von Hand eingetragene Antwortknöpfe-Regel (ohne Markierung) nicht doppeln
+      if [ "$name" = antworten ] && [ -f "$f" ] && ! grep -q "herdr-pocket:antworten:start" "$f" && grep -q '```antworten' "$f"; then ok "$name-Regel steht schon von Hand in $f"; continue; fi
+      md_block "$name" "$src" "$f" && ok "$name-Regel in $f" || ok "$name-Regel aktuell in $f"
+    else
+      md_block "$name" "" "$f" && ok "$name-Regel aus $f entfernt" || true
+    fi
+  done
+}
+
 # Antwortknöpfe
-if on ANSWERS; then md_block antworten "$APP/install/claude-md/antworten.md" && ok "Antwortknöpfe-Regel in ~/.claude/CLAUDE.md" || ok "Antwortknöpfe-Regel aktuell"
-elif [ "$PREV_ANSWERS" = j ]; then md_block antworten "" && ok "Antwortknöpfe-Regel entfernt" || true; fi
+rules antworten "$APP/install/claude-md/antworten.md" "${ANSWERS:-n}"
 
 # Abo-Anzeige
 SL_CMD="sh $APP/bin/usage-statusline.sh"
@@ -292,6 +311,15 @@ if on USAGE; then
   else cp "$SETTINGS" "$SETTINGS.bak-herdr-pocket"; jq --arg c "$SL_CMD" '.statusLine = {type: "command", command: $c}' "$SETTINGS.bak-herdr-pocket" > "$SETTINGS"; ok "Statuszeile eingetragen"; fi
 elif [ "$PREV_USAGE" = j ] && [ -s "$SETTINGS" ] && [ "$(jq -r '.statusLine.command // empty' "$SETTINGS")" = "$SL_CMD" ]; then
   cp "$SETTINGS" "$SETTINGS.bak-herdr-pocket"; jq 'del(.statusLine)' "$SETTINGS.bak-herdr-pocket" > "$SETTINGS"; ok "Statuszeile entfernt"
+fi
+
+# Tipps in Claude Code (eingebautes Plugin "You should know")
+TIPS_PLUGIN="cc-plugin-you-should-know@builtin"
+if on AG_CLAUDE && { on TIPS || [ "${PREV_TIPS:-n}" = j ]; }; then
+  mkdir -p "$HOME/.claude"; [ -s "$SETTINGS" ] || echo '{}' > "$SETTINGS"
+  want=false; on TIPS && want=true
+  if [ "$(jq -r --arg p "$TIPS_PLUGIN" '.enabledPlugins[$p] // false' "$SETTINGS")" = "$want" ]; then ok "Tipps-Plugin aktuell ($want)"
+  else cp "$SETTINGS" "$SETTINGS.bak-herdr-pocket"; jq --arg p "$TIPS_PLUGIN" --argjson v "$want" '.enabledPlugins[$p] = $v' "$SETTINGS.bak-herdr-pocket" > "$SETTINGS"; ok "Tipps-Plugin: $want"; fi
 fi
 
 # GitHub CLI
@@ -322,6 +350,56 @@ if on MAIL; then
   if [ -s "$HOME/.claude.json" ] && jq -e '.mcpServers // {} | keys | map(test("gmail|google"; "i")) | any' "$HOME/.claude.json" >/dev/null 2>&1; then ok "Gmail-MCP gefunden"
   else TODO+=("E-Mail für Aufträge: einen Gmail-MCP-Server in Claude Code eintragen (claude mcp add --scope user ...)"); fi
 fi
+
+# Browser-MCP (Playwright über den DevTools-Port) für jeden gewählten Agent eintragen oder entfernen
+MCP_PKG="@playwright/mcp@$PLAYWRIGHT_MCP"
+MCP_ARGS=(-y "$MCP_PKG" --cdp-endpoint http://127.0.0.1:9222 --output-dir "$HOME/.cache/playwright-mcp")
+toml_block() { # toml_block datei inhalt|"" : markierten Block in einer TOML-Datei setzen oder entfernen
+  local f=$1 body=$2 s="# herdr-pocket:browser:start" e="# herdr-pocket:browser:end" tmp
+  [ -z "$body" ] && ! grep -qsF "$s" "$f" && return 1
+  mkdir -p "$(dirname "$f")"; touch "$f"; tmp=$(mktemp)
+  awk -v s="$s" -v e="$e" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$f" > "$tmp"
+  sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp"
+  [ -n "$body" ] && { [ -s "$tmp" ] && echo; echo "$s"; printf '%s\n' "$body"; echo "$e"; } >> "$tmp"
+  if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
+  cp "$f" "$f.bak-herdr-pocket"; mv "$tmp" "$f"; return 0
+}
+mcp_browser() { # mcp_browser on|off
+  local mode=$1 f
+  # Claude Code
+  if have claude; then
+    if [ "$mode" = on ] && on AG_CLAUDE; then
+      if claude mcp get browser 2>/dev/null | grep -q "$MCP_PKG"; then ok "Claude: MCP-Server browser aktuell"
+      else
+        claude mcp remove --scope user browser >/dev/null 2>&1 || true
+        mkdir -p "$HOME/.cache/playwright-mcp"
+        claude mcp add --scope user browser -- npx "${MCP_ARGS[@]}" >/dev/null && ok "Claude: MCP-Server browser eingetragen"
+      fi
+    else claude mcp remove --scope user browser >/dev/null 2>&1 && ok "Claude: MCP-Server browser entfernt" || true; fi
+  fi
+  # Codex: ~/.codex/config.toml, Tabelle [mcp_servers.browser]
+  f="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  if [ "$mode" = on ] && on AG_CODEX; then
+    if [ -f "$f" ] && grep -q '^\[mcp_servers\.browser\]' "$f" && ! grep -q '# herdr-pocket:browser:start' "$f"; then warn "Codex: $f hat schon einen eigenen Eintrag [mcp_servers.browser], nicht verändert"
+    else
+      args=$(printf '"%s", ' "${MCP_ARGS[@]}"); args="[${args%, }]"
+      toml_block "$f" "$(printf '[mcp_servers.browser]\ncommand = "npx"\nargs = %s' "$args")" && ok "Codex: MCP-Server browser eingetragen" || ok "Codex: MCP-Server browser aktuell"
+    fi
+  else toml_block "$f" "" && ok "Codex: MCP-Server browser entfernt" || true; fi
+  # opencode: ~/.config/opencode/opencode.json, Eintrag mcp.browser
+  f="$HOME/.config/opencode/opencode.json"
+  if [ "$mode" = on ] && on AG_OPENCODE; then
+    mkdir -p "$(dirname "$f")"; [ -s "$f" ] || echo '{"$schema": "https://opencode.ai/config.json"}' > "$f"
+    if ! jq -e . "$f" >/dev/null 2>&1; then warn "opencode: $f ist kein reines JSON (Kommentare?), MCP-Server browser bitte von Hand eintragen"
+    else
+      new=$(jq --argjson c "$(printf '%s\n' npx "${MCP_ARGS[@]}" | jq -R . | jq -s .)" '.mcp.browser = {type: "local", command: $c, enabled: true}' "$f")
+      if [ "$new" = "$(jq . "$f")" ]; then ok "opencode: MCP-Server browser aktuell"
+      else cp "$f" "$f.bak-herdr-pocket"; printf '%s\n' "$new" > "$f"; ok "opencode: MCP-Server browser eingetragen"; fi
+    fi
+  elif [ -s "$f" ] && jq -e '.mcp.browser' "$f" >/dev/null 2>&1; then
+    cp "$f" "$f.bak-herdr-pocket"; jq 'del(.mcp.browser)' "$f.bak-herdr-pocket" > "$f"; ok "opencode: MCP-Server browser entfernt"
+  fi
+}
 
 # Browser
 if on BROWSER; then
@@ -383,22 +461,14 @@ services:
       - seccomp:unconfined
 EOF
   need_sudo; sudo docker compose -f "$BROWSER_DIR/compose.yaml" up -d >/dev/null 2>&1 && ok "Chrome-Container läuft (nur 127.0.0.1:7684 und :9222)" || warn "Chrome-Container startet nicht: sudo docker compose -f $BROWSER_DIR/compose.yaml up"
-  if on AG_CLAUDE && have claude; then
-    want="@playwright/mcp@$PLAYWRIGHT_MCP"
-    if claude mcp get browser 2>/dev/null | grep -q "$want"; then ok "MCP-Server browser aktuell"
-    else
-      claude mcp remove --scope user browser >/dev/null 2>&1 || true
-      mkdir -p "$HOME/.cache/playwright-mcp"
-      claude mcp add --scope user browser -- npx -y "$want" --cdp-endpoint http://127.0.0.1:9222 --output-dir "$HOME/.cache/playwright-mcp" >/dev/null && ok "MCP-Server browser eingetragen"
-    fi
-    md_block browser "$APP/install/claude-md/browser.md" && ok "Browser-Regel in ~/.claude/CLAUDE.md" || true
-  fi
+  mcp_browser on
+  rules browser "$APP/install/claude-md/browser.md" j
   ENV_LINES+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:7684")
   TODO+=("Im Tab Browser der App einmal bei den Seiten anmelden, die die Agents nutzen sollen")
 elif [ "$PREV_BROWSER" = j ]; then
   have docker && [ -f "$BROWSER_DIR/compose.yaml" ] && { need_sudo; sudo docker compose -f "$BROWSER_DIR/compose.yaml" down >/dev/null 2>&1 && ok "Chrome-Container gestoppt (Profil bleibt in $BROWSER_DIR)"; }
-  have claude && claude mcp remove --scope user browser >/dev/null 2>&1 && ok "MCP-Server browser entfernt" || true
-  md_block browser "" && ok "Browser-Regel entfernt" || true
+  mcp_browser off
+  rules browser "" n
 fi
 
 # Firewall

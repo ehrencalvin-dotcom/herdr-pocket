@@ -2,7 +2,7 @@
 // Grundlage: features.json im Zustandsordner (schreibt der Installationsassistent install.sh), sonst Erkennung beim Start.
 // Ein Wert in der Datei hat immer Vorrang vor der Erkennung.
 import { readFileSync, writeFileSync, renameSync, chmodSync, existsSync, copyFileSync, mkdirSync } from "fs";
-import { join } from "path";
+import { join, dirname } from "path";
 
 export type Features = {
   kinds: string[];        // startbare Agents: claude, codex, opencode
@@ -68,32 +68,73 @@ function writeAtomic(path: string, text: string) {
   writeFileSync(tmp, text, { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, path);
 }
 
-// ---------- Einstellungen von Claude Code, die die App braucht ----------
-// Antwortknöpfe: Regel als markierter Block in ~/.claude/CLAUDE.md (gleiche Markierung wie install.sh).
-// "eigen" = die Regel steht ohne Markierung drin (von Hand), dann nicht anfassen.
+// ---------- Einstellungen der Agents, die die App braucht ----------
+// Regeln (Antwortknöpfe, Browser) stehen als markierter Block in der globalen Anweisungsdatei jedes Agents
+// (gleiche Markierung wie install.sh). "eigen" = die Regel steht ohne Markierung drin (von Hand), dann nicht anfassen.
+export const RULE_FILES: Record<string, (home: string) => string> = {
+  claude: h => join(h, ".claude", "CLAUDE.md"),
+  codex: h => join(process.env.CODEX_HOME || join(h, ".codex"), "AGENTS.md"),
+  opencode: h => join(h, ".config", "opencode", "AGENTS.md"),
+};
 const MARK = (n: string) => ["<!-- herdr-pocket:" + n + ":start -->", "<!-- herdr-pocket:" + n + ":end -->"];
 const ANSWERS_HEAD = "## Rückfragen mit Antwortknöpfen abschließen";
 const readText = (p: string) => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
 function backup(p: string) { if (existsSync(p)) copyFileSync(p, p + ".bak-herdr-pocket"); }
 
-export function answersState(home: string): "an" | "aus" | "eigen" {
-  const t = readText(join(home, ".claude", "CLAUDE.md"));
+type BlockState = "an" | "aus" | "eigen";
+function answersIn(path: string): BlockState {
+  const t = readText(path);
   if (t.includes(MARK("antworten")[0])) return "an";
   return t.includes(ANSWERS_HEAD) || t.includes("```antworten") ? "eigen" : "aus";
 }
-export function setAnswers(home: string, on: boolean, ruleFile: string): void {
-  const st = answersState(home);
-  if (st === "eigen") throw new Error("Die Regel steht ohne Markierung in ~/.claude/CLAUDE.md, bitte dort von Hand ändern");
-  const p = join(home, ".claude", "CLAUDE.md"), [s, e] = MARK("antworten");
-  let t = readText(p);
+// Block setzen (rule = Inhalt) oder entfernen (rule = null); Leerzeilen am Ende normalisiert, damit nichts wächst
+export function setBlock(path: string, name: string, rule: string | null): void {
+  const [s, e] = MARK(name);
+  let t = readText(path);
   const i = t.indexOf(s), j = t.indexOf(e);
   if (i >= 0 && j > i) t = t.slice(0, i) + t.slice(j + e.length + (t[j + e.length] === "\n" ? 1 : 0));
   t = t.replace(/\s+$/, "");
-  if (on) t = (t ? t + "\n\n" : "") + s + "\n" + readFileSync(ruleFile, "utf8").replace(/\s+$/, "") + "\n" + e;
-  t += "\n";
-  if (t === readText(p)) return;
+  if (rule !== null) t = (t ? t + "\n\n" : "") + s + "\n" + rule.replace(/\s+$/, "") + "\n" + e;
+  if (t) t += "\n";
+  if (t === readText(path)) return;
+  if (!t && !existsSync(path)) return;
+  mkdirSync(dirname(path), { recursive: true }); backup(path);
+  writeFileSync(path, t);
+}
+
+export type AnswersInfo = { state: "an" | "aus" | "teil"; agents: Record<string, BlockState> };
+// Über alle eingeschalteten Agents: an = überall (von Hand zählt mit), teil = nur bei manchen
+export function answersState(home: string, agents: string[]): AnswersInfo {
+  const per: Record<string, BlockState> = {};
+  for (const a of agents) if (RULE_FILES[a]) per[a] = answersIn(RULE_FILES[a](home));
+  const on = Object.values(per).filter(v => v !== "aus").length;
+  return { state: !on ? "aus" : on === Object.keys(per).length ? "an" : "teil", agents: per };
+}
+// Regel bei den eingeschalteten Agents setzen (oder entfernen), bei allen anderen entfernen. Von Hand Eingetragenes bleibt.
+export function setAnswers(home: string, agents: string[], on: boolean, ruleFile: string): void {
+  const cur = answersState(home, agents).agents;
+  if (!on && Object.keys(cur).length && Object.values(cur).every(v => v === "eigen")) throw new Error("Die Regel steht von Hand in den Anweisungsdateien, bitte dort ändern");
+  const rule = on ? readFileSync(ruleFile, "utf8") : null;
+  for (const a of Object.keys(RULE_FILES)) {
+    const f = RULE_FILES[a](home);
+    if (answersIn(f) === "eigen") continue;
+    setBlock(f, "antworten", agents.includes(a) ? rule : null);
+  }
+}
+
+// ~/.claude/settings.json sicher ändern: kaputtes JSON nie überschreiben, vorher sichern
+function editClaudeSettings(home: string, fn: (j: Record<string, any>) => void): void {
+  const p = join(home, ".claude", "settings.json");
+  let j: Record<string, any> = {};
+  if (existsSync(p)) {
+    try { j = JSON.parse(readFileSync(p, "utf8")); } catch { throw new Error("~/.claude/settings.json ist kein gültiges JSON, bitte erst reparieren"); }
+    if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("~/.claude/settings.json hat ein unerwartetes Format");
+  }
+  const before = JSON.stringify(j);
+  fn(j);
+  if (JSON.stringify(j) === before) return;
   mkdirSync(join(home, ".claude"), { recursive: true }); backup(p);
-  writeFileSync(p, t);
+  writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
 }
 
 // Abo-Anzeige: statusLine in ~/.claude/settings.json ruft bin/usage-statusline.sh auf. "fremd" = andere Statuszeile.
@@ -106,13 +147,17 @@ export function setUsage(home: string, on: boolean, cmd: string): void {
   const st = usageState(home);
   if (st === "fremd") throw new Error("Es gibt schon eine andere Statuszeile in ~/.claude/settings.json, die bleibt unangetastet");
   if ((st === "an") === on) return;
-  const p = join(home, ".claude", "settings.json");
-  let j: Record<string, any> = {};
-  if (existsSync(p)) {
-    try { j = JSON.parse(readFileSync(p, "utf8")); } catch { throw new Error("~/.claude/settings.json ist kein gültiges JSON, bitte erst reparieren"); }
-    if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("~/.claude/settings.json hat ein unerwartetes Format");
-  }
-  if (on) j.statusLine = { type: "command", command: cmd }; else delete j.statusLine;
-  mkdirSync(join(home, ".claude"), { recursive: true }); backup(p);
-  writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+  editClaudeSettings(home, j => { if (on) j.statusLine = { type: "command", command: cmd }; else delete j.statusLine; });
+}
+
+// Tipps in Claude Code: eingebautes Plugin "You should know", ein- und ausgeschaltet über enabledPlugins
+export const TIPS_PLUGIN = "cc-plugin-you-should-know@builtin";
+export function tipsState(home: string): boolean {
+  return readObj(join(home, ".claude", "settings.json")).enabledPlugins?.[TIPS_PLUGIN] === true;
+}
+export function setTips(home: string, on: boolean): void {
+  editClaudeSettings(home, j => {
+    j.enabledPlugins = j.enabledPlugins && typeof j.enabledPlugins === "object" ? j.enabledPlugins : {};
+    j.enabledPlugins[TIPS_PLUGIN] = on;
+  });
 }

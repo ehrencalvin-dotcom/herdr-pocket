@@ -60,6 +60,7 @@ VOICE=j
 TELEGRAM=j
 MAIL=j
 ANSWERS=j
+TIPS=j
 USAGE=j
 GH=j
 SEARCH=j
@@ -91,6 +92,11 @@ check "features.json Rechte 600" sh -c "[ \$(stat -c %a '$F') = 600 ]"
 check "Zustand per API: Bausteine" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.features.kinds | length == 3'"
 check "Antwortknöpfe-Regel in CLAUDE.md" grep -q '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md"
 check "Browser-Regel in CLAUDE.md" grep -q '<!-- herdr-pocket:browser:start -->' "$HOME/.claude/CLAUDE.md"
+for f in "$HOME/.codex/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"; do
+  check "Antwortknöpfe-Regel in $f" grep -q '<!-- herdr-pocket:antworten:start -->' "$f"
+  check "Browser-Regel in $f" grep -q '<!-- herdr-pocket:browser:start -->' "$f"
+done
+check "Tipps-Plugin eingeschaltet" jq -e '.enabledPlugins["cc-plugin-you-should-know@builtin"] == true' "$HOME/.claude/settings.json"
 check "Statuszeile eingetragen" jq -e '.statusLine.command | test("usage-statusline.sh")' "$HOME/.claude/settings.json"
 check "Groq-Key gespeichert (600)" sh -c "[ \$(stat -c %a '$STATE/groq.key') = 600 ]"
 check "Unit nutzt den Groq-Key" grep -q HERDR_APP_GROQ_KEY_FILE "$HOME/.config/systemd/user/$UNIT"
@@ -99,7 +105,9 @@ check "Chrome-Container läuft" sh -c "sudo docker ps --format '{{.Names}}' | gr
 check "Browser über die App erreichbar" wait_for 240 curl -fsS -m 5 "$BASE/api/health/browser"
 check "DevTools-Port nur lokal" sh -c "sudo docker port browser | grep -v '127.0.0.1' | wc -l | grep -qx 0"
 check "MCP-Server browser in Claude Code" sh -c "claude mcp get browser 2>&1 | grep -q '@playwright/mcp'"
-check "Einstellungen Funktionen per API" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/settings/features | jq -e '.answers == \"an\" and .usage == \"an\" and .avail.browser'"
+check "MCP-Server browser in Codex" sh -c "codex mcp list 2>&1 | grep -E '^browser +npx'"
+check "MCP-Server browser in opencode" jq -e '.mcp.browser.command | index("--cdp-endpoint")' "$HOME/.config/opencode/opencode.json"
+check "Einstellungen Funktionen per API" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/settings/features | jq -e '.answers.state == \"an\" and .usage == \"an\" and .tips and .avail.browser'"
 
 section "Prüfen: Shell-Agent über die App"
 P=$(api POST /api/agents '{"project":"e2e","shell":true,"newSpace":"e2e"}' | jq -r .pane || true)
@@ -139,8 +147,10 @@ check "neuer Stand ausgecheckt" test "$(git -C "$APP" rev-parse HEAD)" = "$NEW"
 check "danach aktuell" bash -c "api POST /api/update/check | jq -e '.available == false'"
 
 section "Abschalten in der App"
-check "Codex, Telegram, Antwortknöpfe, Abo-Anzeige aus" bash -c "api PUT /api/settings/features '{\"kinds\":[\"claude\",\"opencode\"],\"telegram\":false,\"answers\":false,\"usage\":false}' | jq -e '.answers == \"aus\" and .usage == \"aus\"'"
+check "Codex, Telegram, Antwortknöpfe, Abo-Anzeige aus" bash -c "api PUT /api/settings/features '{\"kinds\":[\"claude\",\"opencode\"],\"telegram\":false,\"answers\":false,\"usage\":false}' | jq -e '.answers.state == \"aus\" and .usage == \"aus\"'"
 check "Regel aus CLAUDE.md entfernt" sh -c "! grep -q herdr-pocket:antworten '$HOME/.claude/CLAUDE.md'"
+check "Regel aus Codex entfernt" sh -c "! grep -q herdr-pocket:antworten '$HOME/.codex/AGENTS.md'"
+check "Regel aus opencode entfernt" sh -c "! grep -q herdr-pocket:antworten '$HOME/.config/opencode/AGENTS.md'"
 check "Statuszeile entfernt" jq -e '.statusLine == null' "$HOME/.claude/settings.json"
 check "Zustand: ohne Codex und Telegram" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '(.features.kinds | index(\"codex\")) == null and .features.telegram == false'"
 
@@ -151,7 +161,9 @@ check "Einstellungen aus der App bleiben (Codex, Telegram aus)" jq -e '(.kinds |
 check "Antwortknöpfe bleiben aus" sh -c "! grep -q herdr-pocket:antworten '$HOME/.claude/CLAUDE.md'"
 check "Chrome-Container gestoppt" sh -c "! sudo docker ps --format '{{.Names}}' | grep -qx browser"
 check "MCP-Server browser entfernt" sh -c "! claude mcp get browser >/dev/null 2>&1"
-check "Browser-Regel entfernt" sh -c "! grep -q herdr-pocket:browser '$HOME/.claude/CLAUDE.md'"
+check "Browser-Regel entfernt" sh -c "! grep -q herdr-pocket:browser '$HOME/.claude/CLAUDE.md' '$HOME/.config/opencode/AGENTS.md'"
+check "Browser-MCP aus Codex entfernt" sh -c "! grep -q 'mcp_servers.browser' '$HOME/.codex/config.toml'"
+check "Browser-MCP aus opencode entfernt" jq -e '.mcp.browser == null' "$HOME/.config/opencode/opencode.json"
 check "Browser-Tab aus" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.browser == false'"
 check "Firewall entfernt" sh -c "! sudo nft list table inet herdr_pocket"
 check "App läuft" wait_for 30 health

@@ -43,7 +43,7 @@ import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
-import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage } from "./features.ts";
+import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 7683);
@@ -75,7 +75,7 @@ async function runUpdateCheck() {
 }
 setTimeout(runUpdateCheck, 20_000);
 setInterval(runUpdateCheck, 30 * 60_000);
-const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER), answers: answersState(homedir()), usage: usageState(homedir()) });
+const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
   try {
     const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -740,8 +740,12 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "PUT" && p === "/api/settings/features") {
     const b = await body();
     try {
+      const was = answersState(homedir(), FEATURES.kinds).state !== "aus";
       saveFeatures(STATE_DIR, b);
-      if (typeof b.answers === "boolean") setAnswers(homedir(), b.answers, join(APP_ROOT, "install", "claude-md", "antworten.md"));
+      // Regel folgt den Agents: neu eingeschaltete bekommen sie, abgeschaltete verlieren sie
+      if (typeof b.answers === "boolean" || Array.isArray(b.kinds))
+        setAnswers(homedir(), loadFeatures(STATE_DIR, homedir(), whichTool).kinds, typeof b.answers === "boolean" ? b.answers : was, join(APP_ROOT, "install", "claude-md", "antworten.md"));
+      if (typeof b.tips === "boolean") setTips(homedir(), b.tips);
       if (typeof b.usage === "boolean") setUsage(homedir(), b.usage, "sh " + join(APP_ROOT, "bin", "usage-statusline.sh"));
     } catch (e: any) { return fail(400, e.message || "Ging nicht"); }
     FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);

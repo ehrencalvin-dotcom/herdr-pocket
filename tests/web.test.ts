@@ -20,7 +20,7 @@ const BSTAT = { container: { state: "running", since: "2026-11-23T03:00:40Z" }, 
 let srv: any;
 let runsentMock: Record<string, number> = {};
 let UPD: any = { available: true, blocker: null, busy: false, branch: "main", current: "aaaaaaa1111", latest: "bbbbbbb2222", behind: 2, ahead: 0, dirty: false, ci: "ok", ciUrl: "https://github.com/x/y/commit/b", checkedAt: Date.now(), commits: [{ sha: "bbbbbbb2222", at: 0, subject: "Neue Funktion" }, { sha: "ccccccc3333", at: 0, subject: "Fehler behoben" }] };
-const FEAT = { features: { kinds: ["claude"], localModel: "", telegram: true, mail: false, search: true, gh: true, browser: true }, avail: { claude: true, codex: false, opencode: true, rg: true, gh: true, browser: false, mailMcp: false }, answers: "aus", usage: "fremd" };   // was der Server als gesendet kennt (geräteübergreifend)
+const FEAT = { features: { kinds: ["claude"], localModel: "", telegram: true, mail: false, search: true, gh: true, browser: true }, avail: { claude: true, codex: false, opencode: true, rg: true, gh: true, browser: false, mailMcp: false }, answers: { state: "aus", agents: { claude: "aus", opencode: "aus" } }, usage: "fremd", tips: false };   // was der Server als gesendet kennt (geräteübergreifend)
 beforeAll(() => {
   srv = Bun.serve({
     port: 0, hostname: "127.0.0.1",
@@ -38,7 +38,7 @@ beforeAll(() => {
       if (u.pathname === "/api/update") return J(UPD);
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
       if (u.pathname === "/api/settings/features") {
-        if (req.method === "PUT") { if (body && Array.isArray(body.kinds)) FEAT.features.kinds = body.kinds; for (const k of ["telegram", "answers"]) if (body && typeof body[k] === "boolean") { if (k === "answers") FEAT.answers = body[k] ? "an" : "aus"; else (FEAT.features as any)[k] = body[k]; } }
+        if (req.method === "PUT") { if (body && Array.isArray(body.kinds)) FEAT.features.kinds = body.kinds; for (const k of ["telegram", "answers"]) if (body && typeof body[k] === "boolean") { if (k === "answers") FEAT.answers = { state: body[k] ? "an" : "aus", agents: { claude: body[k] ? "an" : "aus", opencode: body[k] ? "an" : "aus" } }; else (FEAT.features as any)[k] = body[k]; } }
         return J(FEAT);
       }
       if (u.pathname === "/api/brief") return J(BRIEF);
@@ -2244,7 +2244,7 @@ test("Einstellungen Funktionen: an- und abschalten, nicht Installiertes grau", a
   await new Promise(r => setTimeout(r, 30));
   expect(calls.some(c => c.p === "/api/settings/features" && c.m === "PUT")).toBe(false);
   await w.happyDOM.abort(); w.close();
-  FEAT.features.kinds = ["claude"]; FEAT.answers = "aus";
+  FEAT.features.kinds = ["claude"]; FEAT.answers = { state: "aus", agents: { claude: "aus", opencode: "aus" } };
 });
 
 test("Update: Punkt am Tab, Commits und Knopf, gesperrt mit Grund", async () => {
