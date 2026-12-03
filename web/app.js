@@ -111,6 +111,9 @@
   const KIND_LONG = { codex: "Codex · ChatGPT-Abo", get opencode() { return localName(); } };
   const isClaude = a => !a.kind || a.kind === "claude";
   // Chatverlauf gibt es für Claude und, sobald die Sitzung bekannt ist, für Codex und opencode
+  // Agents, die eine Sitzung fortsetzen können (claude --resume, codex resume, opencode --session)
+  const RESUMABLE = a => !!a && (isClaude(a) || a.kind === "codex" || a.kind === "opencode");
+  const kindName = a => (!a || isClaude(a) ? "Claude" : a.kind === "codex" ? "Codex" : a.kind === "opencode" ? "opencode" : "Der Agent");
   const hasChat = a => !!a && (isClaude(a) || ((a.kind === "codex" || a.kind === "opencode") && !!a.sessionId));
   // Agent arbeitet und hat in den letzten 3 Minuten den Browser bedient (Browser-MCP oder früher Claude in Chrome)
   const BROWSER_WINDOW = 3 * 60 * 1000;
@@ -216,7 +219,7 @@
   }
 
   // Schlafende Agents (beendet, um RAM zu sparen) stehen als Karten zwischen den anderen, sortiert nach letzter Nachricht
-  const sleepers = () => (S.sleeping || []).map(x => ({ ...x, id: "zz:" + x.sessionId, sleeping: true, kind: "claude", status: "idle", since: x.sleptAt }));
+  const sleepers = () => (S.sleeping || []).map(x => ({ ...x, id: "zz:" + x.sessionId, sleeping: true, kind: x.kind || "claude", status: "idle", since: x.sleptAt }));
   const waitMs = ms => new Promise(r => setTimeout(r, ms));
   async function wake(sid, card) {
     const z = card && card.querySelector(".zz");
@@ -2153,12 +2156,12 @@
       confirmSheet(a.project, a.title, [
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
         ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : []),
-        ...(isClaude(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
-        ...(isClaude(a) ? [{ l: "Neu starten", act: () => confirmSheet("Claude neu starten?", "Beendet Claude in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt. Modell, Effort und Modus bleiben.", [
+        ...(RESUMABLE(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
+        ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : ""), [
           ...(a.sessionId ? [{ l: "Neu starten und Sitzung fortsetzen", kind: "primary", act: () => restartAgent(a.id, false) }] : []),
           { l: "Neu starten mit neuer Sitzung", kind: a.sessionId ? undefined : "primary", act: () => restartAgent(a.id, true) },
           { l: "Abbrechen" }]) }] : []),
-        { l: "Agent beenden", kind: "danger", act: () => confirmSheet("Agent beenden?", "Claude wird beendet. Die Sitzung lässt sich später fortsetzen.", [
+        { l: "Agent beenden", kind: "danger", act: () => confirmSheet("Agent beenden?", kindName(a) + " wird beendet. Die Sitzung lässt sich später fortsetzen.", [
           { l: "Beenden, Shell offen lassen", kind: "primary", act: () => endAgent(a.id, true) },
           { l: "Beenden und Fenster schließen", kind: "danger", act: () => endAgent(a.id, false) },
           { l: "Abbrechen" }]) },

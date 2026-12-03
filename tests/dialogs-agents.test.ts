@@ -53,3 +53,9 @@ test("Codex beantworten: Ziffer", async () => {
   await a.answer("w1:p1", parseDialog(cxApprove)!.hash, 1);
   expect(calls.at(-1)).toEqual({ m: "pane.send_keys", p: { pane_id: "w1:p1", keys: ["1"] } });
 });
+
+test("Fortsetzen: jeder Agent mit eigener Schreibweise", () => {
+  expect(Actions.resumeArgs("claude", "s1")).toEqual(["--resume", "s1"]);
+  expect(Actions.resumeArgs("codex", "s1")).toEqual(["resume", "s1"]);
+  expect(Actions.resumeArgs("opencode", "ses_1")).toEqual(["--session", "ses_1"]);
+});

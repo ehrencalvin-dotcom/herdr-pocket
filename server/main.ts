@@ -30,7 +30,7 @@ import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
 import { pinKey, setPin, isPinned, followSessions, type PaneSessions } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
-import { pickSleepers, addSleeper, dropAwake, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
+import { pickSleepers, addSleeper, dropAwake, RESUME_KINDS, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
 import { parseAuth, parsePanel, parseSpinner, parseWelcome, type Welcome } from "./prompt.ts";
 import { listCommands, type Cmd } from "./commands.ts";
 import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings } from "./store.ts";
@@ -372,10 +372,10 @@ function saveSleeping(next: Sleeper[]) {
   sleeping = next; writeJson("sleeping.json", sleeping); scheduleState();
 }
 async function putToSleep(a: Agent, auto: boolean) {
-  if (a.kind !== "claude" || !a.sessionId) throw new ActionError(400, "Schlafen legen geht nur bei Claude-Sitzungen");
+  if (!RESUME_KINDS.has(a.kind || "claude") || !a.sessionId) throw new ActionError(400, "Schlafen legen geht nur bei Agents mit bekannter Sitzung");
   const i = await session(a);
   const info = await actions.endAgent(a.id, false);
-  saveSleeping(addSleeper(sleeping, { sessionId: a.sessionId, cwd: info.cwd, project: a.project, title: plainTitle(a.title) || a.project, ws: info.ws, wsLabel: poller.snapshot.spaces.find(s => s.id === info.ws)?.label,
+  saveSleeping(addSleeper(sleeping, { sessionId: a.sessionId, kind: a.kind || "claude", cwd: info.cwd, project: a.project, title: plainTitle(a.title) || a.project, ws: info.ws, wsLabel: poller.snapshot.spaces.find(s => s.id === info.ws)?.label,
     model: i?.model ?? null, effort: i?.effort ?? null, mode: i?.mode ?? null, sleptAt: Date.now(), lastActive: i?.last || mtimeOf(a) || null, auto }));
   activity.add({ s: "sleep", pane: a.id, project: a.project, w: LABEL.sleep, d: a.title });
   console.log((auto ? "Automatisch schlafen gelegt: " : "Schlafen gelegt: ") + a.project + " (" + a.sessionId + ")");
@@ -433,7 +433,7 @@ async function briefItems(): Promise<{ since: number; items: BriefItem[] }> {
   const since = briefSince(briefSeen);
   const srcs: BriefSource[] = [
     ...poller.snapshot.agents.filter(a => a.kind === "claude" && a.sessionId).map(a => ({ pane: a.id, sessionId: a.sessionId!, cwd: a.cwd, project: a.project, title: plainTitle(a.title) || a.project, status: a.status, sleeping: false, path: transcriptPath(a.cwd, a.sessionId!) })),
-    ...sleeping.map(x => ({ pane: null, sessionId: x.sessionId, cwd: x.cwd, project: x.project, title: x.title, status: "sleep", sleeping: true, path: transcriptPath(x.cwd, x.sessionId) })),
+    ...sleeping.filter(x => (x.kind || "claude") === "claude").map(x => ({ pane: null, sessionId: x.sessionId, cwd: x.cwd, project: x.project, title: x.title, status: "sleep", sleeping: true, path: transcriptPath(x.cwd, x.sessionId) })),
   ];
   const items = await mapLimit(srcs, 4, async s => {
     try { if (statSync(s.path).mtimeMs < since) return null; } catch { return null; }
@@ -607,7 +607,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (waking.has(sid)) return fail(409, "Wird schon aufgeweckt");
     waking.add(sid);
     try {
-      const pane = await actions.resume({ cwd: sl.cwd, sessionId: sid, pane: null, ws: sl.ws, wsLabel: sl.wsLabel }, sl);
+      const pane = await actions.resume({ cwd: sl.cwd, sessionId: sid, kind: sl.kind, pane: null, ws: sl.ws, wsLabel: sl.wsLabel }, sl);
       // Aufwecken zählt als Aktivität, sonst legt der nächste Durchlauf ihn gleich wieder schlafen
       viewed.set(pane, Date.now());
       saveSleeping(sleeping.filter(x => x.sessionId !== sid));
