@@ -33,18 +33,22 @@ handle() {
   tag=$(printf '%s' "$body" | sed -n 's/.*"tag":"\([^"]*\)".*/\1/p')
   case "$cmd" in
     restart-app)
-      if dc restart app >/dev/null 2>&1; then result "$id" true "App neu gestartet"; else result "$id" false "Neustart der App ging nicht"; fi ;;
+      # Die App wartet auf das Ergebnis und ist nach dem Neustart weg: Ergebnis vorher schreiben
+      result "$id" true "App startet neu"
+      dc restart app >/dev/null 2>&1 || echo "ctl: Neustart der App ging nicht" >&2 ;;
     restart-browser)
       if dc restart browser >/dev/null 2>&1; then result "$id" true "Browser neu gestartet"; else result "$id" false "Neustart des Browsers ging nicht"; fi ;;
     restart-herdr)
       if [ -e "$CTL_DIR/busy" ]; then result "$id" false "Ein Agent arbeitet noch"; return 0; fi
-      if dc restart herdr app >/dev/null 2>&1; then result "$id" true "Agents neu gestartet"; else result "$id" false "Neustart von herdr ging nicht"; fi ;;
+      result "$id" true "Agents starten neu"
+      dc restart herdr app >/dev/null 2>&1 || echo "ctl: Neustart von herdr ging nicht" >&2 ;;
     update-app)
       if ! printf '%s' "$tag" | grep -Eqx 'sha-[0-9a-f]{7,40}|latest'; then result "$id" false "Ungültiger Tag"; return 0; fi
       old=$(sed -n 's/^POCKET_TAG=//p' "$ENVF" | head -1)
       set_tag "$tag"
-      if dc pull app >/dev/null 2>&1 && dc up -d app >/dev/null 2>&1; then result "$id" true "Aktualisiert auf $tag"
-      else set_tag "$old"; result "$id" false "Update auf $tag ging nicht, alter Stand bleibt"; fi ;;
+      if ! dc pull app >/dev/null 2>&1; then set_tag "$old"; result "$id" false "Update auf $tag ging nicht, alter Stand bleibt"; return 0; fi
+      result "$id" true "Aktualisiert auf $tag, die App startet neu"
+      if ! dc up -d app >/dev/null 2>&1; then set_tag "$old"; dc up -d app >/dev/null 2>&1; echo "ctl: Start mit $tag ging nicht, zurück auf $old" >&2; fi ;;
   esac
 }
 

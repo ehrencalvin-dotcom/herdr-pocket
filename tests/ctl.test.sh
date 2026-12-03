@@ -8,6 +8,8 @@ mkdir -p "$T/bin" "$T/pocket" "$T/ctl"
 cat > "$T/bin/docker" <<'X'
 #!/bin/sh
 echo "$*" >> "$FAKE_LOG"
+# Neustart der App beendet die App: ihr Ergebnis muss vorher dastehen
+case "$*" in *"up -d app"*|*"restart app"*|*"restart herdr app"*) [ -f "$CTL_DIR/result.json" ] && echo "ergebnis-vorher" >> "$FAKE_LOG" ;; esac
 case "$*" in *"$FAKE_FAIL"*) [ -n "$FAKE_FAIL" ] && exit 1 ;; esac
 exit 0
 X
@@ -25,6 +27,7 @@ has() { case "$(res)" in *"$1"*) ;; *) echo "     '$1' fehlt in: $(res)"; return
 reset; req '{"id":"a1b2c3d4","cmd":"restart-app"}'
 check "restart-app startet app neu" logged "compose -p testpocket -f $T/pocket/compose.yaml --env-file $T/pocket/.env restart app"
 check "restart-app Ergebnis ok" has '"id":"a1b2c3d4","ok":true'
+check "restart-app Ergebnis vor dem Neustart" logged "ergebnis-vorher"
 check "Auftrag gelöscht" test ! -e "$T/ctl/request.json"
 
 reset; req '{"id":"a1b2c3d5","cmd":"update-app","tag":"sha-abc1234"}'
@@ -33,6 +36,7 @@ check "update-app behält andere Werte" grep -qx 'PORT=7683' "$T/pocket/.env"
 check "update-app pull" logged "pull app"
 check "update-app up" logged "up -d app"
 check "update-app ok" has '"ok":true'
+check "update-app Ergebnis vor dem Neustart" logged "ergebnis-vorher"
 
 for bad in 'sha-abc;rm -rf /' '../x' 'latest x' 'sha-XYZ1234' 'sha-12'; do
   reset; req "{\"id\":\"a1b2c3d6\",\"cmd\":\"update-app\",\"tag\":\"$bad\"}"
@@ -67,6 +71,7 @@ check "restart-herdr bei arbeitendem Agent ohne docker" nolog
 
 reset; req '{"id":"a1b2c3e4","cmd":"restart-herdr"}'
 check "restart-herdr startet herdr und app neu" logged "restart herdr app"
+check "restart-herdr Ergebnis vor dem Neustart" logged "ergebnis-vorher"
 
 reset; req '{"id":"a1b2c3e5","cmd":"restart-browser"}'
 check "restart-browser" logged "restart browser"

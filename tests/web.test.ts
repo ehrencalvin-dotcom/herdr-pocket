@@ -2792,3 +2792,55 @@ test("Hintergrund-KI Codex: Verbessern startet mit Codex, jede andere KI wählba
     await w.happyDOM.abort(); w.close();
   } finally { st.ai = was; }
 });
+
+test("Docker: Update zeigt das Image, Agents neu starten mit Bestätigung, Codex mit Container als Sandbox", async () => {
+  const was = UPD, wasF = JSON.parse(JSON.stringify(FEAT));
+  UPD = { ...UPD, docker: "image", ctl: true };
+  FEAT.features.kinds = ["claude", "codex"]; (FEAT.avail as any).codex = true; (FEAT as any).docker = "image";
+  try {
+    const w = await openSettings(); const d = w.document;
+    const g = d.getElementById("updGroup")!;
+    expect(g.textContent).toContain("Installiert: aaaaaaa (Image)");
+    const b = g.querySelector("[data-agents-restart]") as any;
+    expect(b).toBeTruthy();
+    calls.length = 0;
+    b.click(); await new Promise(r => setTimeout(r, 30));
+    expect(calls.some(c => c.p === "/api/agents/restart-all")).toBe(false);
+    expect(b.textContent).toContain("Wirklich");
+    b.click(); await new Promise(r => setTimeout(r, 60));
+    expect(calls.some(c => c.p === "/api/agents/restart-all" && c.m === "POST")).toBe(true);
+    const codex = d.querySelector('[data-feat="kind:codex"]')!.closest(".row")!;
+    expect(codex.textContent).toContain("Sandbox: Container");
+    await w.happyDOM.abort(); w.close();
+  } finally { UPD = was; Object.assign(FEAT, wasF); }
+});
+
+test("Docker: ohne Steuerdienst kein Neustart der Agents, Entwicklungsmodus ohne Update-Knopf", async () => {
+  const was = UPD;
+  try {
+    UPD = { ...UPD, docker: "image", ctl: false };
+    let w = await openSettings(); let g = w.document.getElementById("updGroup")!;
+    expect(g.querySelector("[data-agents-restart]")).toBeNull();
+    expect(g.textContent).toContain("Steuerdienst läuft nicht");
+    await w.happyDOM.abort(); w.close();
+    UPD = { ...UPD, docker: "dev", ctl: true, available: false, behind: 0 };
+    w = await openSettings(); g = w.document.getElementById("updGroup")!;
+    expect(g.querySelector("[data-upd-apply]")).toBeNull();
+    expect(g.textContent).toContain("Entwicklungsmodus");
+    await w.happyDOM.abort(); w.close();
+  } finally { UPD = was; }
+});
+
+test("Docker: Browser-Neustart nur mit Steuerdienst", async () => {
+  const was = { ...BSTAT };
+  (BSTAT as any).canRestart = false;
+  (STATE as any).browser = true;
+  try {
+    const w = await openSettings();
+    (STATE as any).browser = false;
+    await new Promise(r => setTimeout(r, 100));
+    expect(w.document.getElementById("browserSetGroup")!.textContent).toContain("Chrome/158.0.1");
+    expect(w.document.querySelector("[data-brestart]")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { delete (BSTAT as any).canRestart; Object.assign(BSTAT, was); }
+});

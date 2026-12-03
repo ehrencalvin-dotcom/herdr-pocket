@@ -57,6 +57,8 @@ import { tr, setAppLang } from "./i18n.ts";
 import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
+import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
+import { ctlRequest, ctlAvailable } from "./ctlclient.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
@@ -82,6 +84,10 @@ const TOOL_ENV = { ...process.env, PATH: toolPath(homedir(), process.env.PATH ||
 const whichTool = (c: string) => Bun.which(c, { PATH: TOOL_ENV.PATH });
 let FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
 const APP_ROOT = join(import.meta.dir, "..");
+// Docker-Betrieb: "image" (App aus dem Image, Update über ctl), "dev" (Quellordner eingehängt), null (ohne Docker)
+const DOCKER = dockerMode(process.env);
+const POCKET_REPO = process.env.HERDR_POCKET_REPO || "essendyx/herdr-pocket";
+if (DOCKER) setInterval(() => { try { syncBusy(STATE_DIR, poller.snapshot.agents); } catch {} }, 3000);
 
 // Letzte Warnungen und Fehler des Servers für Fehlermeldungen (nur im Speicher)
 const LOG_RING: string[] = [];
@@ -119,14 +125,14 @@ async function diagnostics(ua: string): Promise<string> {
 }
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
 let update: UpdateInfo | null = null, updateErr = "", updateBusy = false;
-const updateView = () => ({ ...(update || {}), error: updateErr || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 });
+const updateView = () => ({ ...(update || {}), error: updateErr || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
 async function runUpdateCheck() {
-  try { update = await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
+  try { update = DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
   broadcast({ type: "update", data: updateView() });
 }
 setTimeout(runUpdateCheck, 20_000);
 setInterval(runUpdateCheck, 30 * 60_000);
-const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
+const featureView = () => ({ docker: DOCKER, features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
   try {
     const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -915,7 +921,19 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && p === "/api/update/check") { await runUpdateCheck(); return json(updateView()); }
   if (req.method === "POST" && p === "/api/update/apply") {
     if (updateBusy) return fail(409, "Update läuft schon");
+    if (DOCKER === "dev") return fail(409, "Entwicklungsmodus, Update über git im Quellordner");
     updateBusy = true; broadcast({ type: "update", data: updateView() });
+    if (DOCKER === "image") {
+      try {
+        const r = await applyImageUpdate(STATE_DIR, await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO));
+        activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
+        return json({ ok: true, ...r, restarting: true });   // ctl startet die App mit dem neuen Image neu
+      } catch (e: any) {
+        updateBusy = false; broadcast({ type: "update", data: updateView() });
+        if (e instanceof UpdateError) return fail(e.status, e.message);
+        throw e;
+      }
+    }
     try {
       const u = await checkUpdate(exec, APP_ROOT);
       const r = await applyUpdate(exec, APP_ROOT, process.execPath, u);
@@ -1043,13 +1061,13 @@ async function route(req: Request, url: URL): Promise<Response> {
     catch (e) { if (e instanceof TranscribeError) return fail(e.status, e.message); throw e; }
   }
   // Einstellungen: Browser-Integration (Chrome-Container, DevTools, MCP-Server in Claude Code)
-  if (req.method === "GET" && p === "/api/settings/browser") return json(await browserStatus(run, fetch, FEATURES.kinds || ["claude"], homedir()));
+  if (req.method === "GET" && p === "/api/settings/browser") return json({ ...(await browserStatus(run, fetch, FEATURES.kinds || ["claude"], homedir(), { docker: !!DOCKER })), canRestart: !DOCKER || ctlAvailable(STATE_DIR) });
   if (req.method === "PUT" && p === "/api/settings/browser/mcp") {
     try { const mcp = await setMcp(run, await body(), MCP_OUT); return json({ mcp }); }
     catch (e) { if (e instanceof BrowserCtlError) return fail(400, e.message); throw e; }
   }
   if (req.method === "POST" && p === "/api/settings/browser/restart") {
-    try { await restartBrowser(run); return json({ ok: true }); }
+    try { await restartBrowser(run, DOCKER ? cmd => ctlRequest(STATE_DIR, cmd, undefined, 90_000) : undefined); return json({ ok: true }); }
     catch (e) { if (e instanceof BrowserCtlError) return fail(502, e.message); throw e; }
   }
   if (req.method === "GET" && p === "/api/image") {
@@ -1066,6 +1084,13 @@ async function route(req: Request, url: URL): Promise<Response> {
     try { mkdirSync(root, { recursive: true }); } catch {}
     const dirs = readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith(".")).map(d => d.name).sort((x, y) => x.localeCompare(y, "de"));
     return json({ root, shown: root.startsWith(homedir() + "/") ? "~" + root.slice(homedir().length) : root, projects: dirs });
+  }
+  // Im Container: herdr samt Agent-Werkzeugen neu starten (über ctl, nur wenn kein Agent arbeitet)
+  if (req.method === "POST" && p === "/api/agents/restart-all") {
+    if (!DOCKER) return fail(404, "Nur im Docker-Betrieb");
+    if (!ctlAvailable(STATE_DIR)) return fail(503, "Steuerdienst läuft nicht");
+    try { const r = await restartAgents(STATE_DIR, poller.snapshot.agents); return r.ok ? json({ ok: true }) : fail(502, r.msg); }
+    catch (e) { if (e instanceof UpdateError) return fail(e.status, e.message); throw e; }
   }
   if (req.method === "POST" && p === "/api/agents") {
     const b = await body();
@@ -1217,7 +1242,7 @@ export const server = Bun.serve({
   port: PORT,
   async fetch(req, srv) {
     const url = new URL(req.url);
-    if (url.pathname === "/api/health") return json({ ok: true, herdr: poller.snapshot.ok });
+    if (url.pathname === "/api/health") return json({ ok: true, herdr: poller.snapshot.ok, commit: process.env.HERDR_POCKET_COMMIT || undefined });
     if (url.pathname === "/api/health/browser") {
       if (!BROWSER) return fail(404, "Browser nicht eingerichtet");
       const up = await browserHealth(BROWSER);

@@ -1252,7 +1252,7 @@
     const row = (key, label, sub, on, can) => '<div class="row"><div class="lbl">' + label + (sub ? '<small>' + esc(sub) + '</small>' : "") + '</div><button type="button" class="switch" role="switch" data-feat="' + key + '" aria-checked="' + !!on + '" aria-label="' + esc(label) + '"' + (can ? "" : " disabled") + '></button></div>';
     const kind = (k, label, sub) => row("kind:" + k, label, a[k] ? sub : INST, f.kinds.includes(k), a[k] || f.kinds.includes(k));
     return kind("claude", "Claude Code", "Agent mit Claude-Abo") +
-      kind("codex", "Codex", "Agent mit ChatGPT-Abo") +
+      kind("codex", "Codex", "Agent mit ChatGPT-Abo" + (v.docker ? " · Sandbox: Container" : "")) +
       kind("opencode", "Lokale KI", "opencode mit lokalem Modell") +
       (f.kinds.includes("opencode") ? '<div class="row col">' + field("fModel", "Name des lokalen Modells", f.localModel, 'placeholder="z. B. Qwen 3.5 9B" maxlength="40"') + '</div>' : "") +
       row("browser", "Browser-Tab", a.browser ? "Chrome der Agents ansehen und bedienen" : "nicht eingerichtet, einrichten mit install.sh", f.browser && a.browser, a.browser) +
@@ -1273,16 +1273,20 @@
     if (!u) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
     const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     const cur = u.current ? u.current.slice(0, 7) : "?";
-    let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
+    let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.docker === "image" ? " (Image)" : u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
       '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
     if (u.error) h += '<div class="row"><div class="lbl">Prüfen ging nicht<small>' + esc(u.error) + '</small></div></div>';
-    if (u.available) {
+    if (u.docker === "dev") h += '<div class="row"><div class="lbl">Entwicklungsmodus<small>Die App läuft aus dem eingehängten Quellordner, aktualisiert wird dort über git.</small></div></div>';
+    else if (u.available) {
       h += '<div class="row col"><div class="lbl">' + u.behind + (u.behind === 1 ? " neuer Commit" : " neue Commits") + '<small>' +
         (u.ciUrl ? '<a href="' + esc(u.ciUrl) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
         '<ul class="updlist">' + (u.commits || []).slice(0, 8).map(c => '<li><code>' + esc(c.sha.slice(0, 7)) + '</code> ' + esc(c.subject) + '</li>').join("") + ((u.commits || []).length > 8 ? '<li>…</li>' : "") + '</ul>' +
         (u.blocker ? '<div class="hint">' + esc(u.blocker) + '</div>' : "") +
         '<button type="button" class="btn primary" data-upd-apply' + (u.blocker || u.busy || updApplying ? " disabled" : "") + '>' + (u.busy || updApplying ? "Aktualisiere …" : "Jetzt aktualisieren") + '</button></div>';
     }
+    // Im Container: herdr und die Werkzeuge der Agents neu starten (beendet alle Sitzungen, herdr stellt sie wieder her)
+    if (u.docker && u.ctl) h += '<div class="row"><div class="lbl">Agents neu starten<small>Startet herdr neu, die Sitzungen kommen danach wieder. Geht nur, wenn kein Agent arbeitet.</small></div><button type="button" class="btn" data-agents-restart>Neu starten</button></div>';
+    else if (u.docker) h += '<div class="row"><div class="lbl">Steuerdienst läuft nicht<small>Update und Neustarts gehen erst, wenn der Dienst ctl läuft (docker compose up -d).</small></div></div>';
     return h;
   }
   function setUpd(v) {
@@ -1397,7 +1401,7 @@
     if (!b) return '<div class="row"><div class="lbl">Lade …</div></div>';
     const c = b.container, m = b.mcp;
     const since = c.since ? new Date(c.since).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
-    return '<div class="row"><div class="lbl">Chrome-Container<small>' + (c.state === "running" ? "läuft seit " + esc(since) : esc(c.state)) + '</small></div><button type="button" class="btn" data-brestart>Neu starten</button></div>' +
+    return '<div class="row"><div class="lbl">Chrome-Container<small>' + (c.state === "running" ? "läuft seit " + esc(since) : esc(c.state)) + '</small></div>' + (b.canRestart === false ? "" : '<button type="button" class="btn" data-brestart>Neu starten</button>') + '</div>' +
       '<div class="row"><div class="lbl">DevTools-Port<small>' + (b.cdp.ok ? esc(b.cdp.browser || "erreichbar") : "nicht erreichbar") + '</small></div></div>' +
       // Je eingerichtetem Agent ein Eintrag; ältere Server liefern nur den von Claude Code
       (b.mcps || [{ kind: "claude", mcp: m }]).map((x, i) => '<div class="row"><div class="lbl">MCP-Server in ' + esc(x.kind === "opencode" ? "opencode" : KIND_CHIP[x.kind] || x.kind) + '<small>' + (x.mcp ? (x.mcp.connected ? "verbunden" : esc(x.mcp.status || "nicht verbunden")) + (x.mcp.version ? " · @playwright/mcp " + esc(x.mcp.version) : "") : "nicht eingetragen") + '</small></div>' + (i === 0 ? '<button type="button" class="btn" data-brefresh>Prüfen</button>' : "") + '</div>').join("") +
@@ -2650,6 +2654,12 @@
     if (t.hasAttribute("data-report-edit")) { report.prev = null; paintReport(); return; }
     if (t.hasAttribute("data-upd-check") && !t.disabled) { t.disabled = true; API.post("/api/update/check").then(setUpd).catch(e => { toast(e.message); loadUpd(); }); return; }
     if (t.hasAttribute("data-upd-apply") && !t.disabled) { applyUpd(); return; }
+    if (t.hasAttribute("data-agents-restart") && !t.disabled) {
+      if (!t.dataset.armed) { t.dataset.armed = "1"; t.textContent = "Wirklich neu starten?"; t.classList.add("warn"); setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = "Neu starten"; t.classList.remove("warn"); } }, 4000); return; }
+      t.disabled = true;
+      API.post("/api/agents/restart-all").then(() => toast("Agents starten neu …"), e => { toast(e.message || "Neu starten ging nicht"); t.disabled = false; });
+      return;
+    }
     if (t.dataset.feat && integ.feat && !t.disabled) {
       const k = t.dataset.feat, on = t.getAttribute("aria-checked") !== "true";
       if (k.startsWith("kind:")) {

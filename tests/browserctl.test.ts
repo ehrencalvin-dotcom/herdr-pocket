@@ -104,3 +104,22 @@ test("browserStatus je Agent: Codex per codex mcp get --json, opencode aus openc
   expect(s.mcp!.version).toBe("0.0.84");
   expect(calls.some(c => c[0] === "claude")).toBe(false);
 });
+
+test("restartBrowser im Docker-Betrieb: Auftrag an ctl statt docker", async () => {
+  const { run, calls } = fakeRun({});
+  const sent: string[] = [];
+  await restartBrowser(run, async (cmd: string) => { sent.push(cmd); return { ok: true, msg: "ok" }; });
+  expect(calls).toEqual([]);
+  expect(sent).toEqual(["restart-browser"]);
+  await expect(restartBrowser(run, async () => ({ ok: false, msg: "Neustart des Browsers ging nicht" }))).rejects.toThrow("Neustart des Browsers ging nicht");
+});
+
+test("browserStatus im Docker-Betrieb: kein docker inspect, Zustand aus dem DevTools-Port", async () => {
+  const { run, calls } = fakeRun({});
+  const up = (async () => new Response(JSON.stringify({ Browser: "Chrome/158" }))) as any;
+  const s = await browserStatus(run, up, [], "/home/alex", { docker: true });
+  expect(calls.some(c => c[0] === "docker")).toBe(false);
+  expect(s.container.state).toBe("running");
+  const down = (async () => { throw new Error("weg"); }) as any;
+  expect((await browserStatus(run, down, [], "/home/alex", { docker: true })).container.state).toBe("fehlt");
+});
