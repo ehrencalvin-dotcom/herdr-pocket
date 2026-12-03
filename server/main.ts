@@ -2,10 +2,11 @@
 import { DialogWatch } from "./dialogwatch.ts";
 import { usageView, limitAlerts } from "./usage.ts";
 import { cleanSnippets } from "./snippets.ts";
+import { diagnose } from "./doctor.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
 import { versionPage } from "./assets.ts";
-import { statSync, mkdirSync, readFileSync, readdirSync } from "fs";
+import { statSync, statfsSync, mkdirSync, readFileSync, readdirSync } from "fs";
 import { homedir } from "os";
 import { join, extname, normalize } from "path";
 import { Poller } from "./poller.ts";
@@ -70,7 +71,7 @@ const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 7683);
 const DEV = process.env.HERDR_APP_DEV === "1" && HOST === "127.0.0.1";
 const WEB = join(import.meta.dir, "../web");
-let CFG;
+let CFG!: ReturnType<typeof loadConfig>;
 try { CFG = loadConfig(process.env, homedir(), DEV); }
 catch (e) { if (e instanceof ConfigError) { console.error("Konfiguration: " + e.message); process.exit(1); } throw e; }
 const ORIGIN = CFG.origin;
@@ -1255,6 +1256,19 @@ async function route(req: Request, url: URL): Promise<Response> {
     await costIndex.refresh();
     const r2 = costIndex.report(days);
     return json({ ...r2, bySession: r2.bySession.map(s => ({ ...s, pane: poller.snapshot.agents.find(a => a.sessionId === s.sessionId)?.id ?? null, sleeping: sleeping.some(x => x.sessionId === s.sessionId) })) });
+  }
+  if (req.method === "GET" && p === "/api/doctor") {
+    const kinds = FEATURES.kinds || ["claude"];
+    let disk: { free: number; total: number } | null = null;
+    try { const st = statfsSync(homedir()); disk = { free: st.bavail * st.bsize, total: st.blocks * st.bsize }; } catch {}
+    const tools: Record<string, boolean> = {};
+    for (const t of ["claude", "codex", "opencode", "git", "gh", "rg"]) tools[t] = !!whichTool(t);
+    return json({ checks: diagnose({
+      herdr: poller.snapshot.ok, kinds, tools, diskFreeBytes: disk?.free ?? null, diskTotalBytes: disk?.total ?? null,
+      origin: ORIGIN, auth: CFG.auth.kind, pushSubs: pushHub.count(),
+      browser: { configured: !!BROWSER, on: !!FEATURES.browser, running: !!BROWSER && !!FEATURES.browser ? await cdpReady() : false },
+      usageStatusline: usageState(homedir()) === "an", update: update ? { behind: update.behind } : null, commit: process.env.HERDR_POCKET_COMMIT || "",
+    }).map(c => ({ ...c, text: tr(c.text, L()), hint: c.hint ? tr(c.hint, L()) : undefined })) });
   }
   if (req.method === "GET" && p === "/api/snippets") return json({ snippets: cleanSnippets(readJson("snippets.json", [])) });
   if (req.method === "PUT" && p === "/api/snippets") {
