@@ -346,7 +346,7 @@ const LOGIN_FILES = new Set(["/login.js", "/app.css", "/favicon.svg", "/favicon.
 async function loginRoute(req: Request, url: URL, ok: boolean, ip: string): Promise<Response | null> {
   const p = url.pathname;
   if (req.method === "GET" && p === "/login") return ok ? new Response(null, { status: 302, headers: { location: "/" } }) : serveStatic("/login.html");
-  if (req.method === "GET" && LOGIN_FILES.has(p)) return serveStatic(p);
+  if (req.method === "GET" && (LOGIN_FILES.has(p) || /^\/fonts\/[a-z0-9-]+\.woff2$/.test(p))) return serveStatic(p);
   if (!p.startsWith("/api/auth/") || req.method !== "POST" || ["/api/auth/logout-all"].includes(p) || p.startsWith("/api/auth/passkey/register") || p.startsWith("/api/auth/totp")) return null;
   if (!checkCsrf(req)) return fail(403, "Anfrage abgelehnt");
   const b: any = await req.json().catch(() => ({}));
@@ -1351,7 +1351,7 @@ async function serveStatic(p: string): Promise<Response> {
     const html = versionPage(await f.text(), WEB);
     return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...pageHeaders() } });
   }
-  return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
+  return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": rel.startsWith("/fonts/") ? "public, max-age=31536000, immutable" : "no-cache", "x-content-type-options": "nosniff" } });
 }
 
 export const server = Bun.serve({
