@@ -46,6 +46,7 @@ import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, 
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
 import { runCmd } from "./proc.ts";
+import { coalesce } from "./coalesce.ts";
 import { isLongRequest, IDLE_TIMEOUT } from "./longreq.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
@@ -422,15 +423,8 @@ function broadcast(msg: unknown) {
   const t = JSON.stringify(msg);
   for (const c of clients) { try { c.send(t); } catch {} }
 }
-let pendingState = false;
-function scheduleState() {
-  if (pendingState) return;
-  pendingState = true;
-  setTimeout(async () => {
-    pendingState = false;
-    try { broadcast({ type: "state", data: await stateJson() }); } catch (e) { console.error("Zustand:", e); }
-  }, 50);
-}
+// Nie zwei stateJson gleichzeitig: sonst kann ein älterer Stand als letzter an die Apps gehen
+const scheduleState = coalesce(async () => { broadcast({ type: "state", data: await stateJson() }); }, 50, e => console.error("Zustand:", e));
 poller.addEventListener("snapshot", scheduleState);
 // Wartende Agents: ändert sich die Frage ohne Statuswechsel (Teilfragen), sofort neu verteilen
 const dialogWatch = new DialogWatch();
