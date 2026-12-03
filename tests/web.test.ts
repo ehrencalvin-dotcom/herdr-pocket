@@ -82,7 +82,7 @@ beforeAll(() => {
       if (u.pathname === "/api/settings/browser") return J(BSTAT);
       if (u.pathname === "/api/settings/browser/mcp") return J({ mcp: { ...BSTAT.mcp, version: body.version, cdp: body.cdp } });
       if (u.pathname === "/api/settings/browser/restart") return J({ ok: true });
-      if (u.pathname === "/api/settings") return J({ notify: { blocked: true, done: true, working: false }, quiet: true });
+      if (u.pathname === "/api/settings") return J(req.method === "PUT" ? { ...body, name: String(body.name || "").trim() || "herdr" } : { notify: { blocked: true, done: true, working: false }, quiet: true, name: "Werkbank" });
       if (u.pathname.endsWith("/dropped")) return J(body && body.send ? { ok: true } : { ok: true, text: "Hallo nochmal" });
       if (u.pathname.endsWith("/feed") && withWelcome) return J({ feed: [], screen: " ▐▛███▛█   Claude Code v2.1.330\n reflect · roher Text", dialog: null, pending: [] });
       if (u.pathname.endsWith("/feed") && withDrop) return J({ feed: [{ t: "user", v: "Vorher" }], screen: null, dialog: null, pending: [],
@@ -2539,3 +2539,22 @@ test.skipIf(!process.env.I18N_SCAN)("Sammeln: deutsche Reste in der englischen O
 });
 
 
+
+test("Name der App: vom Server oben links und im Titel, in den Einstellungen änderbar", async () => {
+  const w = await boot(); const d = w.document;
+  await new Promise(r => setTimeout(r, 100));
+  expect(d.getElementById("appName")!.textContent).toBe("Werkbank");
+  expect(d.title).toBe("Werkbank");
+  (d.querySelector('[data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  const inp = d.getElementById("sName") as any;
+  expect(inp.value).toBe("Werkbank");
+  inp.value = "  Meine Agents ";
+  calls.length = 0;
+  (d.querySelector("[data-name-save]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")?.body.name).toBe("  Meine Agents ");
+  expect(d.getElementById("appName")!.textContent).toBe("Meine Agents");
+  expect(w.localStorage.getItem("herdr-name")).toBe("Meine Agents");
+  await w.happyDOM.abort(); w.close();
+});

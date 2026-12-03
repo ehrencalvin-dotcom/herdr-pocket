@@ -140,6 +140,16 @@
   let screens = {};        // pane -> Bildschirmtext
   let activity = [];
   let settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12 };
+  // Name der App: vom Server, bis dahin der zuletzt bekannte (sonst springt der Titel beim Laden)
+  function showName(n) {
+    n = n || "herdr";
+    try { localStorage.setItem("herdr-name", n); } catch (_) {}
+    $("#appName").textContent = n;
+    document.querySelectorAll("[data-appname]").forEach(e => { e.textContent = n; });
+    document.title = n;
+    const m = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (m) m.content = n;
+  }
+  try { const n = localStorage.getItem("herdr-name"); if (n) showName(n); } catch (_) {}
   let seenDone = store.get("seenDone", {});
   let drafts = store.get("drafts", {});
   // Nachricht im Eingabefeld von Claude verbessern lassen: Modell wird gemerkt, Rückgängig je Agent
@@ -1124,10 +1134,11 @@
     const ex = S.agents[0] ? S.agents[0].project : "Projekt";
     return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Einstellungen</b></div></div><div class="scroll gutter"><div class="set">' +
       '<div class="gh">Sprache</div><div class="group"><div class="row"><div class="lbl">Sprache der App<small>Gilt für dieses Gerät</small></div><div class="chips">' +
-        '<button type="button" data-lang="en" aria-pressed="' + (I18N.lang === "en") + '">English</button><button type="button" data-lang="de" aria-pressed="' + (I18N.lang === "de") + '">Deutsch</button></div></div></div>' +
+        '<button type="button" data-lang="en" aria-pressed="' + (I18N.lang === "en") + '">English</button><button type="button" data-lang="de" aria-pressed="' + (I18N.lang === "de") + '">Deutsch</button></div></div>' +
+        '<div class="row"><div class="field" style="flex:1;margin:0"><label for="sName">Name der App</label><input id="sName" maxlength="30" autocomplete="off" value="' + esc(settings.name || "herdr") + '"><small>Oben links, im Titel des Tabs und in Push-Nachrichten, auf allen Geräten</small></div><button type="button" class="btn" data-name-save>Speichern</button></div></div>' +
       '<div class="gh">So sieht eine Push-Nachricht aus</div>' +
       '<div class="lock"><div class="clock">' + new Date().toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</div><div class="date">' + new Date().toLocaleDateString(I18N.locale(), { weekday: "long", day: "numeric", month: "long" }) + '</div>' +
-        '<div class="notif"><div class="ic">h</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
+        '<div class="notif"><div class="ic">' + esc((settings.name || "h").charAt(0).toLowerCase()) + '</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
       '</div>' +
       '<div class="gh">Benachrichtigen, wenn ein Agent</div>' +
       '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
@@ -2525,6 +2536,11 @@
     }
     if (integClick(t)) return;
     if (secClick(t)) return;
+    if (t.closest("[data-name-save]")) {
+      const n = $("#sName").value;
+      API.put("/api/settings", { ...settings, name: n }).then(s => { settings = s; $("#sName").value = s.name; showName(s.name); toast("Gespeichert"); }).catch(err => toast(err.message));
+      return;
+    }
     if (t.dataset.lang) {
       // Der Server schickt Push-Nachrichten und Mails in der zuletzt gewählten Sprache
       if (t.dataset.lang !== I18N.lang) { const l = t.dataset.lang; settings.lang = l; API.put("/api/settings", settings).catch(() => {}).finally(() => I18N.set(l)); }
@@ -2772,7 +2788,7 @@
     }
   }
   API.connect(onMessage, online => { wsOnline = online; renderConn(); if (online) loadUpd(); });
-  API.get("/api/settings").then(s => { settings = s; }).catch(() => {});
+  API.get("/api/settings").then(s => { settings = s; showName(s.name); }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();
