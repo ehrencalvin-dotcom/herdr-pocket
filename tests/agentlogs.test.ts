@@ -1,9 +1,9 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseCodex, codexPath, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists, guessCodexSession, parseCodexLimits } from "../server/agentlogs.ts";
+import { parseCodex, codexPath, readCodexFile, codexParseCount, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists, guessCodexSession, parseCodexLimits } from "../server/agentlogs.ts";
 
 const L = (o: any) => JSON.stringify(o);
 const ev = (item: any, ts = "2026-12-03T10:00:00.000Z") => L({ timestamp: ts, type: "event_msg", payload: { type: "item_completed", item } });
@@ -161,4 +161,38 @@ test("Codex-Abo: neueste rate_limits, nach Fensterlänge zugeordnet, abgelaufene
   expect(parseCodexLimits(text, now)).toEqual({ at: Date.parse("2026-12-03T10:00:00.000Z"), five: { pct: 13, resetsAt: (now + 200) * 1000 }, week: { pct: 3, resetsAt: (now + 9000) * 1000 } });
   expect(parseCodexLimits(rl(40, 5, now - 1, now + 50), now)!.five).toBeNull();
   expect(parseCodexLimits("kein json", now)).toBeNull();
+});
+
+test("Codex: Fehlschlag der Dateisuche wird kurz gemerkt, danach neu gesucht", () => {
+  const home = mkdtempSync(join(tmpdir(), "codex-"));
+  const dir = join(home, "sessions", "2026", "12", "04");
+  mkdirSync(dir, { recursive: true });
+  const sid = "0123abcd-1111-2222-3333-777755556666";
+  let now = 1_000_000;
+  expect(codexPath(sid, home, () => now)).toBeNull();
+  const f = join(dir, "rollout-2026-12-04T10-00-00-" + sid + ".jsonl");
+  writeFileSync(f, "");
+  now += 1000;
+  expect(codexPath(sid, home, () => now)).toBeNull();   // noch gemerkt, kein neuer Scan
+  now += 10_000;
+  expect(codexPath(sid, home, () => now)).toBe(f);
+});
+
+test("Codex: Verlauf wird fortlaufend gelesen, alte Zeilen nicht neu geparst", async () => {
+  const f = join(mkdtempSync(join(tmpdir(), "codex-")), "rollout.jsonl");
+  const msg = (role: string, text: string) => L({ timestamp: "2026-12-04T10:00:00Z", type: "response_item", payload: { type: "message", role, content: [{ type: "input_text", text }] } }) + "\n";
+  writeFileSync(f, msg("user", "Hallo") + msg("assistant", "Grüß dich"));
+  const a = await readCodexFile(f, "");
+  expect(a!.feed.map(x => (x as any).v)).toEqual(["Hallo", "Grüß dich"]);
+  const n0 = codexParseCount();
+  appendFileSync(f, msg("user", "Weiter"));
+  const b = await readCodexFile(f, "");
+  expect(b!.feed.map(x => (x as any).v)).toEqual(["Hallo", "Grüß dich", "Weiter"]);
+  expect(codexParseCount() - n0).toBe(1);   // nur die neue Zeile
+  // unvollständige letzte Zeile mit Umlaut: erst beim nächsten Mal
+  const tail = Buffer.from(msg("assistant", "Schön"));
+  appendFileSync(f, tail.subarray(0, 20));
+  expect((await readCodexFile(f, ""))!.feed.length).toBe(3);
+  appendFileSync(f, tail.subarray(20));
+  expect((await readCodexFile(f, ""))!.feed.map(x => (x as any).v).at(-1)).toBe("Schön");
 });
