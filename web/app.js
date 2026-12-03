@@ -460,7 +460,7 @@
       const out = [x.out || "", x.err || ""].filter(Boolean).join("\n"), n = out ? out.split("\n").length : 0;
       const body = x.out === undefined ? '<div class="bash-run">läuft …</div>'
         : !out ? '<div class="bash-run">keine Ausgabe</div>'
-        : '<details class="bash-out"' + (n <= 8 ? " open" : "") + '><summary>Ausgabe, ' + n + (n === 1 ? " Zeile" : " Zeilen") + (x.more ? ", " + x.more + " ältere ausgeblendet" : "") + '</summary>' +
+        : '<details class="bash-out"' + detAttr("b" + hashStr(x.cmd + "|" + (x.at || "")), n <= 8) + '><summary>Ausgabe, ' + n + (n === 1 ? " Zeile" : " Zeilen") + (x.more ? ", " + x.more + " ältere ausgeblendet" : "") + '</summary>' +
           (x.out ? '<pre>' + esc(x.out) + '</pre>' : "") + (x.err ? '<pre class="err">' + esc(x.err) + '</pre>' : "") + '</details>';
       return '<div class="msg-bash"><div class="bash-cmd"><code>' + esc(x.cmd.startsWith("!") ? x.cmd : "! " + x.cmd) + '</code>' + (tm ? '<small>' + tm + '</small>' : "") + '</div>' + body + '</div>';
     }
@@ -474,7 +474,7 @@
       }
       return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + '</div>';
     }
-    if (x.t === "compact") return '<details class="compact"><summary><span>Unterhaltung ' + (x.trigger === "manual" ? "komprimiert" : "automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
+    if (x.t === "compact") return '<details class="compact"' + detAttr("c" + hashStr(x.v || ""), false) + '><summary><span>Unterhaltung ' + (x.trigger === "manual" ? "komprimiert" : "automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
     const tk = x.t === "tool" ? browserTool(x.k) : null;
     if (tk) {
       return '<div class="tool btool"><span class="k">' + GLOBE_SVG + esc(BROWSER_VERB[tk] || tk) + '</span><code>' + esc(x.a) + '</code>' + (x.s === "ok" ? '<span class="ok">✓</span>' : x.s === "err" ? '<span class="err">Fehler</span>' : '<span class="run">läuft</span>') +
@@ -662,12 +662,14 @@
     const F = feeds[a.id];
     if (!F) return '<div class="loading">Lade Verlauf …</div>';
     let h = "", grp = [];
+    const seenGk = {};
     const flush = (live) => {
       if (!grp.length) return;
       if (grp.length === 1) { h += itemHTML(grp[0]); grp = []; return; }
       const run = live || grp.some(x => x.s === "run");
       const nd = grp.filter(x => x.t === "diff").length;
-      h += '<details class="work"' + (run ? " open" : "") + '><summary><b>' + (run ? "Arbeitet gerade" : "Hat gearbeitet") + '</b>' + grp.length + ' Schritte' + (nd ? ' · ' + nd + (nd === 1 ? " Datei" : " Dateien") + ' geändert' : "") + CHEV + '</summary><div>' + grp.map(itemHTML).join("") + '</div></details>';
+      const g0 = grp[0], gk = "w" + hashStr([g0.t, g0.k, g0.a, g0.f].join("|")), gn = (seenGk[gk] = (seenGk[gk] || 0) + 1);
+      h += '<details class="work"' + detAttr(gk + "." + gn, run) + '><summary><b>' + (run ? "Arbeitet gerade" : "Hat gearbeitet") + '</b>' + grp.length + ' Schritte' + (nd ? ' · ' + nd + (nd === 1 ? " Datei" : " Dateien") + ' geändert' : "") + CHEV + '</summary><div>' + grp.map(itemHTML).join("") + '</div></details>';
       grp = [];
     };
     if (!F.feed.length && a.welcome) h += welcomeHTML(a);
@@ -1027,7 +1029,44 @@
     if (feedVisible(nfs)) { nfs.scrollTop = atBottom ? nfs.scrollHeight : top; feedStick = atBottom; feedTop = nfs.scrollTop; }
     else requestAnimationFrame(() => { const f = $("#feedScroll"); if (feedVisible(f)) f.scrollTop = atBottom ? f.scrollHeight : top; });
   }
+  // Fokus über ein Neuzeichnen retten: Element über sein erstes data-Attribut (sonst die id) wiederfinden
+  function focusSel(el) {
+    if (!el || !el.attributes) return null;
+    const q = v => '"' + String(v).replace(/["\\]/g, "\\$&") + '"';
+    for (const a of el.attributes) if (a.name.startsWith("data-") && a.name !== "data-noi18n") return el.tagName.toLowerCase() + "[" + a.name + "=" + q(a.value) + "]";
+    return el.id ? "#" + el.id.replace(/[^\w-]/g, "\\$&") : null;
+  }
+  function keepFocus(box, fn) {
+    const ae = document.activeElement;
+    const sel = box && ae && ae !== document.body && box.contains(ae) ? focusSel(ae) : null;
+    const r = fn();
+    if (sel && !box.contains(document.activeElement)) { const n = box.querySelector(sel); if (n) try { n.focus({ preventScroll: true }); } catch (_) {} }
+    return r;
+  }
+  // Auf- und zugeklappte Abschnitte im Chat (Arbeitsschritte, Ausgaben, Zusammenfassungen) je Agent merken, wenn man sie selbst
+  // umschaltet; sonst gilt die Vorgabe (laufende Schritte offen)
+  const detOpen = {};
+  const detAttr = (dk, def) => { const m = detOpen[state.agent]; const on = m && dk in m ? m[dk] : def; return ' data-dk="' + esc(dk) + '"' + (on ? " open" : ""); };
+  document.addEventListener("click", e => {
+    const sm = e.target.closest && e.target.closest("summary"), d = sm && sm.parentElement;
+    if (!d || !d.dataset || !d.dataset.dk || !state.agent) return;
+    (detOpen[state.agent] || (detOpen[state.agent] = {}))[d.dataset.dk] = !d.open;
+  }, true);
+  // Markierter Text im Chat (zum Zitieren oder Kopieren): Neuzeichnen kurz aufschieben, höchstens 20 s
+  let feedHold = 0, feedHeld = false;
+  function feedSelected() {
+    const sel = window.getSelection && window.getSelection(), fs = $("#feedScroll");
+    if (!sel || sel.isCollapsed || !sel.rangeCount || !fs) return false;
+    const n = sel.getRangeAt(0).commonAncestorContainer;
+    return fs.contains(n.nodeType === 1 ? n : n.parentNode);
+  }
+  document.addEventListener("selectionchange", () => { if (feedHeld && !feedSelected()) { feedHeld = false; feedHold = 0; renderMain(); } });
   function keepComposer(fn) {
+    const m = $("#p-main");
+    const ae = document.activeElement;
+    const fsel = ae && ae.id !== "msg" && m.contains(ae) ? focusSel(ae) : null;
+    const sc = [...m.querySelectorAll(".scroll")].find(x => x.id !== "feedScroll");
+    const scTop = sc ? sc.scrollTop : 0;
     const ta = $("#msg");
     const hadFocus = ta && document.activeElement === ta;
     const sel = ta ? [ta.selectionStart, ta.selectionEnd] : null;
@@ -1042,6 +1081,9 @@
     if (voice || voiceBusy) markVoice();
     if (nt && key && !kept) { nt.value = drafts[key] || ""; autoGrow(nt); if (hadFocus) { nt.focus(); try { nt.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
     applyFeedScroll(atBottom, top);
+    const nsc = sc && [...m.querySelectorAll(".scroll")].find(x => x.id !== "feedScroll");
+    if (nsc && nsc !== sc && nsc.className === sc.className) nsc.scrollTop = scTop;
+    if (fsel && !m.contains(document.activeElement)) { const n = m.querySelector(fsel); if (n) try { n.focus({ preventScroll: true }); } catch (_) {} }
   }
   function syncClear() { const t = $("#msg"), b = document.querySelector("[data-clear-msg]"); if (t && b) b.hidden = !t.value; }
   function autoGrow(t) { setTimeout(syncClear, 0); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; }
@@ -1071,6 +1113,12 @@
       m.innerHTML = isDesk() ? '<div class="empty">Wähle links einen Agent.</div>' : "";
       return;
     }
+    const oc = m.querySelector(".composer");
+    if (state.view === "chat" && was === state.tab && oc && oc.dataset.key === a.id && feedSelected()) {
+      if (!feedHold) feedHold = Date.now();
+      if (Date.now() - feedHold < 20000) { feedHeld = true; return; }
+    }
+    feedHold = 0; feedHeld = false;
     const mode = MODE[a.mode] || MODE.default;
     keepComposer(() => patchMain(m,
         '<div class="dhead gutter">' + BACK +
@@ -1352,7 +1400,7 @@
     return "Regel in " + Object.keys(x.agents).map(k => RULE_PATH[k] || k).join(", ") + (parts.length > 1 || x.state !== "aus" ? " (" + parts.join(", ") + ")" : "") + ". Gilt für neu gestartete Sitzungen";
   }
   function saveFeat(patch) {
-    API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg(); refreshState(); toast("Gespeichert"); })
+    API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg("featGroup"); refreshState(); toast("Gespeichert"); })
       .catch(e => { toast(e.message || "Ging nicht"); paintInteg(); });
   }
   // Modell fürs Gespräch: aus dem Katalog der Hintergrund-KI, je KI gemerkt; nur bei mehr als einem Modell
@@ -1470,7 +1518,7 @@
     const m = integ.mail, cur = (m && m.smtp) || {};
     const body = Object.assign({ host: val("mHost"), port: Number(val("mPort")) || 0, security: (integ.mailSec || cur.security || ""), from: val("mFrom"), user: val("mUser") }, extra || {});
     const pass = $("#mPass") ? $("#mPass").value : ""; if (pass) body.pass = pass;
-    return API.put("/api/settings/mail", body).then(v => { integ.mail = v; integ.mailSec = null; paintInteg(); API.get("/api/settings/features").then(f => { integ.feat = f; paintInteg(); }); toast(body.host ? "Gespeichert" : "Mailserver entfernt"); });
+    return API.put("/api/settings/mail", body).then(v => { integ.mail = v; integ.mailSec = null; paintInteg("mailGroup"); API.get("/api/settings/features").then(f => { integ.feat = f; paintInteg(); }); toast(body.host ? "Gespeichert" : "Mailserver entfernt"); });
   }
   // Hintergrund-KI: wer Optimierer, Zusammenfassung, Gespräch und Aufträge übernimmt
   const AI_NAME = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI (opencode)", openai: "Eigene API" };
@@ -1494,7 +1542,7 @@
     const a = integ.ai;
     const body = Object.assign({ provider: a.provider, baseUrl: $("#aiBase") ? val("aiBase") : a.baseUrl, model: $("#aiModel") ? val("aiModel") : a.model }, extra || {});
     const key = $("#aiKey") ? val("aiKey") : ""; if (key) body.key = key;
-    return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); loadModels(true); toast("Gespeichert"); });
+    return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg("aiGroup"); refreshState(); loadModels(true); toast("Gespeichert"); });
   }
   // Eigene Anmeldung (nur ohne Cloudflare): Passwort, Authenticator-App, Passkeys, Abmelden
   const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -1599,19 +1647,40 @@
     }
     return false;
   }
-  function paintInteg() {
-    const mg = $("#mailGroup"); if (mg && !(document.activeElement && /^m[A-Z]/.test(document.activeElement.id || ""))) mg.innerHTML = mailSetHTML();
-    const ag = $("#aiGroup"); if (ag && !(document.activeElement && /^ai/.test(document.activeElement.id || ""))) ag.innerHTML = aiSetHTML();
-    const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
-    const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
-    const tg = $("#ttsGroup"); if (tg) tg.innerHTML = ttsSetHTML();
-    const gg = $("#tgGroup"); if (gg) gg.innerHTML = tgSetHTML();
-    const sg = $("#storeGroup"); if (sg) sg.innerHTML = storeSetHTML();
-    const fg = $("#featGroup"); if (fg && !(document.activeElement && document.activeElement.id === "fModel")) fg.innerHTML = featSetHTML();
+  // Gruppen der Einstellungen einzeln neu zeichnen, nur wenn sich ihr Inhalt geändert hat. Ungespeicherte Eingaben und der
+  // Fokus bleiben stehen (Ladevorgänge, Browser-Fortschritt alle 1,5 s); nur die gerade gespeicherte Gruppe (fresh) zeigt
+  // wieder den Stand vom Server.
+  const painted = {};
+  function paintGroup(id, fn, fresh) {
+    const g = $("#" + id); if (!g) return;
+    const html = fn();
+    if (painted[id] === html && g.dataset.painted === "1" && !fresh) return;
+    const keep = {};
+    if (!fresh) g.querySelectorAll("input[id],textarea[id],select[id]").forEach(e => {
+      const dirty = e.tagName === "SELECT" ? [...e.options].some(o => o.selected !== o.defaultSelected) : e.type === "checkbox" ? e.checked !== e.defaultChecked : e.value !== e.defaultValue;
+      if (dirty) keep[e.id] = e.type === "checkbox" ? e.checked : e.value;
+    });
+    const ae = document.activeElement, focusId = ae && g.contains(ae) && ae.id ? ae.id : null;
+    const selr = focusId && typeof ae.selectionStart === "number" ? [ae.selectionStart, ae.selectionEnd] : null;
+    keepFocus(g, () => { g.innerHTML = html; });
+    painted[id] = html; g.dataset.painted = "1";
+    for (const k in keep) { const e = document.getElementById(k); if (e && g.contains(e)) { if (e.type === "checkbox") e.checked = keep[k]; else e.value = keep[k]; } }
+    if (focusId && !fresh) { const e = document.getElementById(focusId); if (e && g.contains(e) && document.activeElement !== e) { try { e.focus({ preventScroll: true }); if (selr) e.setSelectionRange(selr[0], selr[1]); } catch (_) {} } }
+  }
+  function paintInteg(fresh) {
+    const f = id => fresh === id;
+    paintGroup("mailGroup", mailSetHTML, f("mailGroup"));
+    paintGroup("aiGroup", aiSetHTML, f("aiGroup"));
+    paintGroup("voiceGroup", voiceSetHTML, f("voiceGroup"));
+    paintGroup("browserSetGroup", browserSetHTML, f("browserSetGroup"));
+    paintGroup("ttsGroup", ttsSetHTML, f("ttsGroup"));
+    paintGroup("tgGroup", tgSetHTML, f("tgGroup"));
+    paintGroup("storeGroup", storeSetHTML, f("storeGroup"));
+    paintGroup("featGroup", featSetHTML, f("featGroup"));
   }
   function loadInteg() {
-    API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
-    if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+    API.get("/api/settings/voice").then(v => { integ.voice = v; paintInteg(); }).catch(e => toast(e.message));
+    if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/telegram").then(v => { integ.tg = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
@@ -1623,13 +1692,13 @@
   function saveTtsSet(extra) {
     const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice }, extra || {});
     const key = val("tKey"); if (key) body.key = key;
-    return API.put("/api/settings/tts", body).then(v => { integ.tts = v; paintInteg(); toast("Gespeichert"); });
+    return API.put("/api/settings/tts", body).then(v => { integ.tts = v; paintInteg("ttsGroup"); toast("Gespeichert"); });
   }
   const val = id => { const e = $("#" + id); return e ? e.value.trim() : ""; };
   function saveVoiceSet(extra) {
     const body = { baseUrl: val("vBase"), model: val("vModel"), language: val("vLang") };
     const key = val("vKey"); if (key) body.key = key;
-    return API.put("/api/settings/voice", Object.assign(body, extra || {})).then(v => { integ.voice = v; paintInteg(); S.voice = !!v.keyHint; toast("Gespeichert"); });
+    return API.put("/api/settings/voice", Object.assign(body, extra || {})).then(v => { integ.voice = v; paintInteg("voiceGroup"); S.voice = !!v.keyHint; toast("Gespeichert"); });
   }
   let restartArmed = 0;
   function integClick(t) {
@@ -1661,7 +1730,7 @@
     if (t.hasAttribute("data-tsave")) { saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tclear")) { saveTtsSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-ttest")) { saveTtsSet().then(() => window.HerdrTalk && window.HerdrTalk.sample("Hallo, so klinge ich im Gespräch. Frag mich einfach, was dein Agent gerade macht.")).catch(e => toast(e.message)); return true; }
-    const setTg = v => { integ.tg = v; paintInteg(); };
+    const setTg = v => { integ.tg = v; paintInteg("tgGroup"); };
     if (t.hasAttribute("data-gsave")) {
       const tk = val("gToken"); if (!tk) { toast("Erst einen Token eintragen"); return true; }
       API.put("/api/settings/telegram", { token: tk }).then(v => { setTg(v); toast("Gespeichert"); }).catch(e => toast(e.message));
@@ -1696,7 +1765,7 @@
     if (t.hasAttribute("data-bsave")) {
       toast("Trage den MCP-Server ein …");
       API.put("/api/settings/browser/mcp", { version: val("bVer"), cdp: val("bCdp") }).then(r => {
-        integ.browser = Object.assign({}, integ.browser, { mcp: r.mcp }); paintInteg(); toast("MCP-Server eingetragen");
+        integ.browser = Object.assign({}, integ.browser, { mcp: r.mcp }); paintInteg("browserSetGroup"); toast("MCP-Server eingetragen");
       }, e => toast(e.message));
       return true;
     }
@@ -1912,7 +1981,8 @@
   // Daten laden
   async function loadFeed(id) {
     const prev = feeds[id];
-    try { feeds[id] = await API.get("/api/agents/" + encodeURIComponent(id) + "/feed"); } catch (_) { return; }
+    let sig;
+    try { const r = await API.get("/api/agents/" + encodeURIComponent(id) + "/feed"); sig = JSON.stringify(r); if (prev && prev.sig === sig) return; feeds[id] = r; r.sig = sig; } catch (_) { return; }
     // Beginn der laufenden Runde aus der Statuszeile; kleine Abweichungen beim Nachladen nicht übernehmen, sonst springt die Uhr
     const sp = feeds[id].spinner;
     if (sp && sp.secs != null) {
@@ -2653,7 +2723,7 @@
           drafts[id] = ta.value; store.set("drafts", drafts); autoGrow(ta); syncClear();
           toast("Text ist wieder im Eingabefeld");
         }
-        if (feeds[id]) feeds[id].dropped = null;
+        if (feeds[id]) { feeds[id].dropped = null; feeds[id].sig = null; }
         renderMain(); refreshState(); setTimeout(() => loadFeed(id), 700);
       }).catch(() => { loadFeed(id); });
       return;
@@ -2677,7 +2747,7 @@
         toast("Im Eingabefeld, ergänze und sende selbst");
       }
       if (key === "1" && !(opt && /^Chat/i.test(opt.label))) tipOpen[id] = true;
-      if (tip && tip.own) { feeds[id].tip = null; renderMain(); }
+      if (tip && tip.own) { feeds[id].tip = null; feeds[id].sig = null; renderMain(); }
       act(() => API.post("/api/agents/" + enc(id) + "/tip", tip && tip.own ? { key, own: true, id: tip.id } : { key })).then(() => { setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }).catch(() => {});
       return;
     }

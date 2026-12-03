@@ -3283,3 +3283,48 @@ test("Terminal: mehrfaches Umschalten startet keine weiteren Abfrageschleifen", 
   expect(n).toBeLessThanOrEqual(3);
   await w.happyDOM.abort(); w.close();
 });
+
+test("Live-Update im Chat: aufgeklappte Schritte bleiben offen, Fokus bleibt auf dem Knopf", async () => {
+  quickFeed = [{ t: "user", v: "a" }, { t: "tool", k: "Bash", a: "x", s: "ok" }, { t: "tool", k: "Bash", a: "y", s: "ok" }, { t: "text", v: "Zwischenstand" }, { t: "user", v: "b" }];
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(150);
+    const det = d.querySelector("details.work") as any;
+    expect(det.open).toBe(false);
+    (det.querySelector("summary") as any).click();
+    det.open = true;
+    const q = d.querySelector("[data-quote]") as any;
+    q.focus();
+    quickFeed = [...quickFeed, { t: "text", v: "Neu" }];
+    FakeWS.last!.push({ type: "feed", pane: "w1:p2" });
+    await tick(150);
+    expect(d.querySelector(".feed")!.textContent).toContain("Neu");
+    expect((d.querySelector("details.work") as any).open).toBe(true);
+    expect((d.activeElement as any).dataset.quote).toBe(q.dataset.quote);
+    await w.happyDOM.abort(); w.close();
+  } finally { quickFeed = null; }
+});
+
+test("Einstellungen: Neuzeichnen anderer Gruppen lässt ungespeicherte Eingaben und Fokus stehen", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  await tick(150);
+  const k = d.getElementById("tKey") as any;
+  k.focus(); k.value = "sk-ungespeichert";
+  const m = d.getElementById("vModel") as any;
+  m.value = "mein-modell";
+  // Speicherdauer ändern zeichnet alle Gruppen neu
+  (d.querySelector('[data-store-days="7"]') as any).click();
+  await tick(100);
+  expect((d.getElementById("tKey") as any).value).toBe("sk-ungespeichert");
+  expect((d.getElementById("vModel") as any).value).toBe("mein-modell");
+  expect(d.activeElement && (d.activeElement as any).id).toBe("tKey");
+  // Speichern der Gruppe zeigt wieder den Stand vom Server
+  (d.querySelector("[data-tsave]") as any).click();
+  await tick(100);
+  expect((d.getElementById("tKey") as any).value).toBe("");
+  expect((d.getElementById("vModel") as any).value).toBe("mein-modell");
+  await w.happyDOM.abort(); w.close();
+});
