@@ -4,6 +4,7 @@ import { call as herdrCall, HerdrError } from "./herdr.ts";
 import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, markOpencodeCursor, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
 import { readFileSync, readdirSync } from "fs";
+import { codexArgs, checkCodex } from "./codexmodels.ts";
 
 type CallFn = (method: string, params: object, opts?: object) => Promise<any>;
 export type KillFn = (pane: string, signal: "SIGTERM" | "SIGKILL") => number;
@@ -291,12 +292,14 @@ export class Actions {
     throw new ActionError(504, "Agent hat sich nicht beendet");
   }
 
-  // agent: claude (Standard), codex (ChatGPT-Abo) oder opencode (lokale KI über LiteLLM). Modus, Modell, Effort nur bei claude.
+  // agent: claude (Standard), codex (ChatGPT-Abo) oder opencode (lokale KI über LiteLLM). Modus nur bei claude,
+  // Modell und Effort bei claude und codex (bei codex frei aus der Liste von Codex, hier nur das Format geprüft).
   async startAgent(o: { ws?: string; newSpace?: string; cwd: string; mode?: Mode; model?: string; effort?: string; prompt?: string; shell?: boolean; agent?: string }): Promise<string> {
     if (!o.cwd) throw new ActionError(400, "Projektordner fehlt");
     const kind = o.agent || "claude";
     if (!o.shell && !AGENT_KINDS.has(kind)) throw new ActionError(400, "Unbekannter Agent");
     if (!o.shell && kind === "claude" && (!MODELS.has(o.model!) || !EFFORTS.has(o.effort!) || !MODES.includes(o.mode!))) throw new ActionError(400, "Ungültige Einstellungen");
+    if (!o.shell && kind === "codex" && checkCodex([], o.model, o.effort)) throw new ActionError(400, "Ungültige Einstellungen");
     return this.wrap((async () => {
       let ws = o.ws;
       let tabId: string | undefined;
@@ -312,7 +315,7 @@ export class Actions {
       const pane = panes.panes.find((p: any) => p.tab_id === tabId)?.pane_id;
       if (!pane) throw new ActionError(500, "Neues Fenster nicht gefunden");
       if (o.shell) return pane;
-      await this.startIn(pane, o.cwd, kind === "claude" ? this.args(o) : [], kind);
+      await this.startIn(pane, o.cwd, kind === "claude" ? this.args(o) : kind === "codex" ? codexArgs(o) : [], kind);
       if (o.prompt?.trim()) {
         for (let i = 0; i < 40; i++) {
           await this.sleep(500);

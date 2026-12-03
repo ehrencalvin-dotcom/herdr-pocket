@@ -189,6 +189,21 @@ test("startAgent mit Codex: herdr-Art codex, keine Claude-Optionen", async () =>
   expect(s.p.args).toEqual([]);
 });
 
+test("startAgent mit Codex, Modell und Effort: -m und model_reasoning_effort", async () => {
+  const { calls, fn } = startFake();
+  await new Actions(fn as any, () => snap("idle"), 0).startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "codex", model: "gpt-6.2-sol", effort: "xhigh", mode: "auto" } as any);
+  const s = calls.find(c => c.m === "agent.start")!;
+  expect(s.p.kind).toBe("codex");
+  expect(s.p.args).toEqual(["-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="xhigh"']);
+});
+
+test("startAgent mit Codex und unsauberem Modellnamen: 400, nichts gestartet", async () => {
+  const { calls, fn } = startFake();
+  const e: any = await new Actions(fn as any, () => snap("idle"), 0).startAgent({ ws: "w1", cwd: "/x", agent: "codex", model: "--dangerously-bypass" } as any).catch(e => e);
+  expect(e.status).toBe(400);
+  expect(calls.length).toBe(0);
+});
+
 test("startAgent mit lokaler KI: herdr-Art opencode", async () => {
   const { calls, fn } = startFake();
   await new Actions(fn as any, () => snap("idle"), 0).startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "opencode" } as any);

@@ -17,6 +17,10 @@ const STATE = {
 };
 const VOICE = { baseUrl: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo", language: "de", keyHint: "gsk_…1234", keySource: "dienst" };
 const BSTAT = { container: { state: "running", since: "2026-11-23T03:00:40Z" }, cdp: { ok: true, browser: "Chrome/158.0.1" }, mcp: { connected: true, status: "Connected", version: "0.0.84", cdp: "http://127.0.0.1:9222", outputDir: "/home/alex/.cache/playwright-mcp" }, latest: "0.0.86" };
+const CODEX_MODELS = { model: "gpt-6-luna", effort: null, models: [
+  { slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", desc: "Am stärksten", efforts: ["low", "medium", "high", "xhigh", "ultra"], effort: "low" },
+  { slug: "gpt-6-luna", name: "GPT-6-Luna", desc: "Schnell und günstig", efforts: ["low", "medium", "high"], effort: "medium" },
+] };
 let srv: any;
 let runsentMock: Record<string, number> = {};
 let UPD: any = { available: true, blocker: null, busy: false, branch: "main", current: "aaaaaaa1111", latest: "bbbbbbb2222", behind: 2, ahead: 0, dirty: false, ci: "ok", ciUrl: "https://github.com/x/y/commit/b", checkedAt: Date.now(), commits: [{ sha: "bbbbbbb2222", at: 0, subject: "Neue Funktion" }, { sha: "ccccccc3333", at: 0, subject: "Fehler behoben" }] };
@@ -36,6 +40,8 @@ beforeAll(() => {
       const J = (d: any) => Response.json(d);
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname === "/api/update") return J(UPD);
+      if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
+      if (u.pathname === "/api/agents" && req.method === "POST") return J({ pane: "w1:p9" });
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
@@ -2254,6 +2260,42 @@ test("Nicht eingerichtete Bausteine sind ausgeblendet: Agents, Telegram, Browser
     expect(d.querySelector("[data-tsearch]")).toBeNull();
     await w.happyDOM.abort(); w.close();
   } finally { st.features = was; st.browser = wb; }
+});
+
+test("Neuer Agent mit Codex: Modell und Effort aus der Liste von Codex, beim Start als codexModel/codexEffort", async () => {
+  const st = STATE as any, was = st.features;
+  st.features = { kinds: ["codex", "claude"], localModel: "", telegram: false, mail: false, search: false, gh: false };
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector("[data-new]") as any).click();
+    await new Promise(r => setTimeout(r, 150));
+    // Codex ist die erste Art: Claude-Felder aus, Codex-Felder an, Vorgabe aus config.toml vorgewählt
+    expect((d.getElementById("draftCfg") as any).hidden).toBe(true);
+    expect((d.getElementById("codexCfg") as any).hidden).toBe(false);
+    const sel = d.getElementById("cxModel") as any;
+    expect([...sel.options].map((o: any) => o.value)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
+    expect(sel.value).toBe("gpt-6-luna");
+    expect(d.getElementById("codexCfg")!.textContent).toContain("Schnell und günstig");
+    expect(d.querySelector('[data-set="cx-effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("medium");
+    // Anderes Modell: Effort-Stufen wechseln mit, "ultra" gibt es nur dort
+    sel.value = "gpt-6.2-sol"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+    expect([...d.querySelectorAll('[data-set="cx-effort"]')].map((b: any) => b.dataset.val)).toContain("ultra");
+    (d.querySelector('[data-set="cx-effort"][data-val="xhigh"]') as any).click();
+    expect(d.querySelector('[data-set="cx-effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("xhigh");
+    // Wechsel auf Claude zeigt dessen Felder, zurück auf Codex wieder die eigenen
+    (d.querySelector('#kindChips [data-kind="claude"]') as any).click();
+    expect((d.getElementById("draftCfg") as any).hidden).toBe(false);
+    expect((d.getElementById("codexCfg") as any).hidden).toBe(true);
+    (d.querySelector('#kindChips [data-kind="codex"]') as any).click();
+    calls.length = 0;
+    (d.querySelector("[data-start]") as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const post = calls.find(c => c.m === "POST" && c.p === "/api/agents")!;
+    expect(post.body.agent).toBe("codex");
+    expect(post.body.codexModel).toBe("gpt-6.2-sol");
+    expect(post.body.codexEffort).toBe("xhigh");
+    await w.happyDOM.abort(); w.close();
+  } finally { st.features = was; }
 });
 
 test("Ohne Claude: Aufträge-Tab und Optimieren ausgeblendet", async () => {

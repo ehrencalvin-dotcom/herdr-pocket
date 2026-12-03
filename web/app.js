@@ -1635,6 +1635,23 @@
       '<div class="field"><label>Modell</label><div class="radios">' + MODELS.map(x => '<button type="button" data-set="' + pre + 'model" data-val="' + x.v + '" aria-pressed="' + (c.model === x.v) + '"><span class="r"></span><span><b>' + esc(x.n) + '</b>' + (x.d ? '<small>' + esc(x.d) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
       '<div class="field"><label>Effort</label><div class="segw">' + EFFORTS.map(e => '<button type="button" data-set="' + pre + 'effort" data-val="' + e[0] + '" aria-pressed="' + (c.effort === e[0]) + '">' + esc(e[1]) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>';
   }
+  // Codex: Modelle und Effort-Stufen liefert der Server aus der Liste von Codex; null = noch nicht geladen
+  let codexList = null;
+  async function loadCodexModels() {
+    try { codexList = await API.get("/api/codex/models"); } catch (_) { codexList = { models: [], model: null, effort: null }; }
+    const box = $("#codexCfg"); if (box) box.innerHTML = codexFields();
+  }
+  function codexFields() {
+    const L = codexList;
+    if (!L) return '<div class="hint">Lade Modelle von Codex …</div>';
+    if (!L.models.length) return '<div class="hint">Codex hat noch keine Modellliste. Einmal Codex starten, dann stehen die Modelle hier. Bis dahin gilt die Vorgabe von Codex.</div>';
+    const m = L.models.find(x => x.slug === draft.cxModel) || L.models.find(x => x.slug === L.model) || L.models[0];
+    draft.cxModel = m.slug;
+    if (!m.efforts.includes(draft.cxEffort)) draft.cxEffort = m.efforts.includes(L.effort) ? L.effort : m.effort;
+    return '<div class="field"><label for="cxModel">Modell</label><select id="cxModel">' + L.models.map(x => '<option value="' + esc(x.slug) + '"' + (x.slug === m.slug ? " selected" : "") + '>' + esc(x.name) + (x.slug === L.model ? " (Vorgabe)" : "") + '</option>').join("") + '</select>' +
+        (m.desc ? '<div class="hint" data-noi18n>' + esc(m.desc) + '</div>' : "") + '</div>' +
+      (m.efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + m.efforts.map(e => '<button type="button" data-set="cx-effort" data-val="' + esc(e) + '" aria-pressed="' + (draft.cxEffort === e) + '">' + esc(EFF[e] || e) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
+  }
   function openCfg(id) {
     cfgAgent = id || state.agent;
     const a = byId(cfgAgent); if (!a) return;
@@ -1661,9 +1678,11 @@
         '<option value="new">+ Neuer Space mit eigenem Namen …</option></select>' +
         '<div class="newspace" id="newSpaceBox"><input id="newSpaceName" placeholder="Name des neuen Space" autocomplete="off"></div></div>' +
       '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips() + '</div><div class="hint" id="kindHint">' + esc(kindHint(feat().kinds[0])) + '</div></div>' +
-      '<div id="draftCfg" style="display:grid;gap:14px">' + cfgFields(draft, "new-") + '</div>' +
+      '<div id="draftCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? "" : " hidden") + '>' + cfgFields(draft, "new-") + '</div>' +
+      '<div id="codexCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "codex" ? "" : " hidden") + '>' + codexFields() + '</div>' +
       '<div class="field" id="firstMsg"><label for="nt">Erste Nachricht (optional)</label><textarea id="nt" rows="3" placeholder="Was soll der Agent tun?"></textarea></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-start style="flex:1">Starten</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+    if (feat().kinds.includes("codex") && !codexList) loadCodexModels();
   }
   // Verbrauch: Zahlen kurz und deutsch ("241,7 Mio", "818k"), Kosten in US-Dollar wie in der API-Preisliste
   const de = (x, d) => x.toFixed(d).replace(".", ",");
@@ -2139,6 +2158,7 @@
     if (np && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(np)) { toast("Projektname: nur Buchstaben, Ziffern, Punkt, - und _"); return; }
     if (np && projects.includes(np)) { toast("Projekt „" + np + "“ gibt es schon"); return; }
     const body = { agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
+    if (kind === "codex" && codexList && codexList.models.length) { body.codexModel = draft.cxModel; body.codexEffort = draft.cxEffort; }
     if (wsv === "new") {
       body.newSpace = $("#newSpaceName").value.trim();
       if (!body.newSpace) { toast("Name für den neuen Space fehlt"); return; }
@@ -2387,6 +2407,7 @@
     if (t.dataset.set) {
       const k = t.dataset.set, v = t.dataset.val;
       if (k.startsWith("new-")) { draft[k.slice(4)] = v; $("#draftCfg").innerHTML = cfgFields(draft, "new-"); return; }
+      if (k === "cx-effort") { draft.cxEffort = v; $("#codexCfg").innerHTML = codexFields(); return; }
       const a = byId(cfgAgent);
       if (a && (a.status === "working" || a.status === "blocked")) { toast("Der Agent arbeitet gerade"); return; }
       closeSheet(); setCfg(cfgAgent, k, v); return;
@@ -2553,7 +2574,7 @@
       t.parentElement.querySelectorAll("[data-chip]").forEach(c => c.setAttribute("aria-pressed", c === t));
       if (t.dataset.kind) {
         const k = t.dataset.kind;
-        $("#draftCfg").hidden = k !== "claude"; $("#firstMsg").hidden = k === "shell";
+        $("#draftCfg").hidden = k !== "claude"; $("#codexCfg").hidden = k !== "codex"; $("#firstMsg").hidden = k === "shell";
         $("#kindHint").textContent = kindHint(k);
       }
       return;
@@ -2814,6 +2835,7 @@
   document.addEventListener("change", e => {
     if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
     if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { optModel = e.target.value; store.set("optModel", optModel); return; }
+    if (e.target.id === "cxModel") { draft.cxModel = e.target.value; $("#codexCfg").innerHTML = codexFields(); return; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }
   });
