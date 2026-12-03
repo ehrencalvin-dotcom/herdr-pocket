@@ -12,10 +12,11 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 |---|---|---|---|---|
 | Liste, Status, Wartet/Fertig | ✓ | ✓ | ✓ | herdr-Integration je Agent |
 | Freigaben und Fragen beantworten | ✓ | ◐ | ◐ | Bildschirm-Erkennung kennt nur die Dialoge von Claude Code; bei den anderen bleibt die Terminal-Ansicht mit Tasten |
-| Chatverlauf (Text, Werkzeuge, Diffs, Plan) | ✓ | ✗ | ✗ | liest nur `~/.claude/projects/*.jsonl`; Codex und opencode sehen nur das Terminal |
-| Antwortknöpfe (`antworten`-Block) | ✓ | ✗ | ✗ | Regel nur in `~/.claude/CLAUDE.md`, Knöpfe nur im Chatverlauf |
+| Chatverlauf (Text, Werkzeuge, Diffs, Plan) | ✓ | ✓ | ✓ | Claude: `~/.claude/projects/*.jsonl`; Codex: `~/.codex/sessions/**/rollout-*.jsonl`; opencode: `~/.local/share/opencode/opencode.db`. Sitzung meldet die herdr-Integration |
+| Antwortknöpfe (`antworten`-Block) | ✓ | ✓ | ✓ | Regel in der globalen Datei jedes Agents (`CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`) |
 | `!`-Befehle senden und im Chat sehen | ✓ | ✗ | ✗ | Chatverlauf |
-| Vorlesen, Live-Gespräch | ✓ | ✗ | ✗ | Chatverlauf, Gespräch läuft über `claude -p` |
+| Vorlesen | ✓ | ✓ | ✓ | Chatverlauf |
+| Live-Gespräch | ✓ | ✗ | ✗ | läuft über `claude -p` (Stufe 3) |
 | Modell, Modus, Effort wechseln | ✓ | ✗ | ✗ | nur Claude-Optionen |
 | Neu starten, Schlafen legen, Aufwecken | ✓ | ✗ | ✗ | nur `claude --resume` |
 | Slash-Befehle vervollständigen | ✓ | ✗ | ✗ | liest nur `~/.claude` |
@@ -24,21 +25,24 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Zusammenfassung (Briefing) | ◐ | ◐ | ◐ | Zählung nur aus Claude-Verläufen, Text über `claude -p --model haiku` |
 | Aufträge (geplante Läufe) | ✓ | ✗ | ✗ | `claude -p`; ohne Claude geht der ganze Tab nicht |
 | Nachricht verbessern (Optimierer) | ✓ | ✗ | ✗ | `claude -p` |
-| Browser für die Agents (MCP) | ✓ | ✗ | ✗ | `claude mcp add`; Codex und opencode bekommen keinen MCP-Eintrag |
+| Browser für die Agents (MCP) | ✓ | ✓ | ✓ | `claude mcp add`, `[mcp_servers.browser]` in `~/.codex/config.toml`, `mcp.browser` in `opencode.json` |
 | E-Mail aus Aufträgen | ✓ | ✗ | ✗ | Gmail-MCP in Claude |
-| Tipps („Wusste ich schon“, „Im Chat besprechen“) | ✓ | ✗ | ✗ | eingebautes Claude-Code-Plugin `cc-plugin-you-should-know@builtin`; für Codex und opencode gibt es nichts Vergleichbares |
-| Zitieren einer älteren Antwort | ✓ | ✗ | ✗ | Chatverlauf |
+| Tipps („Wusste ich schon“, „Im Chat besprechen“) | ✓ | ✓ | ✓ | Claude: Plugin `cc-plugin-you-should-know@builtin`; Codex und opencode: eigener Katalog `install/tips/*.json`, gemerkt in `tips.json` |
+| Zitieren einer älteren Antwort | ✓ | ✓ | ✓ | Chatverlauf |
+| Fehler melden | ✓ | ✓ | ✓ | `gh issue create`, sonst vorausgefüllte GitHub-Seite |
 | Git-Tab, Vorschau, Anhänge, Push, Telegram, Sprache | ✓ | ✓ | ✓ | unabhängig vom Agent |
 
-**Kern des Problems:** Fast alles Wertvolle hängt an Claude Code. Mit Codex oder opencode ist die App heute im Wesentlichen eine Statusliste mit Terminal.
+**Stand nach Stufe 1 und 2 (Chat):** Chat, Antwortknöpfe, Zitieren, Vorlesen, Browser und Tipps gehen mit allen drei Agents. Noch an Claude gebunden: Modell- und Moduswechsel, Neustart und Schlafen, Slash-Befehle, Kosten, Suche, Freigabe-Dialoge, Gespräch, Aufträge, Optimierer, Zusammenfassung (Stufe 2 Rest und Stufe 3).
+
+**Wichtig für Codex:** Codex führt den herdr-Hook erst aus, wenn man ihm einmal vertraut („Hooks need review“, Auswahl „Trust all and continue“). Ohne das meldet Codex weder Status noch Sitzung an herdr, und die App zeigt nur das Terminal.
 
 ## 2. Infrastruktur
 
 | Thema | Heute | Lücke |
 |---|---|---|
-| Betriebssystem | Linux mit systemd, Installer nur für apt (Debian, Ubuntu) | Fedora/RHEL (dnf), Arch (pacman) fehlen; macOS (launchd) fehlt ganz |
-| Prozessorarchitektur | x86_64 | Chrome-Container gibt es nicht für arm64 (Raspberry Pi, ARM-Server, Apple Silicon); Installer prüft das nicht |
-| Projektordner | fest `~/src` | nicht einstellbar; wer seine Projekte woanders hat, kann keine Agents starten |
+| Betriebssystem | Linux mit systemd; Pakete über apt, dnf, pacman, zypper (im CI auf Debian, Fedora, Arch, openSUSE geprüft) | macOS (launchd) fehlt; komplette Installation im CI nur auf Ubuntu |
+| Prozessorarchitektur | x86_64 und arm64 | Browser nur auf x86_64, der Assistent bietet ihn sonst nicht an |
+| Projektordner | `HERDR_APP_PROJECTS`, im Assistenten gefragt (Standard `~/src`) | erledigt |
 | Anmeldung | Cloudflare Access oder gar keine | keine eigene Anmeldung (Passwort, Passkey), kein OIDC (Google, Microsoft, Keycloak), kein Login über einen vorgeschalteten Proxy (oauth2-proxy, Authelia, Tailscale) |
 | Nutzer | genau eine E-Mail-Adresse | keine mehreren Nutzer, keine Rollen |
 | HTTPS | nur über Cloudflare | bei VPN und lokal nur http: keine Push-Nachrichten, iPhone-App eingeschränkt; kein eingebautes TLS (z. B. Caddy, `tailscale serve`) |
@@ -54,21 +58,22 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 |---|---|---|
 | Agents, lokales Modell | ✓ | ✓ |
 | Zugang (Cloudflare, VPN, lokal), Port, Adresse | ✓ | ✗ |
-| Browser-Container, MCP | ✓ (nur Claude) | Tab ein/aus |
+| Browser-Container, MCP | ✓ (alle Agents) | Tab ein/aus |
 | Sprachnachrichten (Groq) | ✓ | ✓ (eigener Bereich) |
 | Stimme (TTS) | ✗ (nur in der App) | ✓ |
 | Telegram | Schalter, Token nur in der App | ✓ |
 | E-Mail | Schalter, MCP von Hand | ✓ |
-| Antwortknöpfe, Abo-Anzeige | ✓ (nur Claude) | ✓ (nur Claude) |
+| Antwortknöpfe | ✓ (alle Agents) | ✓ (alle Agents) |
+| Abo-Anzeige | ✓ (nur Claude) | ✓ (nur Claude) |
 | Push (VAPID) | automatisch | ✓ je Gerät |
 | Schlafen nach x Stunden, Anhänge löschen, Ruhezeiten | Standardwerte | ✓ |
-| Projektordner | ✗ | ✗ |
+| Projektordner | ✓ | ✗ (nur Assistent) |
 | Bilderordner, Upload-Ordner | ✗ (Standard) | ✗ |
-| Tipps-Plugin | ✗ (Stufe 1) | ✗ (Stufe 1) |
+| Tipps (Claude-Plugin, eigene für Codex und opencode) | ✓ | ✓ |
 
 ## 4. Ausbau in Stufen
 
-**Stufe 1, agentunabhängig einrichten (klein, ohne Entscheidungen)**
+**Stufe 1, agentunabhängig einrichten (erledigt 2026-12-03)**
 1. Regeln (Antwortknöpfe, Browser) in die globale Anweisungsdatei jedes gewählten Agents: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`, im Assistenten und in der App.
 2. Browser-MCP auch für Codex (`~/.codex/config.toml`, `[mcp_servers.browser]`) und opencode (`~/.config/opencode/opencode.json`, `mcp.browser`).
 3. Projektordner einstellbar (`HERDR_APP_PROJECTS`, Standard `~/src`), im Assistenten gefragt.
@@ -77,7 +82,7 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 6. Fehler melden aus der App: Issue über `gh` (eigener GitHub-Name), sonst vorausgefüllte GitHub-Seite; Vorschau und automatische Schwärzung vor dem Senden.
 7. Installer: Architektur prüfen (Browser nur auf x86_64), dnf und pacman neben apt, ufw/firewalld erkennen.
 
-**Stufe 2, Chat für alle Agents (groß, wichtigster Hebel)**
+**Stufe 2, Chat für alle Agents (Punkte 1 und 5 erledigt 2026-12-03, 2 bis 4 offen)**
 1. Verlaufsleser für Codex (`~/.codex/sessions/**/rollout-*.jsonl`) und opencode (`~/.local/share/opencode/storage`), Ausgabe im selben Format wie bei Claude: Text, Werkzeuge, Diffs, `!`-Befehle, Antwortknöpfe.
 2. Freigabe-Dialoge von Codex und opencode erkennen.
 3. Fortsetzen, Neustart, Schlafen für Codex (`codex resume`) und opencode (`opencode --session`).
