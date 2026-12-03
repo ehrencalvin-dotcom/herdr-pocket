@@ -165,7 +165,8 @@ case "$ACCESS" in
     ask HOST "Adresse, an die die App bindet (cloudflared muss sie erreichen)" 127.0.0.1
     ask ORIGIN "Öffentliche Adresse, z. B. https://herdr.example.com" ""
     ask CF_TEAM "Cloudflare-Access-Team, z. B. meinteam.cloudflareaccess.com" ""
-    ask CF_EMAIL "Die eine erlaubte E-Mail-Adresse" ""
+    ask CF_EMAIL "Erlaubte E-Mail-Adresse(n), mehrere mit Komma" ""
+    CF_EMAIL=$(printf '%s' "$CF_EMAIL" | tr -s ' ;' ',,' | sed 's/,,*/,/g; s/^,//; s/,$//')
     [ -s "$STATE/cf-access-aud" ] && echo "   AUD-Tag liegt schon in $STATE/cf-access-aud"
     secret CF_AUD_NEW "AUD-Tag der Access-Anwendung"
     ;;
@@ -302,7 +303,7 @@ case "$ACCESS" in
     [ -n "${CF_AUD_NEW:-}" ] && printf '%s\n' "$CF_AUD_NEW" | write_if_changed "$STATE/cf-access-aud" 600 && ok "AUD-Tag gespeichert"
     [ -s "$STATE/cf-access-aud" ] || die "AUD-Tag fehlt (Cloudflare Zero Trust, Access, Anwendung, Application Audience Tag)"
     ENV_LINES+=("CF_ACCESS_TEAM_DOMAIN=$CF_TEAM" "CF_ACCESS_AUD_FILE=$STATE/cf-access-aud" "HERDR_APP_EMAIL=$CF_EMAIL")
-    TODO+=("Cloudflare: Tunnel mit Ziel http://$HOST:$PORT und eine Access-Anwendung für $ORIGIN mit genau $CF_EMAIL anlegen")
+    TODO+=("Cloudflare: Tunnel mit Ziel http://$HOST:$PORT und eine Access-Anwendung für $ORIGIN anlegen, die nur $CF_EMAIL zulässt")
     ;;
   vpn) ENV_LINES+=("HERDR_APP_AUTH=none") ;;
   lokal) ENV_LINES+=("HERDR_APP_DEV=1") ;;
