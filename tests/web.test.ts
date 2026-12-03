@@ -3534,3 +3534,13 @@ test("Login: zweimal Enter schickt nur einen Versuch", async () => {
   expect(n).toBe(2);
   await w.happyDOM.abort(); w.close();
 });
+
+test("Schriften liegen bei der App: jede Datei aus app.css existiert, keine Anfrage an Google", async () => {
+  const css = await Bun.file(join(WEB, "app.css")).text();
+  const urls = [...css.matchAll(/url\("(\/fonts\/[^"]+)"\)/g)].map(m => m[1]);
+  expect(urls.length).toBe(12);
+  for (const u of urls) expect(await Bun.file(join(WEB, u)).exists()).toBe(true);
+  expect(/font-display: swap/.test(css)).toBe(true);
+  expect(await Bun.file(join(WEB, "fonts/OFL.txt")).exists()).toBe(true);
+  for (const page of ["index.html", "login.html"]) expect(await Bun.file(join(WEB, page)).text()).not.toMatch(/googleapis|gstatic/);
+});
