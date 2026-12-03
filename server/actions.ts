@@ -1,7 +1,7 @@
 // Steuerbefehle an herdr. Alles, was in einen Agent oder eine Shell schreibt, läuft hier durch.
 import { parseTip } from "./tip.ts";
 import { call as herdrCall, HerdrError } from "./herdr.ts";
-import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, type Dialog } from "./prompt.ts";
+import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, markOpencodeCursor, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
 import { readFileSync, readdirSync } from "fs";
 
@@ -59,10 +59,12 @@ export class Actions {
   private async screen(pane: string): Promise<string> {
     const r = await this.callFn("pane.read", { pane_id: pane, source: "visible" });
     const text: string = r?.read?.text ?? "";
-    // Teilfragen: welcher Reiter dran ist, steht nur in den Farben
-    if (!/^\s*←.*→\s*$/m.test(text)) return text;
+    // Teilfragen (Claude) und Freigabe-Knöpfe (opencode): welcher dran ist, steht nur in den Farben
+    const tabs = /^\s*←.*→\s*$/m.test(text), oc = /Allow once.*Reject/.test(text);
+    if (!tabs && !oc) return text;
     const a = await this.callFn("pane.read", { pane_id: pane, source: "visible", format: "ansi" }).catch(() => null);
-    return a?.read?.text ? markCurrentTab(text, a.read.text) : text;
+    if (!a?.read?.text) return text;
+    return oc ? markOpencodeCursor(text, a.read.text) : markCurrentTab(text, a.read.text);
   }
   private wrap<T>(p: Promise<T>): Promise<T> {
     return p.catch(e => {
@@ -85,7 +87,7 @@ export class Actions {
   async blocker(pane: string): Promise<string | null> {
     const screen = await this.screen(pane);
     const a = this.snapshot().agents.find(x => x.id === pane);
-    if (parseDialog(screen)) return "Claude wartet auf eine Antwort auf eine Frage oder Freigabe. Erst beantworten, dann senden.";
+    if (parseDialog(screen)) return (a && a.kind !== "claude" ? "Der Agent" : "Claude") + " wartet auf eine Antwort auf eine Frage oder Freigabe. Erst beantworten, dann senden.";
     if (parseAuth(screen)) return "Im Terminal läuft eine Anmeldung. Erst abschließen oder abbrechen, dann senden.";
     if (parsePanel(screen, !a || a.kind === "claude")) return "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden.";
     return null;
@@ -148,6 +150,12 @@ export class Actions {
         return;
       }
       if (!Number.isInteger(option) || option < 1 || option > d.options.length) throw new ActionError(400, "Option gibt es nicht");
+      if (d.nav === "row") {
+        // opencode: Knöpfe nebeneinander, rechts läuft im Kreis; vom markierten Knopf aus zählen
+        const n = d.options.length, steps = ((option - (d.cursor || 1)) % n + n) % n;
+        await this.callFn("pane.send_keys", { pane_id: pane, keys: [...Array(steps).fill("right"), "enter"] });
+        return;
+      }
       if (d.kind === "trust") {
         // Keine Nummern: vom Cursor mit Pfeiltasten zur Option, dann bestätigen
         const diff = option - (d.cursor || 1);
