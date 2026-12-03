@@ -4,6 +4,9 @@
 #   {"id":"<hex>","cmd":"restart-app"|"restart-herdr"|"restart-browser"|"browser-on"|"browser-off"|"update-app","tag":"sha-<hex>"|"latest"}
 # Ergebnis in $CTL_DIR/result.json: {"id":"…","ok":true|false,"msg":"…","at":<ms>}. Lebenszeichen: $CTL_DIR/alive.
 # Fortschritt von browser-on und browser-off: $CTL_DIR/browser.log ("phase pull|start|stop", dazu die Ausgabe von docker pull).
+# update-app merkt sich vorher die Image-ID der laufenden App (Tag <image>:previous), wartet nach dem Start bis zu
+# CTL_HEALTH_WAIT Sekunden (120) auf den Healthcheck und geht sonst auf diese ID zurück. Danach übernimmt es Compose-Dateien
+# und ctl.sh aus dem neuen Image und löscht alte Images (behalten: neu, vorig, das von herdr).
 # Aufruf: ctl.sh (Schleife) oder ctl.sh --once (ein Durchlauf, für Tests)
 set -u
 CTL_DIR=${CTL_DIR:-/ctl}
@@ -71,12 +74,26 @@ handle() {
       dc up -d --no-deps --force-recreate app >/dev/null 2>&1 || echo "ctl: Neustart der App ging nicht" >&2 ;;
     update-app)
       if ! printf '%s' "$tag" | grep -Eqx 'sha-[0-9a-f]{7,40}|latest'; then result "$id" false "Ungültiger Tag"; return 0; fi
+      img=$(sed -n 's/^POCKET_IMAGE=//p' "$ENVF" | head -1)
+      if ! printf '%s' "$img" | grep -Eqx '[a-z0-9][a-z0-9./:_-]*'; then result "$id" false "Kein gültiges Image in .env, install.sh erneut ausführen"; return 0; fi
       old=$(sed -n 's/^POCKET_TAG=//p' "$ENVF" | head -1)
+      # Rückweg über die Image-ID, nicht den Tag: bei latest zeigt der alte Tag nach dem Pull schon aufs neue Image
+      prev=$(ctr_image app)
+      [ -n "$prev" ] && docker tag "$prev" "$img:previous" >/dev/null 2>&1
       set_tag "$tag" || { result "$id" false "Update auf $tag ging nicht, alter Stand bleibt"; return 0; }
       if ! dc pull app >/dev/null 2>&1; then set_tag "$old"; result "$id" false "Update auf $tag ging nicht, alter Stand bleibt"; return 0; fi
       result "$id" true "Aktualisiert auf $tag, die App startet neu"
       # --no-deps: sonst legt Compose auch herdr mit dem neuen Image an und beendet alle Sitzungen
-      if ! dc up -d --no-deps app >/dev/null 2>&1; then set_tag "$old"; dc up -d --no-deps app >/dev/null 2>&1; echo "ctl: Start mit $tag ging nicht, zurück auf $old" >&2; fi ;;
+      if dc up -d --no-deps app >/dev/null 2>&1 && wait_app; then
+        refresh_files "$img:$tag"
+        prune_images "$img" "$prev"
+      else
+        echo "ctl: Start mit $tag ging nicht, zurück auf den vorigen Stand" >&2
+        [ -n "$prev" ] && [ -n "$old" ] && docker tag "$prev" "$img:$old" >/dev/null 2>&1
+        set_tag "$old"
+        dc up -d --no-deps app >/dev/null 2>&1 || echo "ctl: Start mit dem vorigen Stand ging auch nicht" >&2
+        result "$id" false "Die App startete mit $tag nicht, zurück auf den vorigen Stand"
+      fi ;;
   esac
 }
 
@@ -88,6 +105,50 @@ set_env() { # set_env NAME wert: eine Zeile in .env setzen (Werte ohne / und &, 
   if [ -s "$tmp" ] && grep -qx "$1=$2" "$tmp"; then chmod 600 "$tmp"; mv -f "$tmp" "$ENVF"; else rm -f "$tmp"; return 1; fi
 }
 set_tag() { set_env POCKET_TAG "$1"; }
+ctr_image() { # ID des Images, mit dem der Container des Dienstes läuft
+  c=$(dc ps -q "$1" 2>/dev/null | head -1)
+  [ -n "$c" ] && docker inspect -f '{{.Image}}' "$c" 2>/dev/null
+}
+wait_app() { # wartet, bis die neue App gesund ist; Fehler: unhealthy, Neustart in Schleife oder nicht laufend bis zum Ende
+  w=${CTL_HEALTH_WAIT:-120}; t=0
+  while [ "$t" -lt "$w" ]; do
+    c=$(dc ps -q app 2>/dev/null | head -1)
+    st=$(docker inspect -f '{{.State.Status}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c" 2>/dev/null)
+    case "$st" in
+      "running "*" healthy") return 0 ;;
+      *unhealthy) return 1 ;;
+      "running 0 "*|"running 0") ;;
+      *) [ "$t" -ge 10 ] && return 1 ;;
+    esac
+    sleep 1; t=$((t + 1))
+  done
+  # Zeit um, Healthcheck noch nicht entschieden: läuft der Container ohne Neustarts, gilt er als gut
+  case "$st" in "running 0"*) return 0 ;; esac
+  return 1
+}
+refresh_files() { # Compose-Dateien und ctl.sh aus dem neuen Image übernehmen (gilt beim nächsten Anlegen bzw. Neustart von ctl)
+  t="$POCKET_DIR/.files.$$"; rm -rf "$t"; mkdir "$t" || return 0
+  if docker run --rm --network none --entrypoint tar "$1" -C /opt/herdr-pocket/docker -cf - compose.yaml compose.dev.yaml compose.docker.yaml ctl.sh 2>/dev/null \
+    | tar -xf - -C "$t" 2>/dev/null && [ -s "$t/compose.yaml" ] && [ -s "$t/ctl.sh" ]; then
+    for f in compose.yaml compose.dev.yaml compose.docker.yaml ctl.sh; do
+      if [ -s "$t/$f" ] && ! cmp -s "$t/$f" "$POCKET_DIR/$f"; then chmod 644 "$t/$f" && mv -f "$t/$f" "$POCKET_DIR/$f"; fi
+    done
+  fi
+  rm -rf "$t"
+}
+prune_images() { # prune_images image vorige-id: löscht alte Images, behält das neue, das vorige und das von herdr
+  keep=" "
+  for k in "$2" "$(ctr_image app)" "$(ctr_image herdr)"; do
+    k=${k#sha256:}; [ -n "$k" ] && keep="$keep$(printf '%.12s' "$k") "
+  done
+  [ "$keep" = " " ] && return 0
+  docker image ls --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$1" 2>/dev/null | while read -r ref iid; do
+    iid=${iid#sha256:}
+    case "$keep" in *" $(printf '%.12s' "$iid") "*) continue ;; esac
+    case "$ref" in *:"<none>") ref=$iid ;; esac
+    docker image rm "$ref" >/dev/null 2>&1 || true
+  done
+}
 profiles_with() { # profiles_with "a,b" browser|"": Liste ohne browser, bei Bedarf mit browser am Ende
   out=""
   for x in $(printf '%s' "$1" | tr ',' ' '); do
@@ -99,9 +160,12 @@ profiles_with() { # profiles_with "a,b" browser|"": Liste ohne browser, bei Beda
 
 mkdir -p "$CTL_DIR"
 if [ "${1:-}" = --once ]; then touch "$CTL_DIR/alive"; handle; exit 0; fi
+# SIGTERM (docker compose stop): den laufenden Auftrag zu Ende bringen, dann aufhören
+STOP=0
+trap 'STOP=1' TERM INT
 n=0
-while :; do
+while [ "$STOP" = 0 ]; do
   [ $((n % 5)) = 0 ] && touch "$CTL_DIR/alive"
   handle
-  n=$((n + 1)); sleep 2
+  n=$((n + 1)); [ "$STOP" = 0 ] && sleep 2
 done
