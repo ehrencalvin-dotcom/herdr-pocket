@@ -20,6 +20,14 @@ check "Werkzeuge vorhanden" tools
 check "App im Image" run "$IMAGE" shell -c 'test -f /opt/herdr-pocket/server/main.ts && test -d /opt/herdr-pocket/node_modules'
 run "$IMAGE" shell -c 'touch $HOME/x' >/dev/null
 check "Datei gehört dem Benutzer" eq "$(stat -c %u "$H/x")" "$U"
+check "Compose-Dateien und ctl.sh im Image (install.sh holt sie dort)" run "$IMAGE" shell -c 'for f in compose.yaml compose.dev.yaml compose.docker.yaml ctl.sh; do test -s /opt/herdr-pocket/docker/$f || exit 1; done'
+
+# Wie in compose.yaml gehärtet: nur die Capabilities für den Einstieg als root, no-new-privileges
+hard() { run --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true "$@"; }
+check "gehärtet: UID des Aufrufers" eq "$(hard "$IMAGE" shell -c 'id -u')" "$U"
+check "gehärtet: keine Capabilities nach dem Wechsel" eq "$(hard "$IMAGE" shell -c "grep ^CapEff /proc/self/status | tr -d '[:space:]'")" "CapEff:0000000000000000"
+hard_tools() { hard "$IMAGE" shell -c 'herdr --version && codex --version && bun --version && git --version' >/dev/null 2>&1; }
+check "gehärtet: Werkzeuge laufen" hard_tools
 
 # Codex: Sandbox ist der Container (bubblewrap scheitert an der AppArmor-Sperre des Hosts), Befehle laufen
 codex_ok() { [ "$(run "$IMAGE" shell -c 'cd $HOME && codex sandbox -- sh -c "echo ok" 2>/dev/null')" = ok ]; }
