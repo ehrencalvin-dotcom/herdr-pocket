@@ -557,7 +557,7 @@ setTimeout(sweepIdle, 60_000);
 
 // Dev-Server der Agents für die Vorschau: alle 5 s nachsehen, wer im Projektordner eines Agents einen Port öffnet
 let previews: Preview[] = [];
-const PREVIEW_SKIP = new Set([PORT, 9222, 9223, ...(BROWSER ? [Number(new URL(BROWSER).port) || 80] : [])]);
+const PREVIEW_SKIP = new Set([PORT, 9222, 9223, Number(process.env.CDP_PORT) || 9222, ...(BROWSER ? [Number(new URL(BROWSER).port) || 80] : [])]);
 async function scanPreviews() {
   const r = await exec(["ss", "-ltnpH"], { timeoutMs: 5000 });
   if (r.code !== 0) return previews;

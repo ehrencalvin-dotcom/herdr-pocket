@@ -238,7 +238,13 @@ if on MAIL && [ -n "${SMTP_HOST:-}" ]; then
   case "$SMTP_FROM" in *@*.*) ;; *) die "Absender-Adresse für E-Mail fehlt oder ist ungültig" ;; esac
   sec=starttls; [ "$SMTP_PORT" = 465 ] && sec=tls; [ "$SMTP_PORT" = 25 ] && sec=none
 fi
-on BROWSER_PREP && APP_ENV+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:${BROWSER_PORT:-7684}")
+# Ports des Browsers auf dem Host (nur 127.0.0.1): Vorgabe 7684 und 9222, für eine zweite Installation auf demselben
+# Rechner per POCKET_BROWSER_PORT und POCKET_CDP_PORT andere; ein späterer Lauf behält sie aus .env
+envport() { [ -f "$D/.env" ] && sed -n "s/^$1=//p" "$D/.env" | head -1 || true; }
+BPORT=${POCKET_BROWSER_PORT:-$(envport BROWSER_PORT)}; BPORT=${BPORT:-7684}
+CPORT=${POCKET_CDP_PORT:-$(envport CDP_PORT)}; CPORT=${CPORT:-9222}
+case "$BPORT$CPORT" in *[!0-9]*) die "POCKET_BROWSER_PORT und POCKET_CDP_PORT müssen Zahlen sein" ;; esac
+on BROWSER_PREP && APP_ENV+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:$BPORT" "CDP_PORT=$CPORT")
 on TELEGRAM && { [ -s "$STATE/telegram.key" ] || TODO+=("Telegram: Bot bei @BotFather anlegen, Token und Gruppen-ID in der App eintragen (Einstellungen, Telegram)"); }
 
 # ---------- Compose ----------
@@ -277,6 +283,8 @@ mkdir -p "$BROWSER_DIR/custom-services"
   echo "BROWSER_IMAGE=$BROWSER_IMAGE"
   echo "BROWSER_DIR=$BROWSER_DIR"
   echo "BROWSER_ORIGIN=$ORIGIN"
+  echo "BROWSER_PORT=$BPORT"
+  echo "CDP_PORT=$CPORT"
   echo "TZ=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo Europe/Berlin)"
   if [ -n "$SRCDIR" ]; then echo "POCKET_SRC=$SRCDIR"; fi
 } | write_if_changed "$D/.env" 600 && ok ".env geschrieben" || ok ".env unverändert"

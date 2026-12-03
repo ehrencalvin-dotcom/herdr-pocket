@@ -102,7 +102,9 @@ fi
 
 # ---------- Browser-MCP je Agent ----------
 MCP_PKG="@playwright/mcp@$PLAYWRIGHT_MCP"
-MCP_ARGS=(-y "$MCP_PKG" --cdp-endpoint http://127.0.0.1:9222 --output-dir "$HOME/.cache/playwright-mcp")
+# DevTools-Port des eigenen Chrome auf dem Host (app.env, Vorgabe 9222); eine zweite Installation auf demselben Rechner hat einen anderen
+CDP="${CDP_PORT:-9222}"; case "$CDP" in ''|*[!0-9]*) warn "CDP_PORT ist keine Zahl, nehme 9222"; CDP=9222 ;; esac
+MCP_ARGS=(-y "$MCP_PKG" --cdp-endpoint "http://127.0.0.1:$CDP" --output-dir "$HOME/.cache/playwright-mcp")
 toml_block() { # toml_block datei inhalt|""
   local f=$1 body=$2 s="# herdr-pocket:browser:start" e="# herdr-pocket:browser:end" tmp
   [ -z "$body" ] && ! grep -qsF "$s" "$f" && return 1
@@ -119,7 +121,7 @@ mcp_browser() { # on|off
   if have claude; then
     if [ "$mode" = on ] && on AG_CLAUDE; then
       cur=$(claude mcp get browser 2>/dev/null || true)
-      if printf '%s' "$cur" | grep -qF "$MCP_PKG"; then ok "Claude: MCP-Server browser aktuell"
+      if printf '%s' "$cur" | grep -qF "$MCP_PKG" && printf '%s' "$cur" | grep -qF "http://127.0.0.1:$CDP "; then ok "Claude: MCP-Server browser aktuell"
       elif [ -n "$cur" ] && printf '%s' "$cur" | grep -q "Command:" && ! printf '%s' "$cur" | grep -qF "$HOME/.cache/playwright-mcp"; then warn "Claude: eigener MCP-Server browser vorhanden, nicht verändert"
       else
         claude mcp remove --scope user browser >/dev/null 2>&1 || true
