@@ -1023,7 +1023,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     try {
       if (p === "/api/backup/export") return json(await makeExport(STATE_DIR, b.secrets ? String(b.password || "") : undefined));
       const r: any = await readExport(b.file, b.password ? String(b.password) : undefined, !!b.skipSecrets);
-      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? (JSON.parse(r.files["jobs.json"]) as unknown[]).length : 0 };
+      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? ((j: unknown) => Array.isArray(j) ? j.length : 0)(JSON.parse(r.files["jobs.json"])) : 0 };
       if (p === "/api/backup/check") return json(summary);
       if (p === "/api/backup/import") {
         const done = applyImport(STATE_DIR, r.files);

@@ -2,7 +2,8 @@
 // Standard: nur Einstellungen, Aufträge, angeheftete Agents und Tipps, ohne Geheimnisse. Auf Wunsch kommen Schlüssel,
 // Passwörter und die Anmeldung dazu, dann aber mit einem Passwort verschlüsselt (PBKDF2-SHA256, AES-256-GCM).
 // Laufende Dinge (Aktivität, Gelesen-Markierungen, Warteschlange, Sitzungen) bleiben draußen.
-import { readFileSync, writeFileSync, renameSync, existsSync, chmodSync } from "fs";
+import { readFileSync, existsSync } from "fs";
+import { writeAtomic } from "./atomic.ts";
 import { join } from "path";
 
 export class BackupError extends Error { constructor(public status: number, msg: string) { super(msg); } }
@@ -11,6 +12,8 @@ export class BackupError extends Error { constructor(public status: number, msg:
 export const PLAIN = ["settings.json", "features.json", "ai.json", "smtp.json", "telegram.json", "voice.json", "tts.json", "storage.json", "jobs.json", "pins.json", "tips.json"];
 // Geheimnisse: Schlüssel, Passwörter, Push-Schlüssel samt Abos, Anmeldung (Passwort-Hash, TOTP, Passkeys)
 export const SECRET = ["telegram.key", "ai-key", "smtp-pass", "voice.key", "tts.key", "vapid.json", "push-subs.json", "auth.json"];
+// Diese Dateien sind Listen, alle anderen .json Objekte
+const LISTS = ["jobs.json", "pins.json", "push-subs.json"];
 const MAX_FILE = 2 * 1024 * 1024;
 const ITER = 600_000;
 
@@ -48,7 +51,13 @@ export async function readExport(raw: unknown, password?: string, skipSecrets = 
   const take = (n: string, v: unknown, allowed: string[]) => {
     if (!allowed.includes(n)) return;
     if (typeof v !== "string" || v.length > MAX_FILE) throw new BackupError(400, "Eintrag " + n + " ist ungültig");
-    if (n.endsWith(".json")) { try { JSON.parse(v); } catch { throw new BackupError(400, "Eintrag " + n + " ist kein gültiges JSON"); } }
+    if (n.endsWith(".json")) {
+      let j: unknown;
+      try { j = JSON.parse(v); } catch { throw new BackupError(400, "Eintrag " + n + " ist kein gültiges JSON"); }
+      // Form wie beim Lesen erwartet: sonst startet die App mit der importierten Datei nicht mehr (z. B. jobs.json als {})
+      const ok = LISTS.includes(n) ? Array.isArray(j) : !!j && typeof j === "object" && !Array.isArray(j);
+      if (!ok) throw new BackupError(400, "Eintrag " + n + " hat eine unerwartete Form");
+    }
     files[n] = v;
   };
   for (const [n, v] of Object.entries(e.files)) take(n, v, PLAIN);
@@ -72,7 +81,7 @@ export function applyImport(dir: string, files: Record<string, string>): string[
   for (const [n, v] of Object.entries(files)) {
     if (!PLAIN.includes(n) && !SECRET.includes(n)) continue;
     const p = join(dir, n);
-    writeFileSync(p + ".tmp", v, { mode: 0o600 }); chmodSync(p + ".tmp", 0o600); renameSync(p + ".tmp", p);
+    writeAtomic(p, v, 0o600, true);
     done.push(n);
   }
   return done;
