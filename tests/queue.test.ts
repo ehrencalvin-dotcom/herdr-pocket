@@ -32,3 +32,12 @@ test("restore legt eine nicht zugestellte Nachricht vorne wieder hin", () => {
   q.restore("p1", e);
   expect(q.list("p1").map(x => x.text)).toEqual(["A", "B"]);
 });
+
+test("Queue speichert atomar mit 0600, auch wenn die Datei vorher offener war", () => {
+  const f = file();
+  require("fs").writeFileSync(f, "{}", { mode: 0o644 });
+  const q = new PromptQueue(f);
+  q.push("p1", "eins");
+  expect(require("fs").statSync(f).mode & 0o777).toBe(0o600);
+  expect(new PromptQueue(f).list("p1").map(e => e.text)).toEqual(["eins"]);
+});

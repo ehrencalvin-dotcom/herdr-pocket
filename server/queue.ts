@@ -1,5 +1,6 @@
 // Nachrichten, die warten, bis der Agent seinen Zug beendet hat. Einträge haben stabile IDs.
-import { readFileSync, writeFileSync, chmodSync } from "fs";
+import { readFileSync } from "fs";
+import { writeAtomic } from "./atomic.ts";
 import type { Status } from "./model.ts";
 
 export type QueueEntry = { id: string; text: string };
@@ -16,8 +17,7 @@ export class PromptQueue {
   }
   private save() {
     for (const k of Object.keys(this.q)) if (!this.q[k].length) delete this.q[k];
-    writeFileSync(this.file, JSON.stringify(this.q), { mode: 0o600 });
-    try { chmodSync(this.file, 0o600); } catch {}
+    writeAtomic(this.file, JSON.stringify(this.q), 0o600, true);
   }
   list(pane: string): QueueEntry[] { return [...(this.q[pane] || [])]; }
   push(pane: string, text: string): QueueEntry {
