@@ -1,0 +1,65 @@
+#!/bin/sh
+# Steuerdienst: der einzige Dienst mit dem Docker-Socket. Er führt nur feste Befehle aus, die die App
+# (oder ein Agent) als Datei $CTL_DIR/request.json ablegt:
+#   {"id":"<hex>","cmd":"restart-app"|"restart-herdr"|"restart-browser"|"update-app","tag":"sha-<hex>"|"latest"}
+# Ergebnis in $CTL_DIR/result.json: {"id":"…","ok":true|false,"msg":"…","at":<ms>}. Lebenszeichen: $CTL_DIR/alive.
+# Aufruf: ctl.sh (Schleife) oder ctl.sh --once (ein Durchlauf, für Tests)
+set -u
+CTL_DIR=${CTL_DIR:-/ctl}
+POCKET_DIR=${POCKET_DIR:?POCKET_DIR fehlt}
+P=${COMPOSE_PROJECT_NAME:-herdr-pocket}
+REQ="$CTL_DIR/request.json"
+ENVF="$POCKET_DIR/.env"
+dc() { docker compose -p "$P" -f "$POCKET_DIR/compose.yaml" --env-file "$ENVF" "$@"; }
+
+result() { # id ok msg
+  tmp="$CTL_DIR/.result.$$"
+  printf '{"id":"%s","ok":%s,"msg":"%s","at":%s}\n' "$1" "$2" "$3" "$(date +%s)000" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$CTL_DIR/result.json"
+}
+
+handle() {
+  [ -e "$REQ" ] || [ -L "$REQ" ] || return 0
+  if [ -L "$REQ" ] || [ ! -f "$REQ" ]; then rm -f "$REQ"; result "" false "Ungültiger Auftrag"; return 0; fi
+  size=$(wc -c < "$REQ")
+  if [ "$size" -gt 1024 ]; then rm -f "$REQ"; result "" false "Ungültiger Auftrag"; return 0; fi
+  body=$(cat "$REQ"); rm -f "$REQ"
+  # Genau diese Form, sonst nichts: keine weiteren Felder, keine Sonderzeichen
+  if ! printf '%s' "$body" | grep -Eqx '\{"id":"[0-9a-f-]{8,64}","cmd":"(restart-app|restart-herdr|restart-browser|update-app)"(,"tag":"[^"]{0,80}")?\}'; then
+    id=$(printf '%s' "$body" | grep -Eo '"id":"[0-9a-f-]{8,64}"' | head -1 | cut -d'"' -f4)
+    result "$id" false "Ungültiger Auftrag"; return 0
+  fi
+  id=$(printf '%s' "$body" | cut -d'"' -f4)
+  cmd=$(printf '%s' "$body" | cut -d'"' -f8)
+  tag=$(printf '%s' "$body" | sed -n 's/.*"tag":"\([^"]*\)".*/\1/p')
+  case "$cmd" in
+    restart-app)
+      if dc restart app >/dev/null 2>&1; then result "$id" true "App neu gestartet"; else result "$id" false "Neustart der App ging nicht"; fi ;;
+    restart-browser)
+      if dc restart browser >/dev/null 2>&1; then result "$id" true "Browser neu gestartet"; else result "$id" false "Neustart des Browsers ging nicht"; fi ;;
+    restart-herdr)
+      if [ -e "$CTL_DIR/busy" ]; then result "$id" false "Ein Agent arbeitet noch"; return 0; fi
+      if dc restart herdr app >/dev/null 2>&1; then result "$id" true "Agents neu gestartet"; else result "$id" false "Neustart von herdr ging nicht"; fi ;;
+    update-app)
+      if ! printf '%s' "$tag" | grep -Eqx 'sha-[0-9a-f]{7,40}|latest'; then result "$id" false "Ungültiger Tag"; return 0; fi
+      old=$(sed -n 's/^POCKET_TAG=//p' "$ENVF" | head -1)
+      set_tag "$tag"
+      if dc pull app >/dev/null 2>&1 && dc up -d app >/dev/null 2>&1; then result "$id" true "Aktualisiert auf $tag"
+      else set_tag "$old"; result "$id" false "Update auf $tag ging nicht, alter Stand bleibt"; fi ;;
+  esac
+}
+
+set_tag() {
+  tmp="$ENVF.tmp.$$"
+  if grep -q '^POCKET_TAG=' "$ENVF"; then sed "s/^POCKET_TAG=.*/POCKET_TAG=$1/" "$ENVF" > "$tmp"
+  else { cat "$ENVF"; echo "POCKET_TAG=$1"; } > "$tmp"; fi
+  chmod 600 "$tmp"; mv -f "$tmp" "$ENVF"
+}
+
+mkdir -p "$CTL_DIR"
+if [ "${1:-}" = --once ]; then touch "$CTL_DIR/alive"; handle; exit 0; fi
+n=0
+while :; do
+  [ $((n % 5)) = 0 ] && touch "$CTL_DIR/alive"
+  handle
+  n=$((n + 1)); sleep 2
+done
