@@ -111,6 +111,7 @@ check "herdr verbunden" wait_for 30 sh -c "curl -fsS $BASE/api/health | jq -e '.
 check "Startseite wird ausgeliefert" curl -fsS -m 5 "$BASE/"
 for c in herdr claude bun jq; do check "$c installiert" command -v "$c"; done
 on AG_CODEX && check "codex installiert" command -v codex
+on AG_CODEX && check "Codex-Sandbox führt Befehle aus (bubblewrap, AppArmor)" sh -c "cd /tmp && timeout 60 codex sandbox -- sh -c 'echo sandbox-ok' 2>&1 | grep -qx sandbox-ok"
 on AG_OPENCODE && check "opencode installiert" command -v opencode
 on GH && check "gh installiert" command -v gh
 on SEARCH && check "rg installiert" command -v rg
