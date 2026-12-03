@@ -28,6 +28,7 @@ UNIT=herdr-pocket.service
 BROWSER_DIR="$HOME/.local/share/herdr-pocket/browser"
 BROWSER_IMAGE="lscr.io/linuxserver/chrome:158.0.8127.36-1-ls141"
 PLAYWRIGHT_MCP="0.0.84"
+CLOUDFLARED="2026.11.2"
 REPO="https://github.com/essendyx/herdr-pocket.git"
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
 [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" --no-use && nvm use --silent default >/dev/null 2>&1 || true
@@ -64,6 +65,18 @@ secret() { # secret VAR "Frage": leer = später in der App
   [ $YES = 1 ] && return
   read -r -s -p "   $q (leer lassen = später): " ans </dev/tty || true; echo
   printf -v "$var" '%s' "$ans"
+}
+password() { # password VAR: neues Passwort der App, zweimal, mindestens 10 Zeichen; leer = bisheriges behalten
+  local var=$1 a b
+  [ $YES = 1 ] && return
+  while :; do
+    read -r -s -p "   Passwort für die App (mindestens 10 Zeichen${2:+, leer = behalten}): " a </dev/tty || true; echo
+    [ -z "$a" ] && [ -n "${2:-}" ] && return
+    [ ${#a} -ge 10 ] || { echo "   zu kurz"; continue; }
+    read -r -s -p "   Noch einmal: " b </dev/tty || true; echo
+    [ "$a" = "$b" ] && { printf -v "$var" '%s' "$a"; return; }
+    echo "   stimmt nicht überein"
+  done
 }
 choose() { # choose VAR "Frage" opt1 opt2 ...
   local var=$1 q=$2; shift 2
@@ -150,8 +163,8 @@ if on AG_OPENCODE; then ask LOCAL_MODEL "Anzeigename des lokalen Modells, z. B. 
 on AG_CLAUDE || on AG_CODEX || on AG_OPENCODE || die "Mindestens ein Agent muss gewählt sein"
 
 echo " Zugang"
-echo "   cloudflare = Cloudflare Tunnel mit Access (unterwegs, empfohlen)"
-echo "   vpn        = nur im eigenen Netz oder VPN (Tailscale, WireGuard), ohne Anmeldung"
+echo "   cloudflare = über einen Cloudflare-Tunnel von unterwegs (empfohlen)"
+echo "   vpn        = nur im eigenen Netz oder VPN (Tailscale, WireGuard)"
 echo "   lokal      = nur auf diesem Rechner zum Ausprobieren"
 choose ACCESS "Zugang" cloudflare vpn lokal
 ask PROJECTS "Ordner mit deinen Projekten (je Projekt ein Unterordner, ~ erlaubt)" "~/src"
@@ -160,16 +173,32 @@ case "$ACCESS" in
   lokal) HOST=127.0.0.1; ORIGIN="http://127.0.0.1:$PORT" ;;
   vpn)
     ask HOST "Adresse, an die die App bindet (VPN- oder LAN-Adresse dieses Rechners)" "$(hostname -I 2>/dev/null | awk '{print $1}')"
-    ask ORIGIN "Adresse, die im Browser steht (z. B. http://$HOST:$PORT oder https://name.tailnet.ts.net)" "http://$HOST:$PORT" ;;
+    ask ORIGIN "Adresse, die im Browser steht (z. B. http://$HOST:$PORT oder https://name.tailnet.ts.net)" "http://$HOST:$PORT"
+    echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, keine = jeder im Netz kommt rein"
+    [ -z "${LOGIN:-}" ] && LOGIN=passwort
+    choose LOGIN "Anmeldung" passwort keine ;;
   cloudflare)
     ask HOST "Adresse, an die die App bindet (cloudflared muss sie erreichen)" 127.0.0.1
     ask ORIGIN "Öffentliche Adresse, z. B. https://herdr.example.com" ""
-    ask CF_TEAM "Cloudflare-Access-Team, z. B. meinteam.cloudflareaccess.com" ""
-    ask CF_EMAIL "Die eine erlaubte E-Mail-Adresse" ""
-    [ -s "$STATE/cf-access-aud" ] && echo "   AUD-Tag liegt schon in $STATE/cf-access-aud"
-    secret CF_AUD_NEW "AUD-Tag der Access-Anwendung"
+    echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, access = Cloudflare Access (Zero Trust)"
+    # Frühere Installationen mit Access behalten Access als Vorgabe
+    [ -z "${LOGIN:-}" ] && { [ -n "${CF_TEAM:-}" ] && LOGIN=access || LOGIN=passwort; }
+    choose LOGIN "Anmeldung" passwort access
+    if [ "$LOGIN" = access ]; then
+      ask CF_TEAM "Cloudflare-Access-Team, z. B. meinteam.cloudflareaccess.com" ""
+      ask CF_EMAIL "Die eine erlaubte E-Mail-Adresse" ""
+      [ -s "$STATE/cf-access-aud" ] && echo "   AUD-Tag liegt schon in $STATE/cf-access-aud"
+      secret CF_AUD_NEW "AUD-Tag der Access-Anwendung"
+    fi
+    echo "   Tunnel: Cloudflare Zero Trust, Networks, Tunnels, Create a tunnel (Cloudflared), Token kopieren."
+    echo "   Der Assistent installiert cloudflared damit als Dienst. Leer lassen, wenn der Tunnel schon läuft."
+    secret CF_TUNNEL_NEW "Tunnel-Token"
     ;;
 esac
+[ "$ACCESS" = lokal ] && LOGIN=keine
+if [ "$LOGIN" = passwort ]; then
+  if [ -s "$STATE/auth.json" ]; then password APP_PW_NEW behalten; else password APP_PW_NEW; fi
+fi
 
 echo " Wählbare Bausteine"
 if [ "$ARCH" = x86_64 ]; then yesno BROWSER "Browser für die Agents (Chrome im Docker-Container, im Tab Browser sichtbar)" n
@@ -210,7 +239,7 @@ else FIREWALL=n; fi
 # Antworten speichern (ohne Schlüssel)
 {
   echo "# herdr-pocket install.sh: Antworten des Assistenten (bash install.sh liest sie als Vorgabe)"
-  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER; do
+  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER; do
     printf '%s=%q\n' "$v" "${!v:-}"
   done
 } | write_if_changed "$CONF" 600 && ok "Antworten gespeichert: $CONF" || true
@@ -296,17 +325,45 @@ fi
 PROJ_DIR=${PROJECTS/#\~/$HOME}
 mkdir -p "$PROJ_DIR" && ok "Projektordner $PROJ_DIR"
 ENV_LINES=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "HERDR_APP_PROJECTS=$PROJ_DIR" "PATH=$RUN_PATH")
-case "$ACCESS" in
-  cloudflare)
+case "$ACCESS:${LOGIN:-}" in
+  lokal:*) ENV_LINES+=("HERDR_APP_DEV=1") ;;
+  *:passwort)
+    ENV_LINES+=("HERDR_APP_AUTH=local")
+    if [ -n "${APP_PW_NEW:-}" ]; then
+      printf '%s\n' "$APP_PW_NEW" | (cd "$APP" && HERDR_APP_STATE="$STATE" bun server/authcli.ts passwort >/dev/null) || die "Passwort ließ sich nicht setzen (mindestens 10 Zeichen)"
+      ok "Passwort der App gesetzt"
+    elif [ -s "$STATE/auth.json" ]; then ok "Passwort der App bleibt"
+    else TODO+=("Passwort der App setzen: cd $APP && bun server/authcli.ts passwort"); fi
+    TODO+=("In der App unter Einstellungen, Anmeldung eine Authenticator-App oder einen Passkey einrichten")
+    ;;
+  cloudflare:access)
     [ -n "$ORIGIN" ] && [ -n "$CF_TEAM" ] && [ -n "$CF_EMAIL" ] || die "Für Cloudflare fehlen Adresse, Team oder E-Mail"
     [ -n "${CF_AUD_NEW:-}" ] && printf '%s\n' "$CF_AUD_NEW" | write_if_changed "$STATE/cf-access-aud" 600 && ok "AUD-Tag gespeichert"
     [ -s "$STATE/cf-access-aud" ] || die "AUD-Tag fehlt (Cloudflare Zero Trust, Access, Anwendung, Application Audience Tag)"
     ENV_LINES+=("CF_ACCESS_TEAM_DOMAIN=$CF_TEAM" "CF_ACCESS_AUD_FILE=$STATE/cf-access-aud" "HERDR_APP_EMAIL=$CF_EMAIL")
-    TODO+=("Cloudflare: Tunnel mit Ziel http://$HOST:$PORT und eine Access-Anwendung für $ORIGIN mit genau $CF_EMAIL anlegen")
+    TODO+=("Cloudflare: eine Access-Anwendung für $ORIGIN mit genau $CF_EMAIL anlegen")
     ;;
-  vpn) ENV_LINES+=("HERDR_APP_AUTH=none") ;;
-  lokal) ENV_LINES+=("HERDR_APP_DEV=1") ;;
+  *) ENV_LINES+=("HERDR_APP_AUTH=none"); warn "Ohne Anmeldung: jeder, der $ORIGIN erreicht, steuert deine Agents" ;;
 esac
+
+# Cloudflare-Tunnel: cloudflared als Systemdienst mit dem Token aus dem Dashboard
+if [ "$ACCESS" = cloudflare ]; then
+  if [ -n "${CF_TUNNEL_NEW:-}" ]; then
+    case "$ARCH" in x86_64) cfa=amd64 ;; aarch64|arm64) cfa=arm64 ;; *) die "cloudflared gibt es für $ARCH nicht als fertiges Programm" ;; esac
+    need_sudo
+    if ! have cloudflared || ! cloudflared --version 2>/dev/null | grep -q "$CLOUDFLARED"; then
+      curl -fsSL -o "$STATE/cloudflared.tmp" "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED/cloudflared-linux-$cfa" || die "cloudflared ließ sich nicht laden"
+      sudo install -m 755 "$STATE/cloudflared.tmp" /usr/local/bin/cloudflared && rm -f "$STATE/cloudflared.tmp"
+      ok "cloudflared $CLOUDFLARED installiert"
+    fi
+    # Ein Token je Rechner: alten Dienst ersetzen
+    sudo cloudflared service uninstall >/dev/null 2>&1 || true
+    sudo cloudflared service install "$CF_TUNNEL_NEW" >/dev/null 2>&1 || die "cloudflared-Dienst ließ sich nicht einrichten (Token prüfen)"
+    ok "Cloudflare-Tunnel läuft als Dienst cloudflared"
+    TODO+=("Cloudflare: im Tunnel einen Public Hostname ${ORIGIN#https://} mit Ziel http://$HOST:$PORT anlegen")
+  elif systemctl is-active -q cloudflared 2>/dev/null; then ok "cloudflared läuft schon"
+  else TODO+=("Cloudflare: Tunnel anlegen (oder install.sh noch einmal mit Token) und einen Public Hostname ${ORIGIN#https://} mit Ziel http://$HOST:$PORT eintragen"); fi
+fi
 
 # ---------- Wählbare Bausteine ----------
 step "Wählbare Bausteine"

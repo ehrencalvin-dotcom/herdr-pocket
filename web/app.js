@@ -1131,6 +1131,7 @@
       '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
+      '<div id="secWrap"' + (integ.sec ? "" : " hidden") + '><div class="gh">Anmeldung</div><div class="group" id="secGroup">' + secSetHTML() + '</div></div>' +
       '<div class="gh">Fehler melden</div>' +
       '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report>Melden</button></div></div>' +
       '<div class="gh">Update</div>' +
@@ -1165,7 +1166,7 @@
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
-  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null };
+  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null, sec: null, secTotp: null };
   // Funktionen an- und abschalten, wie im Installationsassistenten. Was nicht installiert ist, bleibt grau mit Hinweis.
   function featSetHTML() {
     const v = integ.feat;
@@ -1368,6 +1369,56 @@
     const key = $("#aiKey") ? val("aiKey") : ""; if (key) body.key = key;
     return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); toast("Gespeichert"); });
   }
+  // Eigene Anmeldung (nur ohne Cloudflare): Passwort, Authenticator-App, Passkeys, Abmelden
+  const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  const pwField = (id, label, auto) => '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" type="password" autocomplete="' + auto + '"></div>';
+  function secSetHTML() {
+    const s = integ.sec; if (!s) return "";
+    const st = integ.secTotp, weak = !s.totp && !s.passkeys.length;
+    const day = t => new Date(t).toLocaleDateString("de-DE");
+    return (weak ? '<div class="row"><div class="lbl">Nur mit dem Passwort geschützt<small>Richte eine Authenticator-App oder einen Passkey ein, dann reicht ein erratenes Passwort nicht mehr.</small></div></div>' : "") +
+      '<div class="row col"><div class="lbl">Authenticator-App<small>' + (s.totp ? "Eingerichtet: nach dem Passwort fragt die Anmeldung nach einem Code." : "Code als zweiter Schritt nach dem Passwort (Google Authenticator, Aegis, 1Password …).") + '</small></div>' +
+      (s.totp
+        ? pwField("sPwT", "Passwort zum Entfernen", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-sec-totp-off>Entfernen</button></div>'
+        : st
+          ? '<div class="qrbox">' + st.svg + '</div><div class="hint">Mit der App scannen. Auf dem Handy selbst: <a href="' + esc(st.uri) + '">in der Authenticator-App öffnen</a>, oder den Schlüssel abtippen:</div><div class="secret">' + esc(st.secret.replace(/(.{4})/g, "$1 ").trim()) + '</div>' +
+            '<div class="field"><label for="sCode">Code aus der App</label><input id="sCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div><div class="btnrow"><button type="button" class="btn primary" data-sec-totp-ok>Bestätigen</button><button type="button" class="btn" data-sec-totp-cancel>Abbrechen</button></div>'
+          : '<div class="btnrow"><button type="button" class="btn primary" data-sec-totp>Einrichten</button></div>') +
+      '</div>' +
+      '<div class="row col"><div class="lbl">Passkeys<small>Anmelden mit Fingerabdruck, Gesicht oder Geräte-PIN, ganz ohne Passwort.</small></div>' +
+      s.passkeys.map(p => '<div class="pkrow"><span>' + esc(p.name) + '<small> seit ' + day(p.created) + (p.used ? ", zuletzt " + day(p.used) : "") + '</small></span><button type="button" class="btn" data-sec-pk-del="' + esc(p.id) + '">Entfernen</button></div>').join("") +
+      (window.PublicKeyCredential ? '<div class="btnrow"><button type="button" class="btn' + (s.passkeys.length ? "" : " primary") + '" data-sec-pk-add>Passkey hinzufügen</button></div>' : '<div class="hint">Dieser Browser kann keine Passkeys.</div>') +
+      '</div>' +
+      '<div class="row col"><div class="lbl">Passwort ändern</div>' + pwField("sOld", "Bisheriges Passwort", "current-password") + pwField("sNew", "Neues Passwort (mindestens 10 Zeichen)", "new-password") +
+      '<div class="btnrow"><button type="button" class="btn" data-sec-pw>Ändern</button></div></div>' +
+      '<div class="row"><div class="btnrow"><button type="button" class="btn" data-sec-logout>Abmelden</button><button type="button" class="btn" data-sec-logout-all>Alle Geräte abmelden</button></div></div>';
+  }
+  const paintSec = () => { const g = $("#secGroup"); if (g) g.innerHTML = secSetHTML(); const w = $("#secWrap"); if (w) w.hidden = !integ.sec; };
+  const deviceName = () => { const u = navigator.userAgent; return /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) ? "iPad" : /Android/.test(u) ? "Android" : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : /Linux/.test(u) ? "Linux" : "Passkey"; };
+  async function addPasskey() {
+    const o = await API.post("/api/auth/passkey/register-options");
+    const c = await navigator.credentials.create({ publicKey: { ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) }, excludeCredentials: o.excludeCredentials.map(x => ({ type: x.type, id: unb64u(x.id) })) } });
+    const r = c.response, pk = r.getPublicKey && r.getPublicKey();
+    if (!pk || !r.getAuthenticatorData) throw new Error("Dieser Browser ist für Passkeys zu alt");
+    integ.sec = await API.post("/api/auth/passkey/register", { id: b64u(c.rawId), clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.getAuthenticatorData()), publicKey: b64u(pk), alg: r.getPublicKeyAlgorithm(), name: deviceName() });
+    paintSec(); toast("Passkey hinzugefügt");
+  }
+  function secClick(t) {
+    const err = e => { if (e && e.name !== "NotAllowedError") toast(e.message); };
+    if (t.hasAttribute("data-sec-totp")) { API.post("/api/auth/totp/start").then(v => { integ.secTotp = v; paintSec(); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-totp-cancel")) { integ.secTotp = null; paintSec(); return true; }
+    if (t.hasAttribute("data-sec-totp-ok")) { API.post("/api/auth/totp/confirm", { code: val("sCode") }).then(v => { integ.sec = v; integ.secTotp = null; paintSec(); toast("Authenticator-App eingerichtet"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-totp-off")) { API.post("/api/auth/totp/remove", { password: $("#sPwT").value }).then(v => { integ.sec = v; paintSec(); toast("Authenticator-App entfernt"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-pk-add")) { addPasskey().catch(err); return true; }
+    if (t.dataset.secPkDel) { API.del("/api/auth/passkey/" + encodeURIComponent(t.dataset.secPkDel)).then(v => { integ.sec = v; paintSec(); toast("Passkey entfernt"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-pw")) { API.put("/api/auth/password", { old: $("#sOld").value, password: $("#sNew").value }).then(() => { $("#sOld").value = ""; $("#sNew").value = ""; toast("Passwort geändert"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-logout") || t.hasAttribute("data-sec-logout-all")) {
+      API.post(t.hasAttribute("data-sec-logout") ? "/api/auth/logout" : "/api/auth/logout-all").finally(() => location.replace("/login"));
+      return true;
+    }
+    return false;
+  }
   function paintInteg() {
     const mg = $("#mailGroup"); if (mg && !(document.activeElement && /^m[A-Z]/.test(document.activeElement.id || ""))) mg.innerHTML = mailSetHTML();
     const ag = $("#aiGroup"); if (ag && !(document.activeElement && /^ai/.test(document.activeElement.id || ""))) ag.innerHTML = aiSetHTML();
@@ -1387,6 +1438,7 @@
     API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/ai").then(v => { integ.ai = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/mail").then(v => { integ.mail = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/auth/security").then(v => { integ.sec = v; paintSec(); }).catch(() => { integ.sec = null; paintSec(); });
   }
   function saveTtsSet(extra) {
     const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice, talkModel: integ.tts.talkModel }, extra || {});
@@ -2416,6 +2468,7 @@
       return;
     }
     if (integClick(t)) return;
+    if (secClick(t)) return;
     if (t.hasAttribute("data-push-on")) { enablePush().catch(err => toast(err.message || "Push ging nicht")); return; }
     if (t.hasAttribute("data-push-test")) { act(() => API.post("/api/push/test"), "Testnachricht gesendet"); return; }
     if (t.hasAttribute("data-chip")) {

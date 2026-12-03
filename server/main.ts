@@ -49,6 +49,8 @@ import type { Agent, Status } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
 import { redact, prepare, submit, ghReady, newIssueUrl, ReportError } from "./bugreport.ts";
 import { hostname, userInfo } from "os";
+import { LocalAuth, AuthError } from "./localauth.ts";
+import { qrSvg } from "./qr.ts";
 import { githubRepo } from "./update.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
@@ -239,6 +241,34 @@ export const hooks = { onStatus: [] as ((a: Agent, from: Status, to: Status, s: 
 
 let verify: ((r: Request) => Promise<{ email: string } | null>) | null = null;
 if (CFG.auth.kind === "cloudflare") verify = accessVerifier(CFG.auth.issuer, CFG.auth.aud, CFG.auth.email);
+// Eigene Anmeldung: Sitzungs-Cookie nach Passwort plus TOTP oder Passkey
+const LOCAL = CFG.auth.kind === "local" ? new LocalAuth(STATE_DIR, ORIGIN) : null;
+if (LOCAL) {
+  verify = async r => (LOCAL.check(r) ? { email: "" } : null);
+  if (!LOCAL.configured()) console.error("Anmeldung: noch kein Passwort gesetzt. Auf dem Server: bun server/authcli.ts passwort");
+}
+// Ohne Anmeldung erreichbar: die Login-Seite und was sie braucht
+const LOGIN_FILES = new Set(["/login.js", "/app.css", "/favicon.svg", "/favicon.ico", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest", "/i18n.js", "/lang-en.js"]);
+async function loginRoute(req: Request, url: URL, ok: boolean): Promise<Response | null> {
+  const p = url.pathname;
+  if (req.method === "GET" && p === "/login") return ok ? new Response(null, { status: 302, headers: { location: "/" } }) : serveStatic("/login.html");
+  if (req.method === "GET" && LOGIN_FILES.has(p)) return serveStatic(p);
+  if (!p.startsWith("/api/auth/") || req.method !== "POST" || ["/api/auth/logout-all"].includes(p) || p.startsWith("/api/auth/passkey/register") || p.startsWith("/api/auth/totp")) return null;
+  if (!checkCsrf(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
+  const b: any = await req.json().catch(() => ({}));
+  const ua = req.headers.get("user-agent") || "";
+  const withCookie = (token: string) => new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "set-cookie": LOCAL!.cookie(token) } });
+  try {
+    if (p === "/api/auth/login") {
+      const r = await LOCAL!.login(String(b.password || ""), b.code ? String(b.code) : undefined, b.ticket ? String(b.ticket) : undefined, ua);
+      return r.token ? withCookie(r.token) : json({ step: "totp", ticket: r.ticket });
+    }
+    if (p === "/api/auth/passkey/options") return json({ challenge: LOCAL!.challenge(), rpId: LOCAL!.rpId, passkeys: LOCAL!.status().passkeys.length });
+    if (p === "/api/auth/passkey/login") return withCookie(await LOCAL!.passkeyLogin(b, ua));
+    if (p === "/api/auth/logout") { LOCAL!.logout(req); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL!.clearCookie() } }); }
+  } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
+  return null;
+}
 
 // Verlaufsdaten je Agent, zwischengespeichert nach Änderungszeit der Datei
 const sessions = new Map<string, { mtime: number; info: SessionInfo | null }>();
@@ -845,6 +875,22 @@ async function route(req: Request, url: URL): Promise<Response> {
     try { await sendMail(s, smtpPass(STATE_DIR), [to], "herdr: Testmail", "Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken."); return json({ ok: true, to }); }
     catch (e: any) { return fail(e instanceof MailError ? e.status : 424, String(e?.message || e).slice(0, 300)); }
   }
+  // Eigene Anmeldung verwalten (nur angemeldet): Passwort, Authenticator-App, Passkeys, alle Geräte abmelden
+  if (p.startsWith("/api/auth/")) {
+    if (!LOCAL) return fail(404, "Eigene Anmeldung ist nicht eingeschaltet");
+    try {
+      if (req.method === "GET" && p === "/api/auth/security") return json(LOCAL.status());
+      if (req.method === "PUT" && p === "/api/auth/password") { const b = await body(); await LOCAL.setPassword(String(b.password || ""), String(b.old || "")); return json({ ok: true }); }
+      if (req.method === "POST" && p === "/api/auth/totp/start") { const t = LOCAL.totpStart(); return json({ ...t, svg: qrSvg(t.uri) }); }
+      if (req.method === "POST" && p === "/api/auth/totp/confirm") { LOCAL.totpConfirm(String((await body()).code || "")); return json(LOCAL.status()); }
+      if (req.method === "POST" && p === "/api/auth/totp/remove") { await LOCAL.totpRemove(String((await body()).password || "")); return json(LOCAL.status()); }
+      if (req.method === "POST" && p === "/api/auth/passkey/register-options") return json(LOCAL.registerOptions());
+      if (req.method === "POST" && p === "/api/auth/passkey/register") { LOCAL.register(await body()); return json(LOCAL.status()); }
+      if (req.method === "DELETE" && (r = p.match(/^\/api\/auth\/passkey\/([\w-]{16,1400})$/))) { LOCAL.removePasskey(r[1]); return json(LOCAL.status()); }
+      if (req.method === "POST" && p === "/api/auth/logout-all") { LOCAL.logout(req, true); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL.clearCookie() } }); }
+    } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
+    return fail(404, "Nicht gefunden");
+  }
   // Hintergrund-KI: Anbieter, Adresse und Modell der eigenen API; der Schlüssel wird nie zurückgegeben
   if (req.method === "GET" && p === "/api/settings/ai") return json(aiView());
   if (req.method === "PUT" && p === "/api/settings/ai") {
@@ -1079,7 +1125,12 @@ export const server = Bun.serve({
       const up = await browserHealth(BROWSER);
       return json({ ok: up }, up ? 200 : 503);
     }
-    if (verify && !(await verify(req))) return fail(401, "Nicht angemeldet");
+    if (LOCAL) { const r = await loginRoute(req, url, LOCAL.check(req)); if (r) return r; }
+    if (verify && !(await verify(req))) {
+      // Eigene Anmeldung: Seitenaufrufe zur Login-Seite umleiten, API und WebSocket bekommen 401
+      if (LOCAL && req.method === "GET" && !isUpgrade(req) && !url.pathname.startsWith("/api/")) return new Response(null, { status: 302, headers: { location: "/login" } });
+      return fail(401, "Nicht angemeldet");
+    }
     // Browser-Ansicht: eigene Oberfläche, deshalb ohne X-Herdr-App, aber nur vom eigenen Origin (Schreiben und WebSocket)
     if (subPath(url.pathname) !== null) {
       if (!BROWSER) return fail(404, "Nicht gefunden");
