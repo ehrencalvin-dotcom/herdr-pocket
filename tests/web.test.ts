@@ -2155,7 +2155,7 @@ test("Ja/Nein-Frage am Ende der Antwort bekommt Knöpfe, die als Nachricht sende
     calls.length = 0;
     btns[0].click();
     await new Promise(r => setTimeout(r, 50));
-    expect(calls.find(c => c.p.endsWith("/prompt"))!.body).toEqual({ text: "Ja" });
+    expect(calls.find(c => c.p.endsWith("/prompt"))!.body).toEqual({ text: "Ja (zu: „Soll ich committen und pushen?“)" });
     expect(btns[1].disabled).toBe(true);
     await w.happyDOM.abort(); w.close();
     // keine Ja/Nein-Frage, Frage mitten im Text, oder schon beantwortet: keine Knöpfe

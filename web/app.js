@@ -559,7 +559,9 @@
     return YESNO.test(q) ? q : null;
   }
   function quickHTML(q) {
-    return '<div class="quick" title="' + esc(q) + '"><button type="button" class="btn primary" data-quick="Ja">Ja</button><button type="button" class="btn" data-quick="Nein">Nein</button></div>';
+    // Die Frage mitschicken, damit im Verlauf (und für Claude) klar ist, worauf sich Ja oder Nein bezieht
+    const ctx = ' (zu: „' + q + '“)';
+    return '<div class="quick" title="' + esc(q) + '"><button type="button" class="btn primary" data-quick="' + esc("Ja" + ctx) + '">Ja</button><button type="button" class="btn" data-quick="' + esc("Nein" + ctx) + '">Nein</button></div>';
   }
   function feedHTML(a) {
     const F = feeds[a.id];
@@ -2076,7 +2078,7 @@
       const id = state.agent, v = t.dataset.quick; if (!id || t.disabled) return;
       t.closest(".quick").querySelectorAll("button").forEach(b => { b.disabled = true; });
       t.textContent = "Sende …";
-      act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: v }), "Gesendet: " + v)
+      act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: v }), "Gesendet: " + v.replace(/ \(zu:[\s\S]*$/, ""))
         .then(() => { setTimeout(() => loadFeed(id), 700); })
         .catch(() => { renderMain(); });
       return;
