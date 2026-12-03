@@ -16,8 +16,39 @@ TODO=()
 
 mkdir -p "$STATE"; chmod 700 "$STATE"
 [ -f "$CONF" ] || { warn "$CONF fehlt, nichts einzurichten (install.sh auf dem Host ausführen)"; exit 0; }
-# shellcheck disable=SC1090
-. "$CONF"
+# install.conf nie als Shell-Code ausführen: nur bekannte Schlüssel mit gültigem Wert (dieselbe Liste wie in install.sh)
+CONF_KEYS="AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER"
+conf_unquote() {
+  local v=$1 out=""
+  while [ -n "$v" ]; do
+    case "$v" in
+      \'*) v=${v#\'}; case "$v" in *\'*) ;; *) return 1 ;; esac; out+=${v%%\'*}; v=${v#*\'} ;;
+      \\?*) out+=${v:1:1}; v=${v:2} ;;
+      [\"\$\`\;\&\|\<\>\(\)\ \	]*) return 1 ;;
+      *) out+=${v:0:1}; v=${v:1} ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+conf_valid() {
+  case "$1" in
+    AG_*|BROWSER|VOICE|TELEGRAM|MAIL|ANSWERS|TIPS|AGENT_TIPS|USAGE|GH|SEARCH) case "$2" in j|n|'') return 0 ;; esac; return 1 ;;
+    ACCESS) case "$2" in cloudflare|vpn|lokal|'') return 0 ;; esac; return 1 ;;
+    LOGIN) case "$2" in passwort|access|keine|'') return 0 ;; esac; return 1 ;;
+    PORT|SMTP_PORT) case "$2" in *[!0-9]*) return 1 ;; esac; return 0 ;;
+    *) case "$2" in *[[:cntrl:]]*) return 1 ;; esac; return 0 ;;
+  esac
+}
+parse_conf() {
+  local line k v
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|\#*) continue ;; esac
+    k=${line%%=*}; [ "$k" != "$line" ] || continue
+    case " $CONF_KEYS " in *" $k "*) ;; *) continue ;; esac
+    if v=$(conf_unquote "${line#*=}") && conf_valid "$k" "$v"; then printf -v "$k" '%s' "$v"; else warn "install.conf: ungültiger Wert für $k übergangen"; fi
+  done < "$1"
+}
+parse_conf "$CONF"
 # Was in der App unter Einstellungen, Funktionen umgeschaltet wurde, gilt beim Start von herdr. Läuft die Einrichtung
 # aus install.sh (POCKET_CONF_WINS=1), gelten die Antworten im Assistenten, die dort die App-Schalter als Vorgabe hatten.
 if [ -s "$STATE/features.json" ] && [ "${POCKET_CONF_WINS:-}" != 1 ]; then
@@ -37,7 +68,7 @@ on AG_CLAUDE || on AG_CODEX || on AG_OPENCODE || { warn "kein Agent gewählt"; A
 
 # ---------- Agents ----------
 if on AG_CLAUDE && [ ! -x "$HOME/.local/bin/claude" ]; then
-  curl -fsSL https://claude.ai/install.sh | bash >/dev/null 2>&1 && ok "Claude Code installiert" || warn "Claude Code ließ sich nicht installieren"
+  curl -fsSL --connect-timeout 20 -m 120 https://claude.ai/install.sh | timeout 600 bash >/dev/null 2>&1 && ok "Claude Code installiert" || warn "Claude Code ließ sich nicht installieren"
 fi
 # Integrationen nur, wenn sie nicht schon aktuell sind (eine Neuinstallation schreibt die Codex-Hooks neu, die dann wieder Vertrauen brauchen)
 # herdr richtet eine Integration nur ein, wenn der Konfigurationsordner des Agents schon da ist
