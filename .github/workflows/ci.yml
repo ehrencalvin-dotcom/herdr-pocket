@@ -1,0 +1,48 @@
+# Jeder Push und jeder Pull Request: Unit- und Oberflächentests, danach die komplette Installation auf einem frischen
+# Ubuntu mit allen Bausteinen (tests/e2e/install-e2e.sh). Die App bietet ein Update nur an, wenn beides grün ist.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun test
+      - name: Shell-Skripte prüfen
+        run: |
+          bash -n install.sh tests/e2e/install-e2e.sh bin/usage-statusline.sh
+          shellcheck -S error install.sh tests/e2e/install-e2e.sh
+
+  install:
+    name: Installation von Grund auf
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: install.sh mit allen Bausteinen, Update, Abwählen
+        run: bash tests/e2e/install-e2e.sh
+        env:
+          # optional (Repo-Secret, aus "claude setup-token"): testet zusätzlich einen echten Claude-Agent
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
