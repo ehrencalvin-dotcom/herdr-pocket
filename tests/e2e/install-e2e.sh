@@ -131,7 +131,7 @@ sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null; }
 before=$(sum)
 bash "$APP/install.sh" --yes >/dev/null
 after=$(sum)
-[ "$before" = "$after" ] || { echo "  geändert:"; diff <(echo "$before") <(echo "$after") | sed 's/^/    /'; }
+[ "$before" = "$after" ] || { echo "  geändert:"; diff <(echo "$before") <(echo "$after") | sed 's/^/    /' || true; }
 check "Dateien unverändert" test "$before" = "$after"
 check "App läuft weiter" wait_for 30 health
 

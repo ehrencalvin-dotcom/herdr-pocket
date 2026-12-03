@@ -85,8 +85,8 @@ PM=""; for c in apt-get dnf pacman zypper; do have $c && { PM=$c; break; }; done
 apt_ok() { [ "$PM" = apt-get ]; }
 pkg_name() { # Debian-Name des Pakets in den Namen der jeweiligen Verwaltung übersetzen
   case "$PM:$1" in
-    dnf:iproute2|zypper:iproute2) echo iproute ;;
-    pacman:gh|zypper:gh) echo github-cli ;;
+    dnf:iproute2) echo iproute ;;
+    pacman:gh) echo github-cli ;;
     *) echo "$1" ;;
   esac
 }
@@ -294,6 +294,8 @@ step "Wählbare Bausteine"
 md_block() { # md_block name quelle|"" [ziel] : markierten Block in eine Anweisungsdatei setzen oder entfernen
   local name=$1 src=$2 f="${3:-$HOME/.claude/CLAUDE.md}" s="<!-- herdr-pocket:$1:start -->" e="<!-- herdr-pocket:$1:end -->" tmp
   [ -z "$src" ] && ! grep -qsF "$s" "$f" && return 1   # nichts zu entfernen: Datei nicht anfassen
+  # Block steht schon mit genau diesem Inhalt drin: nichts tun (sonst wandert er bei jedem Lauf ans Ende)
+  if [ -n "$src" ] && [ -f "$f" ] && [ "$(awk -v s="$s" -v e="$e" '$0==e{skip=0} skip{print} $0==s{skip=1}' "$f")" = "$(cat "$src")" ]; then return 1; fi
   mkdir -p "$(dirname "$f")"; touch "$f"; tmp=$(mktemp)
   awk -v s="$s" -v e="$e" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$f" > "$tmp"
   sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp"   # Leerzeilen am Ende weg, sonst wachsen sie bei jedem Lauf
@@ -382,6 +384,7 @@ MCP_ARGS=(-y "$MCP_PKG" --cdp-endpoint http://127.0.0.1:9222 --output-dir "$HOME
 toml_block() { # toml_block datei inhalt|"" : markierten Block in einer TOML-Datei setzen oder entfernen
   local f=$1 body=$2 s="# herdr-pocket:browser:start" e="# herdr-pocket:browser:end" tmp
   [ -z "$body" ] && ! grep -qsF "$s" "$f" && return 1
+  if [ -n "$body" ] && [ -f "$f" ] && [ "$(awk -v s="$s" -v e="$e" '$0==e{skip=0} skip{print} $0==s{skip=1}' "$f")" = "$body" ]; then return 1; fi
   mkdir -p "$(dirname "$f")"; touch "$f"; tmp=$(mktemp)
   awk -v s="$s" -v e="$e" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$f" > "$tmp"
   sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp"

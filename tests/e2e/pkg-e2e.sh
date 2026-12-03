@@ -8,7 +8,7 @@ warn() { echo "warn: $*"; }
 die() { echo "Fehler: $*"; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 need_sudo() { :; }
-sudo() { "$@"; }
+sudo() { env "$@"; }   # im Container ist man root; env versteht VAR=wert vor dem Befehl
 eval "$(sed -n '/^# Paketverwaltung:/,/^write_if_changed()/p' install.sh | sed '$d')"
 [ -n "$PM" ] || die "keine Paketverwaltung erkannt"
 echo "Paketverwaltung: $PM"
