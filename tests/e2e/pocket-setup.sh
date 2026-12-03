@@ -42,6 +42,8 @@ for f in .claude/CLAUDE.md .codex/AGENTS.md .config/opencode/AGENTS.md; do
   check "Browser-Regel in $f" has "$H/$f" "<!-- herdr-pocket:browser:start -->"
 done
 check "Codex-MCP browser" has "$H/.codex/config.toml" "# herdr-pocket:browser:start"
+check "Codex-MCP herdr" has "$H/.codex/config.toml" "# herdr-pocket:herdr:start"
+check "opencode-MCP herdr" bash -c "jq -e '.mcp.herdr.command[1] == \"/opt/herdr-pocket/bin/herdr-mcp.ts\"' '$H/.config/opencode/opencode.json' >/dev/null"
 check "opencode-MCP browser" bash -c "jq -e '.mcp.browser.command | index(\"--cdp-endpoint\")' '$H/.config/opencode/opencode.json' >/dev/null"
 check "Claude-MCP browser" has "$H/.claude.json" "@playwright/mcp@"
 check "Statuszeile" bash -c "jq -r .statusLine.command '$H/.claude/settings.json' | grep -q usage-statusline.sh"

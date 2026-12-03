@@ -1361,7 +1361,7 @@ export const server = Bun.serve({
     }
     // Schnittstelle für die Agents (MCP-Server herdr): eigener Token statt Browser-Anmeldung, nur von diesem Rechner
     if (url.pathname.startsWith("/api/agent/")) {
-      if (!hostOk(req, ALLOWED_HOSTS) || !agentAuthOk(req, AGENT_TOKEN, srv.requestIP(req)?.address)) return fail(401, "Nicht angemeldet");
+      if (!hostOk(req, ALLOWED_HOSTS) || !agentAuthOk(req, AGENT_TOKEN, srv.requestIP(req)?.address, [HOST])) return fail(401, "Nicht angemeldet");
       return agentRoute(req, url);
     }
     // Fremder Host-Header: DNS Rebinding oder falsch eingerichteter Proxy (HERDR_APP_ALLOWED_HOSTS ergänzt die Liste)

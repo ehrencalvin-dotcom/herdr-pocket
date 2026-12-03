@@ -19,6 +19,9 @@ test("agentAuthOk: nur von diesem Rechner und nur mit dem richtigen Token", () =
   expect(agentAuthOk(r({ "x-herdr-agent-token": "abc" }), "abc", "192.168.1.9")).toBe(false);
   expect(agentAuthOk(r({ "x-herdr-agent-token": "abd" }), "abc", "127.0.0.1")).toBe(false);
   expect(agentAuthOk(r({}), "abc", "127.0.0.1")).toBe(false);
+  // App lauscht nur auf der LAN-Adresse: Verbindungen von dieser eigenen Adresse zählen als lokal, andere nicht
+  expect(agentAuthOk(r({ "x-herdr-agent-token": "abc" }), "abc", "192.168.1.9", ["192.168.1.9"])).toBe(true);
+  expect(agentAuthOk(r({ "x-herdr-agent-token": "abc" }), "abc", "192.168.1.8", ["192.168.1.9"])).toBe(false);
   // über den Tunnel kommt alles von 127.0.0.1, deshalb nie mit Cloudflare-Kopfzeilen
   expect(agentAuthOk(r({ "x-herdr-agent-token": "abc", "cf-connecting-ip": "1.2.3.4" }), "abc", "127.0.0.1")).toBe(false);
 });

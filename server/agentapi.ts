@@ -15,8 +15,10 @@ export function ensureAgentToken(dir: string): string {
 }
 
 const LOOPBACK = /^(127\.|::1$|::ffff:127\.)/;
-export function agentAuthOk(req: Request, token: string, socketIp: string | undefined): boolean {
-  if (!socketIp || !LOOPBACK.test(socketIp)) return false;
+// ownIps: Adresse, auf der die App lauscht (HOST); Verbindungen von dort kommen vom selben Rechner
+export function agentAuthOk(req: Request, token: string, socketIp: string | undefined, ownIps: string[] = []): boolean {
+  const ip = (socketIp || "").replace(/^::ffff:(?=\d)/, "");
+  if (!ip || !(LOOPBACK.test(ip) || ownIps.includes(ip))) return false;
   if (req.headers.has("cf-connecting-ip") || req.headers.has("cf-access-jwt-assertion")) return false;
   const got = Buffer.from(req.headers.get("x-herdr-agent-token") || ""), want = Buffer.from(token);
   return got.length === want.length && timingSafeEqual(got, want);

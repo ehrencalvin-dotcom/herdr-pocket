@@ -136,8 +136,8 @@ MCP_PKG="@playwright/mcp@$PLAYWRIGHT_MCP"
 # DevTools-Port des eigenen Chrome auf dem Host (app.env, Vorgabe 9222); eine zweite Installation auf demselben Rechner hat einen anderen
 CDP="${CDP_PORT:-9222}"; case "$CDP" in ''|*[!0-9]*) warn "CDP_PORT ist keine Zahl, nehme 9222"; CDP=9222 ;; esac
 MCP_ARGS=(-y "$MCP_PKG" --cdp-endpoint "http://127.0.0.1:$CDP" --output-dir "$HOME/.cache/playwright-mcp")
-toml_block() { # toml_block datei inhalt|""
-  local f=$1 body=$2 s="# herdr-pocket:browser:start" e="# herdr-pocket:browser:end" tmp
+toml_block() { # toml_block datei inhalt|"" [name]
+  local f=$1 body=$2 s="# herdr-pocket:${3:-browser}:start" e="# herdr-pocket:${3:-browser}:end" tmp
   [ -z "$body" ] && ! grep -qsF "$s" "$f" && return 1
   if [ -n "$body" ] && [ -f "$f" ] && [ "$(awk -v s="$s" -v e="$e" '$0==e{skip=0} skip{print} $0==s{skip=1}' "$f")" = "$body" ]; then return 1; fi
   mkdir -p "$(dirname "$f")"; touch "$f"; tmp=$(mktemp)
@@ -181,6 +181,37 @@ mcp_browser() { # on|off
   fi
 }
 if on BROWSER; then mcp_browser on; else mcp_browser off; fi
+
+# ---------- MCP-Server herdr (Push aufs Handy, andere Agents sehen) ----------
+# Läuft mit bun aus dem Image und spricht mit der App auf diesem Rechner (Token in agent-token im Zustandsordner)
+APP_HOST="${HOST:-127.0.0.1}"; case "$APP_HOST" in ""|0.0.0.0|::|"[::]") APP_HOST=127.0.0.1 ;; esac
+APP_URL="http://$APP_HOST:${PORT:-7683}"
+HMCP="/opt/herdr-pocket/bin/herdr-mcp.ts"
+mcp_herdr() {
+  local f cur
+  [ -f "$HMCP" ] || { warn "MCP-Server herdr fehlt im Image ($HMCP)"; return 0; }
+  if have claude && on AG_CLAUDE; then
+    cur=$(claude mcp get herdr 2>/dev/null || true)
+    if printf '%s' "$cur" | grep -qF "$HMCP" && printf '%s' "$cur" | grep -qF "HERDR_APP_URL=$APP_URL"; then ok "Claude: MCP-Server herdr aktuell"
+    elif [ -n "$cur" ] && ! printf '%s' "$cur" | grep -qF "$HMCP"; then warn "Claude: eigener MCP-Server herdr vorhanden, nicht verändert"
+    else
+      claude mcp remove --scope user herdr >/dev/null 2>&1 || true
+      claude mcp add --scope user -e "HERDR_APP_URL=$APP_URL" -e "HERDR_APP_STATE=$STATE" herdr -- bun "$HMCP" >/dev/null 2>&1 && ok "Claude: MCP-Server herdr eingetragen" || warn "Claude: MCP-Server herdr ließ sich nicht eintragen"
+    fi
+  fi
+  f="${CODEX_HOME:-$HOME/.codex}/config.toml"
+  if on AG_CODEX; then
+    if [ -f "$f" ] && grep -q '^\[mcp_servers\.herdr\]' "$f" && ! grep -q '# herdr-pocket:herdr:start' "$f"; then warn "Codex: eigener Eintrag [mcp_servers.herdr], nicht verändert"
+    else toml_block "$f" "$(printf '[mcp_servers.herdr]\ncommand = "bun"\nargs = ["%s"]\nenv = { HERDR_APP_URL = "%s", HERDR_APP_STATE = "%s" }' "$HMCP" "$APP_URL" "$STATE")" herdr && ok "Codex: MCP-Server herdr eingetragen" || ok "Codex: MCP-Server herdr aktuell"; fi
+  else toml_block "$f" "" herdr && ok "Codex: MCP-Server herdr entfernt" || true; fi
+  f="$HOME/.config/opencode/opencode.json"
+  if on AG_OPENCODE; then
+    mkdir -p "$(dirname "$f")"; [ -s "$f" ] || echo '{"$schema": "https://opencode.ai/config.json"}' > "$f"
+    if ! jq -e . "$f" >/dev/null 2>&1; then warn "opencode: $f ist kein reines JSON, MCP-Server herdr bitte von Hand eintragen"
+    else jq_set "$f" --arg m "$HMCP" --arg u "$APP_URL" --arg s "$STATE" '.mcp.herdr = {type: "local", command: ["bun", $m], environment: {HERDR_APP_URL: $u, HERDR_APP_STATE: $s}, enabled: true}' && ok "opencode: MCP-Server herdr eingetragen" || ok "opencode: MCP-Server herdr aktuell"; fi
+  fi
+}
+mcp_herdr
 
 # ---------- GitHub CLI ----------
 on GH && { gh auth status >/dev/null 2>&1 && ok "gh angemeldet" || TODO+=("GitHub anmelden: im Terminal der App gh auth login"); }
