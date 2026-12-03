@@ -1,37 +1,31 @@
 #!/usr/bin/env bash
-# Installationsassistent für herdr-pocket (herdr-App). Idempotent: ein zweiter Lauf ändert nur, was sich geändert hat.
-#
+# Installationsassistent für herdr-pocket mit Docker. Idempotent: ein zweiter Lauf ändert nur, was sich geändert hat.
+# Braucht nur Docker mit Compose v2 und einen Benutzer, der Docker nutzen darf (Gruppe docker). Kein sudo.
 #   bash install.sh            fragt alle Bausteine ab (Vorgabe: die Antworten vom letzten Lauf)
 #   bash install.sh --yes      übernimmt die gespeicherten Antworten ohne Fragen
-#
-# Antworten: ~/.config/herdr-app/install.conf. Abgewählte Bausteine werden wieder entfernt (Daten bleiben).
-# Schalter aus der App (Einstellungen, Funktionen) gelten beim nächsten Lauf als Vorgabe.
-# Anforderungen und Hintergründe: docs/installation-anforderungen.md
-# Läuft als normaler Benutzer, sudo nur für Pakete, Docker, Firewall und loginctl.
+# Antworten: ~/.config/herdr-app/install.conf, Compose-Dateien: ~/.config/herdr-app/docker.
+# Umgebung (für Tests und besondere Fälle): POCKET_HOME (Heimatordner, Standard $HOME), POCKET_IMAGE, POCKET_TAG,
+# POCKET_PROJECT (Name des Compose-Projekts), POCKET_SRC (Quellordner für die Entwicklung), POCKET_DOCKER=1 (Docker für Agents).
 set -euo pipefail
 
 YES=0
 for a in "$@"; do
   case "$a" in
     --yes|-y) YES=1 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "Unbekannte Option: $a"; exit 2 ;;
   esac
 done
 [ "$(id -u)" != 0 ] || { echo "Bitte als normaler Benutzer ausführen, nicht als root."; exit 1; }
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-STATE="${HERDR_APP_STATE:-$HOME/.config/herdr-app}"
+PH="${POCKET_HOME:-$HOME}"
+STATE="$PH/.config/herdr-app"
 CONF="$STATE/install.conf"
-UNIT_DIR="$HOME/.config/systemd/user"
-UNIT=herdr-pocket.service
-BROWSER_DIR="$HOME/.local/share/herdr-pocket/browser"
+D="$STATE/docker"
+BROWSER_DIR="$PH/.local/share/herdr-pocket/browser"
 BROWSER_IMAGE="lscr.io/linuxserver/chrome:158.0.8127.36-1-ls141"
-PLAYWRIGHT_MCP="0.0.84"
-CLOUDFLARED="2026.11.2"
-REPO="https://github.com/essendyx/herdr-pocket.git"
-export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
-[ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh" --no-use && nvm use --silent default >/dev/null 2>&1 || true
+DEF_IMAGE="ghcr.io/essendyx/herdr-pocket"
 
 # ---------- Ausgabe und Fragen ----------
 B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'
@@ -41,7 +35,7 @@ ok()   { printf '   %s✓%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '   %s!%s %s\n' "$Y" "$N" "$*"; NOTES+=("$*"); }
 die()  { printf '%sFehler:%s %s\n' "$R" "$N" "$*"; exit 1; }
 NOTES=()
-TODO=()   # was der Mensch danach noch selbst tun muss
+TODO=()
 
 ask() {   # ask VAR "Frage" [Vorgabe]
   local var=$1 q=$2 def=${3:-} cur="${!1:-}" ans
@@ -66,7 +60,7 @@ secret() { # secret VAR "Frage": leer = später in der App
   read -r -s -p "   $q (leer lassen = später): " ans </dev/tty || true; echo
   printf -v "$var" '%s' "$ans"
 }
-password() { # password VAR: neues Passwort der App, zweimal, mindestens 10 Zeichen; leer = bisheriges behalten
+password() { # password VAR [behalten]: neues Passwort der App, zweimal, mindestens 10 Zeichen
   local var=$1 a b
   [ $YES = 1 ] && return
   while :; do
@@ -89,71 +83,31 @@ choose() { # choose VAR "Frage" opt1 opt2 ...
   done
 }
 on() { [ "${!1:-n}" = j ]; }
-# npm global: ohne Schreibrecht auf das globale Verzeichnis nach ~/.local (liegt auf dem PATH)
-npm_g() { npm i -g "$@" >/dev/null 2>&1 || npm i -g --prefix "$HOME/.local" "$@" >/dev/null; hash -r; }
-have() { command -v "$1" >/dev/null 2>&1; }
-need_sudo() { [ -n "${SUDO_OK:-}" ] && return; sudo -v || die "sudo wird gebraucht"; SUDO_OK=1; }
-# Paketverwaltung: apt (Debian, Ubuntu), dnf (Fedora, RHEL), pacman (Arch), zypper (openSUSE)
-PM=""; for c in apt-get dnf pacman zypper; do have $c && { PM=$c; break; }; done
-apt_ok() { [ "$PM" = apt-get ]; }
-pkg_name() { # Debian-Name des Pakets in den Namen der jeweiligen Verwaltung übersetzen
-  case "$PM:$1" in
-    dnf:iproute2) echo iproute ;;
-    pacman:gh) echo github-cli ;;
-    *) echo "$1" ;;
-  esac
-}
-pkg_has() { case $PM in apt-get) dpkg -s "$1" >/dev/null 2>&1 ;; dnf|zypper) rpm -q "$1" >/dev/null 2>&1 ;; pacman) pacman -Qi "$1" >/dev/null 2>&1 ;; *) return 1 ;; esac; }
-apt_install() { # apt_install paket... (Debian-Namen, werden übersetzt)
-  local miss=() p n
-  for p in "$@"; do n=$(pkg_name "$p"); pkg_has "$n" || miss+=("$n"); done
-  [ ${#miss[@]} = 0 ] && return
-  if [ -z "$PM" ]; then warn "Keine bekannte Paketverwaltung, bitte selbst installieren: ${miss[*]}"; return; fi
-  need_sudo
-  case $PM in
-    apt-get) sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${miss[@]}" >/dev/null ;;
-    dnf) sudo dnf -y -q install "${miss[@]}" >/dev/null ;;
-    pacman) sudo pacman -S --needed --noconfirm "${miss[@]}" >/dev/null ;;
-    zypper) sudo zypper -n -q install "${miss[@]}" >/dev/null ;;
-  esac || die "Pakete ließen sich nicht installieren: ${miss[*]}"
-  ok "installiert: ${miss[*]}"
-}
-write_if_changed() { # write_if_changed datei modus  (Inhalt von stdin), gibt 0 zurück, wenn geändert
-  local f=$1 mode=$2 tmp; tmp=$(mktemp)
-  cat > "$tmp"
+# Datei nur schreiben, wenn sich der Inhalt ändert (Rückgabe 0 = geändert)
+write_if_changed() { # write_if_changed datei modus  (Inhalt von stdin)
+  local f=$1 mode=$2 tmp
+  mkdir -p "$(dirname "$f")"; tmp=$(mktemp "$f.XXXXXX")
+  cat > "$tmp"; chmod "$mode" "$tmp"
   if [ -f "$f" ] && cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
-  mkdir -p "$(dirname "$f")"; install -m "$mode" "$tmp" "$f"; rm -f "$tmp"; return 0
+  mv -f "$tmp" "$f"; return 0
 }
 
-# ---------- Gespeicherte Antworten ----------
+# ---------- Voraussetzungen ----------
+[ "$(uname -s)" = Linux ] || die "Läuft nur unter Linux mit Docker."
+command -v docker >/dev/null || die "Docker fehlt. Installation: https://docs.docker.com/engine/install/ (danach den Benutzer in die Gruppe docker aufnehmen)"
+docker compose version >/dev/null 2>&1 || die "Docker Compose v2 fehlt (Paket docker-compose-plugin)"
+docker info >/dev/null 2>&1 || die "Docker ist nicht erreichbar oder $USER darf es nicht nutzen: Benutzer in die Gruppe docker aufnehmen (sudo usermod -aG docker $USER), neu anmelden, dann erneut starten"
+[ -d "$PH" ] && [ "$(stat -c %u "$PH")" = "$(id -u)" ] || die "Heimatordner $PH fehlt oder gehört nicht $(id -un)"
+ARCH=$(uname -m)
 mkdir -p "$STATE"; chmod 700 "$STATE"
 # shellcheck disable=SC1090
-# Voraussetzungen vor den Fragen prüfen
-[ "$(uname -s)" = Linux ] || die "Läuft nur unter Linux (mit systemd). macOS und Windows werden noch nicht unterstützt, unter Windows geht WSL2 mit systemd."
-have systemctl || die "systemd fehlt: die App und herdr laufen als systemd-Benutzerdienste"
-[ -n "$PM" ] || warn "Keine bekannte Paketverwaltung (apt, dnf, pacman, zypper): fehlende Pakete musst du selbst installieren"
-ARCH=$(uname -m)
 [ -f "$CONF" ] && . "$CONF"
-# Was in der App unter Einstellungen, Funktionen umgeschaltet wurde, gilt als neue Vorgabe (sonst drehte ein zweiter Lauf es zurück)
-if [ -f "$CONF" ] && [ -s "$STATE/features.json" ] && command -v jq >/dev/null; then
-  fj() { jq -r "$1" "$STATE/features.json" 2>/dev/null; }
-  yn() { case "$1" in true) echo j ;; false) echo n ;; *) echo "$2" ;; esac; }
-  if [ "$(fj '.kinds | type')" = array ]; then
-    for k in claude codex opencode; do v=n; [ "$(fj ".kinds | index(\"$k\") != null")" = true ] && v=j; printf -v "AG_${k^^}" '%s' "$v"; done
-  fi
-  [ "$(fj '.localModel | type')" = string ] && LOCAL_MODEL=$(fj .localModel)
-  TELEGRAM=$(yn "$(fj .telegram)" "${TELEGRAM:-}"); MAIL=$(yn "$(fj .mail)" "${MAIL:-}")
-  SEARCH=$(yn "$(fj .search)" "${SEARCH:-}"); GH=$(yn "$(fj .gh)" "${GH:-}"); AGENT_TIPS=$(yn "$(fj .agentTips)" "${AGENT_TIPS:-}")
-  grep -qs '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md" "$HOME/.config/opencode/AGENTS.md" && ANSWERS=j || { [ "${ANSWERS:-}" = j ] && ANSWERS=n; }
-  [ -s "$HOME/.claude/settings.json" ] && { [ "$(jq -r '.enabledPlugins["cc-plugin-you-should-know@builtin"] // false' "$HOME/.claude/settings.json")" = true ] && TIPS=j || { [ "${TIPS:-}" = j ] && TIPS=n; }; }
-  [ -s "$HOME/.claude/settings.json" ] && { jq -r '.statusLine.command // ""' "$HOME/.claude/settings.json" | grep -q usage-statusline.sh && USAGE=j || { [ "${USAGE:-}" = j ] && USAGE=n; }; }
-fi
-PREV_BROWSER=${BROWSER:-n}; PREV_FIREWALL=${FIREWALL:-n}; PREV_ANSWERS=${ANSWERS:-n}; PREV_USAGE=${USAGE:-n}; PREV_TIPS=${TIPS:-n}
-
-printf '%sInstallationsassistent herdr-pocket%s\n' "$B" "$N"
-[ -f "$CONF" ] && echo "Vorgaben aus dem letzten Lauf: $CONF"
 [ $YES = 1 ] && [ ! -f "$CONF" ] && die "--yes braucht einen früheren Lauf mit gespeicherten Antworten"
 
+printf '%sInstallationsassistent herdr-pocket (Docker)%s\n' "$B" "$N"
+[ -f "$CONF" ] && echo "Vorgaben aus dem letzten Lauf: $CONF"
+
+# ---------- Fragen ----------
 step "Fragen"
 echo " Agents"
 yesno AG_CLAUDE "Claude Code (Claude-Abo oder API-Key, empfohlen, sonst fehlen Chat, Aufträge und Kosten)" j
@@ -169,20 +123,19 @@ echo "   lokal      = nur auf diesem Rechner zum Ausprobieren"
 choose ACCESS "Zugang" cloudflare vpn lokal
 ask PROJECTS "Ordner mit deinen Projekten (je Projekt ein Unterordner, ~ erlaubt)" "~/src"
 ask PORT "Port der App" 7683
+case "$PORT" in ''|*[!0-9]*) die "Port muss eine Zahl sein" ;; esac
 case "$ACCESS" in
   lokal) HOST=127.0.0.1; ORIGIN="http://127.0.0.1:$PORT" ;;
   vpn)
     ask HOST "Adresse, an die die App bindet (VPN- oder LAN-Adresse dieses Rechners)" "$(hostname -I 2>/dev/null | awk '{print $1}')"
     ask ORIGIN "Adresse, die im Browser steht (z. B. http://$HOST:$PORT oder https://name.tailnet.ts.net)" "http://$HOST:$PORT"
     echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, keine = jeder im Netz kommt rein"
-    # Frühere Installationen (gespeicherte Antworten ohne LOGIN) liefen ohne Anmeldung: so bleibt es, bis man es ändert
     [ -z "${LOGIN:-}" ] && { [ -f "$CONF" ] && LOGIN=keine || LOGIN=passwort; }
     choose LOGIN "Anmeldung" passwort keine ;;
   cloudflare)
     ask HOST "Adresse, an die die App bindet (cloudflared muss sie erreichen)" 127.0.0.1
     ask ORIGIN "Öffentliche Adresse, z. B. https://herdr.example.com" ""
     echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, access = Cloudflare Access (Zero Trust)"
-    # Frühere Installationen mit Access behalten Access als Vorgabe
     [ -z "${LOGIN:-}" ] && { { [ -f "$CONF" ] || [ -n "${CF_TEAM:-}" ]; } && LOGIN=access || LOGIN=passwort; }
     choose LOGIN "Anmeldung" passwort access
     if [ "$LOGIN" = access ]; then
@@ -193,18 +146,19 @@ case "$ACCESS" in
       secret CF_AUD_NEW "AUD-Tag der Access-Anwendung"
     fi
     echo "   Tunnel: Cloudflare Zero Trust, Networks, Tunnels, Create a tunnel (Cloudflared), Token kopieren."
-    echo "   Der Assistent installiert cloudflared damit als Dienst. Leer lassen, wenn der Tunnel schon läuft."
+    echo "   Der Assistent startet cloudflared damit als Container. Leer lassen, wenn der Tunnel schon anders läuft."
     secret CF_TUNNEL_NEW "Tunnel-Token"
     ;;
 esac
 [ "$ACCESS" = lokal ] && LOGIN=keine
-if [ "$LOGIN" = passwort ]; then
+case "$HOST" in 127.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.*|::1|fd*) ;; *) warn "Die App bindet an $HOST. Ist das eine öffentliche Adresse, ist sie aus dem Internet erreichbar: lieber eine private oder VPN-Adresse nehmen" ;; esac
+if [ "${LOGIN:-}" = passwort ]; then
   if [ -s "$STATE/auth.json" ]; then password APP_PW_NEW behalten; else password APP_PW_NEW; fi
 fi
 
 echo " Wählbare Bausteine"
 if [ "$ARCH" = x86_64 ]; then yesno BROWSER "Browser für die Agents (Chrome im Docker-Container, im Tab Browser sichtbar)" n
-else BROWSER=n; echo "  Browser für die Agents: auf $ARCH nicht verfügbar (Chrome gibt es für Linux nur auf x86_64)"; fi
+else BROWSER=n; echo "   Browser für die Agents: auf $ARCH nicht verfügbar (Chrome gibt es für Linux nur auf x86_64)"; fi
 yesno VOICE "Sprachnachrichten über Groq Whisper (sonst Diktat des Handys)" n
 on VOICE && secret GROQ_NEW "Groq-API-Key"
 yesno TELEGRAM "Telegram für Ergebnisse von Aufträgen (Bot-Token und Chat in den Einstellungen der App)" n
@@ -224,7 +178,6 @@ yesno ANSWERS "Antwortknöpfe: Regel in die globale Anweisungsdatei jedes gewäh
 { on AG_CODEX || on AG_OPENCODE; } && yesno AGENT_TIPS "Tipps für Codex und opencode in der App (Karte mit „Wusste ich schon“)" j || AGENT_TIPS=${AGENT_TIPS:-n}
 on AG_CLAUDE && yesno TIPS "Tipps in Claude Code (Plugin „You should know“ mit „Wusste ich schon“)" j || TIPS=${TIPS:-n}
 on AG_CLAUDE && yesno USAGE "Abo-Anzeige im Kopf der App (Statuszeile in ~/.claude/settings.json)" j || USAGE=${USAGE:-n}
-# Hintergrund-KI (Optimierer, Zusammenfassung, Gespräch): ohne Claude und Codex braucht es eine OpenAI-kompatible API
 if ! on AG_CLAUDE && ! on AG_CODEX; then
   echo "   Hintergrund-KI: ohne Claude und Codex über eine OpenAI-kompatible API (z. B. Ollama, LiteLLM, OpenAI). Leer = später in der App."
   ask AI_BASE "Adresse der API, z. B. http://127.0.0.1:11434/v1" "${AI_BASE:-}"
@@ -233,334 +186,86 @@ if ! on AG_CLAUDE && ! on AG_CODEX; then
 fi
 yesno GH "GitHub CLI für Pull Requests und CI" j
 yesno SEARCH "Suche über alle Verläufe (ripgrep)" j
-if [ "$ACCESS" != lokal ]; then
-  yesno FIREWALL "Firewall: Port $PORT nur für bestimmte Absender öffnen" j
-  on FIREWALL && ask FW_FROM "Erlaubte Absender (IPs oder Netze, mit Leerzeichen; bei Cloudflare die Adresse von cloudflared)" "${FW_FROM:-127.0.0.1}"
-else FIREWALL=n; fi
 
-# Antworten speichern (ohne Schlüssel)
 {
   echo "# herdr-pocket install.sh: Antworten des Assistenten (bash install.sh liest sie als Vorgabe)"
-  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER; do
+  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER; do
     printf '%s=%q\n' "$v" "${!v:-}"
   done
 } | write_if_changed "$CONF" 600 && ok "Antworten gespeichert: $CONF" || true
 
-# ---------- Grundlagen ----------
-step "Grundlagen"
-USER=${USER:-$(id -un)}
-if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then need_sudo; sudo loginctl enable-linger "$USER"; ok "Dienste laufen auch ohne Anmeldung (linger)"; else ok "linger an"; fi
-# Ohne Anmeldesitzung (z. B. im CI) fehlen XDG_RUNTIME_DIR und der Bus des Benutzer-systemd: setzen und kurz warten
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
-for _ in $(seq 1 20); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 0.5; done
-systemctl --user show-environment >/dev/null 2>&1 || die "systemctl --user geht nicht (als Benutzer per SSH anmelden, nicht per su)"
-PKGS=(git curl jq ca-certificates iproute2 unzip)
-
-on SEARCH && PKGS+=(ripgrep)
-on AG_CODEX && PKGS+=(bubblewrap)
-on FIREWALL && PKGS+=(nftables)
-apt_install "${PKGS[@]}"
-
-if ! have bun; then curl -fsSL https://bun.sh/install | bash >/dev/null; export PATH="$HOME/.bun/bin:$PATH"; ok "Bun installiert"; else ok "Bun $(bun --version)"; fi
-if on AG_CODEX || on AG_OPENCODE || on BROWSER; then
-  if ! have npx; then
-    [ -d "$HOME/.nvm" ] || curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash >/dev/null
-    . "$HOME/.nvm/nvm.sh"; nvm install 22 >/dev/null; nvm alias default 22 >/dev/null; ok "Node $(node -v) über nvm"
-  else ok "Node $(node -v)"; fi
-fi
-
-# ---------- herdr und Agents ----------
-step "herdr und Agents"
-have herdr || { curl -fsSL https://herdr.dev/install.sh | sh; hash -r; }
-have herdr || die "herdr ließ sich nicht installieren"
-ok "herdr $(herdr --version 2>/dev/null | head -1)"
-NODE_BIN=""; have node && NODE_BIN="$(dirname "$(command -v node)")"
-RUN_PATH="$HOME/.local/bin:$HOME/.bun/bin${NODE_BIN:+:$NODE_BIN}:/usr/local/bin:/usr/bin:/bin"
-if [ ! -f "$UNIT_DIR/herdr.service" ]; then
-  write_if_changed "$UNIT_DIR/herdr.service" 644 <<EOF || true
-[Unit]
-Description=herdr Server (persistente Agenten-Sitzungen)
-
-[Service]
-Type=simple
-ExecStart=$(command -v herdr) server
-ExecStop=$(command -v herdr) server stop
-Restart=on-failure
-RestartSec=5
-Environment=PATH=$RUN_PATH
-
-[Install]
-WantedBy=default.target
-EOF
-  systemctl --user daemon-reload; ok "herdr.service angelegt"
-else ok "herdr.service vorhanden, unverändert"; fi
-systemctl --user enable --now herdr.service >/dev/null 2>&1 || warn "herdr.service startet nicht: journalctl --user -u herdr"
-
-if on AG_CLAUDE; then
-  have claude || { curl -fsSL https://claude.ai/install.sh | bash >/dev/null; hash -r; }
-  have claude && ok "Claude Code $(claude --version 2>/dev/null | head -1)" || warn "Claude Code fehlt"
-  herdr integration install claude >/dev/null 2>&1 && ok "herdr-Integration claude" || warn "herdr integration install claude ging nicht"
-  [ -s "$HOME/.claude/.credentials.json" ] || [ -n "${ANTHROPIC_API_KEY:-}" ] || TODO+=("Claude anmelden: claude starten und /login (Claude-Abo) ausführen")
-fi
-if on AG_CODEX; then
-  have codex || npm_g @openai/codex
-  ok "Codex $(codex --version 2>/dev/null | head -1)"
-  herdr integration install codex >/dev/null 2>&1 && ok "herdr-Integration codex" || warn "herdr integration install codex ging nicht"
-  # Codex führt Befehle in einer Sandbox mit bubblewrap aus. Ubuntu ab 24.04 sperrt die dafür nötigen Namespaces per AppArmor
-  # (kernel.apparmor_restrict_unprivileged_userns=1), dann scheitert jeder Befehl mit "bwrap: loopback: Failed RTM_NEWADDR".
-  # Abhilfe wie bei Ubuntu üblich: eigenes AppArmor-Profil, das nur /usr/bin/bwrap Namespaces erlaubt. Der Schutz für alles andere bleibt.
-  AA_PARSER=$(command -v apparmor_parser || ls /usr/sbin/apparmor_parser /sbin/apparmor_parser 2>/dev/null | head -1 || true)
-  if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] && [ -x /usr/bin/bwrap ] && [ -n "$AA_PARSER" ]; then
-    BWRAP_PROF='# herdr-pocket: Codex braucht für seine Sandbox Namespaces über bubblewrap
-abi <abi/4.0>,
-include <tunables/global>
-
-profile bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-
-  include if exists <local/bwrap>
-}'
-    if [ "$(cat /etc/apparmor.d/bwrap-userns 2>/dev/null)" != "$BWRAP_PROF" ]; then
-      need_sudo
-      printf '%s\n' "$BWRAP_PROF" | sudo tee /etc/apparmor.d/bwrap-userns >/dev/null
-      sudo "$AA_PARSER" -r /etc/apparmor.d/bwrap-userns && ok "AppArmor-Profil für bubblewrap (Sandbox von Codex)" || warn "AppArmor-Profil für bubblewrap ließ sich nicht laden, Codex kann dann keine Befehle ausführen"
-    else ok "AppArmor-Profil für bubblewrap vorhanden"; fi
-  fi
-  [ -s "$HOME/.codex/auth.json" ] || TODO+=("Codex anmelden: codex login")
-fi
-if on AG_OPENCODE; then
-  have opencode || npm_g opencode-ai
-  ok "opencode $(opencode --version 2>/dev/null | head -1)"
-  herdr integration install opencode >/dev/null 2>&1 && ok "herdr-Integration opencode" || warn "herdr integration install opencode ging nicht"
-  TODO+=("opencode mit dem lokalen Modell verbinden (~/.config/opencode/opencode.json, z. B. Ollama)")
-fi
-
-# ---------- App ----------
-step "App"
-if [ -f "$SRC/server/main.ts" ] && [ -f "$SRC/package.json" ]; then APP="$SRC"
-else
-  APP="$HOME/herdr-pocket"
-  if [ -d "$APP/.git" ]; then git -C "$APP" pull --ff-only -q; else git clone -q "$REPO" "$APP"; fi
-fi
-(cd "$APP" && bun install --frozen-lockfile >/dev/null) && ok "App in $APP, Pakete installiert"
-
-PROJ_DIR=${PROJECTS/#\~/$HOME}
+# ---------- Zustand und Schlüssel (Dateien im Zustandsordner, nie in .env) ----------
+step "Einstellungen"
+PROJ_DIR=${PROJECTS/#\~/$PH}
 mkdir -p "$PROJ_DIR" && ok "Projektordner $PROJ_DIR"
-ENV_LINES=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "HERDR_APP_PROJECTS=$PROJ_DIR" "PATH=$RUN_PATH")
+APP_ENV=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "HERDR_APP_PROJECTS=$PROJ_DIR")
 case "$ACCESS:${LOGIN:-}" in
-  lokal:*) ENV_LINES+=("HERDR_APP_DEV=1") ;;
-  *:passwort)
-    ENV_LINES+=("HERDR_APP_AUTH=local")
-    if [ -n "${APP_PW_NEW:-}" ]; then
-      printf '%s\n' "$APP_PW_NEW" | (cd "$APP" && HERDR_APP_STATE="$STATE" bun server/authcli.ts passwort >/dev/null) || die "Passwort ließ sich nicht setzen (mindestens 10 Zeichen)"
-      ok "Passwort der App gesetzt"
-    elif [ -s "$STATE/auth.json" ]; then ok "Passwort der App bleibt"
-    else TODO+=("Passwort der App setzen: cd $APP && bun server/authcli.ts passwort"); fi
-    TODO+=("In der App unter Einstellungen, Anmeldung eine Authenticator-App oder einen Passkey einrichten")
-    ;;
+  lokal:*) APP_ENV+=("HERDR_APP_DEV=1") ;;
+  *:passwort) APP_ENV+=("HERDR_APP_AUTH=local"); TODO+=("In der App unter Einstellungen, Anmeldung eine Authenticator-App oder einen Passkey einrichten") ;;
   cloudflare:access)
     [ -n "$ORIGIN" ] && [ -n "$CF_TEAM" ] && [ -n "$CF_EMAIL" ] || die "Für Cloudflare fehlen Adresse, Team oder E-Mail"
-    [ -n "${CF_AUD_NEW:-}" ] && printf '%s\n' "$CF_AUD_NEW" | write_if_changed "$STATE/cf-access-aud" 600 && ok "AUD-Tag gespeichert"
+    [ -n "${CF_AUD_NEW:-}" ] && { printf '%s\n' "$CF_AUD_NEW" | write_if_changed "$STATE/cf-access-aud" 600 && ok "AUD-Tag gespeichert" || true; }
     [ -s "$STATE/cf-access-aud" ] || die "AUD-Tag fehlt (Cloudflare Zero Trust, Access, Anwendung, Application Audience Tag)"
-    ENV_LINES+=("CF_ACCESS_TEAM_DOMAIN=$CF_TEAM" "CF_ACCESS_AUD_FILE=$STATE/cf-access-aud" "HERDR_APP_EMAIL=$CF_EMAIL")
-    TODO+=("Cloudflare: Tunnel mit Ziel http://$HOST:$PORT und eine Access-Anwendung für $ORIGIN anlegen, die nur $CF_EMAIL zulässt")
-    ;;
-  *) ENV_LINES+=("HERDR_APP_AUTH=none"); warn "Ohne Anmeldung: jeder, der $ORIGIN erreicht, steuert deine Agents" ;;
+    APP_ENV+=("CF_ACCESS_TEAM_DOMAIN=$CF_TEAM" "CF_ACCESS_AUD_FILE=$STATE/cf-access-aud" "HERDR_APP_EMAIL=$CF_EMAIL") ;;
+  *) APP_ENV+=("HERDR_APP_AUTH=none"); warn "Ohne Anmeldung: jeder, der $ORIGIN erreicht, steuert deine Agents" ;;
 esac
-
-# Cloudflare-Tunnel: cloudflared als Systemdienst mit dem Token aus dem Dashboard
+CF_ON=n
 if [ "$ACCESS" = cloudflare ]; then
-  if [ -n "${CF_TUNNEL_NEW:-}" ]; then
-    case "$ARCH" in x86_64) cfa=amd64 ;; aarch64|arm64) cfa=arm64 ;; *) die "cloudflared gibt es für $ARCH nicht als fertiges Programm" ;; esac
-    need_sudo
-    if ! have cloudflared || ! cloudflared --version 2>/dev/null | grep -q "$CLOUDFLARED"; then
-      curl -fsSL -o "$STATE/cloudflared.tmp" "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED/cloudflared-linux-$cfa" || die "cloudflared ließ sich nicht laden"
-      sudo install -m 755 "$STATE/cloudflared.tmp" /usr/local/bin/cloudflared && rm -f "$STATE/cloudflared.tmp"
-      ok "cloudflared $CLOUDFLARED installiert"
-    fi
-    # Ein Token je Rechner: alten Dienst ersetzen
-    sudo cloudflared service uninstall >/dev/null 2>&1 || true
-    sudo cloudflared service install "$CF_TUNNEL_NEW" >/dev/null 2>&1 || die "cloudflared-Dienst ließ sich nicht einrichten (Token prüfen)"
-    ok "Cloudflare-Tunnel läuft als Dienst cloudflared"
-    TODO+=("Cloudflare: im Tunnel einen Public Hostname ${ORIGIN#https://} mit Ziel http://$HOST:$PORT anlegen")
-  elif systemctl is-active -q cloudflared 2>/dev/null; then ok "cloudflared läuft schon"
-  else TODO+=("Cloudflare: Tunnel anlegen (oder install.sh noch einmal mit Token) und einen Public Hostname ${ORIGIN#https://} mit Ziel http://$HOST:$PORT eintragen"); fi
+  [ -n "${CF_TUNNEL_NEW:-}" ] && { printf '%s' "$CF_TUNNEL_NEW" | write_if_changed "$D/cloudflared.token" 600 && ok "Tunnel-Token gespeichert" || true; }
+  if [ -s "$D/cloudflared.token" ]; then CF_ON=j; TODO+=("Cloudflare: Public Hostname ${ORIGIN#https://} mit Ziel http://$HOST:$PORT im Tunnel eintragen, falls noch nicht geschehen")
+  else TODO+=("Cloudflare: Tunnel mit Ziel http://$HOST:$PORT einrichten oder install.sh mit Token erneut ausführen"); fi
 fi
-
-# ---------- Wählbare Bausteine ----------
-step "Wählbare Bausteine"
-md_block() { # md_block name quelle|"" [ziel] : markierten Block in eine Anweisungsdatei setzen oder entfernen
-  local name=$1 src=$2 f="${3:-$HOME/.claude/CLAUDE.md}" s="<!-- herdr-pocket:$1:start -->" e="<!-- herdr-pocket:$1:end -->" tmp
-  [ -z "$src" ] && ! grep -qsF "$s" "$f" && return 1   # nichts zu entfernen: Datei nicht anfassen
-  # Block steht schon mit genau diesem Inhalt drin: nichts tun (sonst wandert er bei jedem Lauf ans Ende)
-  if [ -n "$src" ] && [ -f "$f" ] && [ "$(awk -v s="$s" -v e="$e" '$0==e{skip=0} skip{print} $0==s{skip=1}' "$f")" = "$(cat "$src")" ]; then return 1; fi
-  mkdir -p "$(dirname "$f")"; touch "$f"; tmp=$(mktemp)
-  awk -v s="$s" -v e="$e" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$f" > "$tmp"
-  sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp"   # Leerzeilen am Ende weg, sonst wachsen sie bei jedem Lauf
-  if [ -n "$src" ]; then
-    { [ -s "$tmp" ] && echo; echo "$s"; cat "$src"; echo "$e"; } >> "$tmp"
-  fi
-  if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
-  cp "$f" "$f.bak-herdr-pocket"; mv "$tmp" "$f"; return 0
-}
-
-# Globale Anweisungsdatei je Agent: dort stehen die Regeln für Antwortknöpfe und Browser
-rule_file() { case $1 in claude) echo "$HOME/.claude/CLAUDE.md" ;; codex) echo "${CODEX_HOME:-$HOME/.codex}/AGENTS.md" ;; opencode) echo "$HOME/.config/opencode/AGENTS.md" ;; esac; }
-agent_on() { case $1 in claude) on AG_CLAUDE ;; codex) on AG_CODEX ;; opencode) on AG_OPENCODE ;; esac; }
-rules() { # rules name quelle|"" bedingung : Regel bei jedem gewählten Agent setzen, sonst entfernen
-  local name=$1 src=$2 want=$3 a f
-  for a in claude codex opencode; do
-    f=$(rule_file $a)
-    if [ "$want" = j ] && agent_on $a; then
-      # von Hand eingetragene Antwortknöpfe-Regel (ohne Markierung) nicht doppeln
-      if [ "$name" = antworten ] && [ -f "$f" ] && ! grep -q "herdr-pocket:antworten:start" "$f" && grep -q '```antworten' "$f"; then ok "$name-Regel steht schon von Hand in $f"; continue; fi
-      md_block "$name" "$src" "$f" && ok "$name-Regel in $f" || ok "$name-Regel aktuell in $f"
-    else
-      md_block "$name" "" "$f" && ok "$name-Regel aus $f entfernt" || true
-    fi
-  done
-}
-
-# Antwortknöpfe
-rules antworten "$APP/install/claude-md/antworten.md" "${ANSWERS:-n}"
-
-# Abo-Anzeige
-SL_CMD="sh $APP/bin/usage-statusline.sh"
-SETTINGS="$HOME/.claude/settings.json"
-if on USAGE; then
-  mkdir -p "$HOME/.claude"; [ -s "$SETTINGS" ] || echo '{}' > "$SETTINGS"
-  cur=$(jq -r '.statusLine.command // empty' "$SETTINGS")
-  if [ "$cur" = "$SL_CMD" ]; then ok "Statuszeile aktuell"
-  elif [ -n "$cur" ]; then warn "Es gibt schon eine Statuszeile ($cur), nicht überschrieben. Abo-Anzeige: $SL_CMD dort mit aufrufen."
-  else cp "$SETTINGS" "$SETTINGS.bak-herdr-pocket"; jq --arg c "$SL_CMD" '.statusLine = {type: "command", command: $c}' "$SETTINGS.bak-herdr-pocket" > "$SETTINGS"; ok "Statuszeile eingetragen"; fi
-elif [ "$PREV_USAGE" = j ] && [ -s "$SETTINGS" ] && [ "$(jq -r '.statusLine.command // empty' "$SETTINGS")" = "$SL_CMD" ]; then
-  cp "$SETTINGS" "$SETTINGS.bak-herdr-pocket"; jq 'del(.statusLine)' "$SETTINGS.bak-herdr-pocket" > "$SETTINGS"; ok "Statuszeile entfernt"
-fi
-
-# Tipps in Claude Code (eingebautes Plugin "You should know")
-TIPS_PLUGIN="cc-plugin-you-should-know@builtin"
-if on AG_CLAUDE && { on TIPS || [ "${PREV_TIPS:-n}" = j ]; }; then
-  mkdir -p "$HOME/.claude"; [ -s "$SETTINGS" ] || echo '{}' > "$SETTINGS"
-  want=false; on TIPS && want=true
-  if [ "$(jq -r --arg p "$TIPS_PLUGIN" '.enabledPlugins[$p] // false' "$SETTINGS")" = "$want" ]; then ok "Tipps-Plugin aktuell ($want)"
-  else cp "$SETTINGS" "$SETTINGS.bak-herdr-pocket"; jq --arg p "$TIPS_PLUGIN" --argjson v "$want" '.enabledPlugins[$p] = $v' "$SETTINGS.bak-herdr-pocket" > "$SETTINGS"; ok "Tipps-Plugin: $want"; fi
-fi
-
-# GitHub CLI
-if on GH; then
-  if ! have gh; then
-    if apt_ok; then
-      need_sudo; sudo install -d -m 755 /etc/apt/keyrings
-      curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli.gpg >/dev/null
-      echo "deb [signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
-      apt_install gh
-    elif [ -n "$PM" ]; then apt_install gh
-    else warn "gh selbst installieren"; fi
-  fi
-  have gh && { gh auth status >/dev/null 2>&1 && ok "gh angemeldet" || TODO+=("GitHub anmelden: gh auth login"); }
-fi
-
-# Sprachnachrichten
 if on VOICE; then
-  [ -n "${GROQ_NEW:-}" ] && printf '%s\n' "$GROQ_NEW" | write_if_changed "$STATE/groq.key" 600 && ok "Groq-Key gespeichert"
-  if [ -s "$STATE/groq.key" ]; then ENV_LINES+=("HERDR_APP_GROQ_KEY_FILE=$STATE/groq.key"); ok "Sprachnachrichten über Groq"
-  else TODO+=("Groq-Key in der App eintragen: Einstellungen, Spracheingabe"); fi
+  [ -n "${GROQ_NEW:-}" ] && { printf '%s\n' "$GROQ_NEW" | write_if_changed "$STATE/groq.key" 600 && ok "Groq-Key gespeichert" || true; }
+  if [ -s "$STATE/groq.key" ]; then APP_ENV+=("HERDR_APP_GROQ_KEY_FILE=$STATE/groq.key"); else TODO+=("Groq-Key in der App eintragen: Einstellungen, Spracheingabe"); fi
 fi
-
-# Telegram
-on TELEGRAM && { [ -s "$STATE/telegram.key" ] && ok "Telegram-Bot eingerichtet" || TODO+=("Telegram: Bot bei @BotFather anlegen, in die Gruppe aufnehmen, Token und Gruppen-ID in der App eintragen (Einstellungen, Telegram)"); }
-
-# E-Mail: die App verschickt selbst per SMTP, unabhängig davon, welche KI den Auftrag ausführt
-if on MAIL; then
-  if [ -n "${SMTP_HOST:-}" ]; then
-    case "${SMTP_PORT:-}" in ''|*[!0-9]*) die "SMTP-Port muss eine Zahl sein" ;; esac
-    case "$SMTP_FROM" in *@*.*) ;; *) die "Absender-Adresse für E-Mail fehlt oder ist ungültig" ;; esac
-    sec=starttls; [ "$SMTP_PORT" = 465 ] && sec=tls; [ "$SMTP_PORT" = 25 ] && sec=none
-    jq -n --arg h "$SMTP_HOST" --argjson p "$SMTP_PORT" --arg s "$sec" --arg u "${SMTP_USER:-}" --arg f "$SMTP_FROM" '{host: $h, port: $p, security: $s, user: $u, from: $f}' \
-      | write_if_changed "$STATE/smtp.json" 600 && ok "E-Mail: Versand über $SMTP_HOST:$SMTP_PORT als $SMTP_FROM" || true
-    [ -n "${SMTP_PASS_NEW:-}" ] && { printf '%s' "$SMTP_PASS_NEW" | write_if_changed "$STATE/smtp-pass" 600 && ok "Mail-Passwort gespeichert" || true; }
-    [ -n "${SMTP_USER:-}" ] && [ ! -s "$STATE/smtp-pass" ] && TODO+=("E-Mail: Passwort bzw. App-Passwort in der App eintragen (Einstellungen, E-Mail)")
-  elif [ -s "$STATE/smtp.json" ]; then ok "E-Mail eingerichtet"
-  else TODO+=("E-Mail: Mailserver in der App eintragen (Einstellungen, E-Mail), z. B. Gmail mit App-Passwort"); fi
+if on MAIL && [ -n "${SMTP_HOST:-}" ]; then
+  case "${SMTP_PORT:-}" in ''|*[!0-9]*) die "SMTP-Port muss eine Zahl sein" ;; esac
+  case "$SMTP_FROM" in *@*.*) ;; *) die "Absender-Adresse für E-Mail fehlt oder ist ungültig" ;; esac
+  sec=starttls; [ "$SMTP_PORT" = 465 ] && sec=tls; [ "$SMTP_PORT" = 25 ] && sec=none
 fi
+on BROWSER && APP_ENV+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:${BROWSER_PORT:-7684}")
+on TELEGRAM && { [ -s "$STATE/telegram.key" ] || TODO+=("Telegram: Bot bei @BotFather anlegen, Token und Gruppen-ID in der App eintragen (Einstellungen, Telegram)"); }
 
-# Browser-MCP (Playwright über den DevTools-Port) für jeden gewählten Agent eintragen oder entfernen
-MCP_PKG="@playwright/mcp@$PLAYWRIGHT_MCP"
-MCP_ARGS=(-y "$MCP_PKG" --cdp-endpoint http://127.0.0.1:9222 --output-dir "$HOME/.cache/playwright-mcp")
-toml_block() { # toml_block datei inhalt|"" : markierten Block in einer TOML-Datei setzen oder entfernen
-  local f=$1 body=$2 s="# herdr-pocket:browser:start" e="# herdr-pocket:browser:end" tmp
-  [ -z "$body" ] && ! grep -qsF "$s" "$f" && return 1
-  if [ -n "$body" ] && [ -f "$f" ] && [ "$(awk -v s="$s" -v e="$e" '$0==e{skip=0} skip{print} $0==s{skip=1}' "$f")" = "$body" ]; then return 1; fi
-  mkdir -p "$(dirname "$f")"; touch "$f"; tmp=$(mktemp)
-  awk -v s="$s" -v e="$e" '$0==s{skip=1} !skip{print} $0==e{skip=0}' "$f" > "$tmp"
-  sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$tmp"
-  [ -n "$body" ] && { [ -s "$tmp" ] && echo; echo "$s"; printf '%s\n' "$body"; echo "$e"; } >> "$tmp"
-  if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
-  cp "$f" "$f.bak-herdr-pocket"; mv "$tmp" "$f"; return 0
-}
-mcp_browser() { # mcp_browser on|off
-  local mode=$1 f
-  # Claude Code
-  if have claude; then
-    if [ "$mode" = on ] && on AG_CLAUDE; then
-      cur=$(claude mcp get browser 2>/dev/null || true)
-      if printf '%s' "$cur" | grep -qF "$MCP_PKG"; then ok "Claude: MCP-Server browser aktuell"
-      elif [ -n "$cur" ] && ! printf '%s' "$cur" | grep -qF "$HOME/.cache/playwright-mcp"; then warn "Claude: es gibt schon einen eigenen MCP-Server namens browser, nicht verändert"
-      else
-        claude mcp remove --scope user browser >/dev/null 2>&1 || true
-        mkdir -p "$HOME/.cache/playwright-mcp"
-        claude mcp add --scope user browser -- npx "${MCP_ARGS[@]}" >/dev/null && ok "Claude: MCP-Server browser eingetragen"
-      fi
-    # nur den eigenen Eintrag entfernen (Kennzeichen: unser Ausgabeordner), einen selbst eingerichteten nicht
-    elif claude mcp get browser 2>/dev/null | grep -qF "$HOME/.cache/playwright-mcp"; then
-      claude mcp remove --scope user browser >/dev/null 2>&1 && ok "Claude: MCP-Server browser entfernt" || true
-    fi
-  fi
-  # Codex: ~/.codex/config.toml, Tabelle [mcp_servers.browser]
-  f="${CODEX_HOME:-$HOME/.codex}/config.toml"
-  if [ "$mode" = on ] && on AG_CODEX; then
-    if [ -f "$f" ] && grep -q '^\[mcp_servers\.browser\]' "$f" && ! grep -q '# herdr-pocket:browser:start' "$f"; then warn "Codex: $f hat schon einen eigenen Eintrag [mcp_servers.browser], nicht verändert"
-    else
-      args=$(printf '"%s", ' "${MCP_ARGS[@]}"); args="[${args%, }]"
-      toml_block "$f" "$(printf '[mcp_servers.browser]\ncommand = "npx"\nargs = %s' "$args")" && ok "Codex: MCP-Server browser eingetragen" || ok "Codex: MCP-Server browser aktuell"
-    fi
-  else toml_block "$f" "" && ok "Codex: MCP-Server browser entfernt" || true; fi
-  # opencode: ~/.config/opencode/opencode.json, Eintrag mcp.browser
-  f="$HOME/.config/opencode/opencode.json"
-  if [ "$mode" = on ] && on AG_OPENCODE; then
-    mkdir -p "$(dirname "$f")"; [ -s "$f" ] || echo '{"$schema": "https://opencode.ai/config.json"}' > "$f"
-    if ! jq -e . "$f" >/dev/null 2>&1; then warn "opencode: $f ist kein reines JSON (Kommentare?), MCP-Server browser bitte von Hand eintragen"
-    else
-      new=$(jq --argjson c "$(printf '%s\n' npx "${MCP_ARGS[@]}" | jq -R . | jq -s .)" '.mcp.browser = {type: "local", command: $c, enabled: true}' "$f")
-      if [ "$new" = "$(jq . "$f")" ]; then ok "opencode: MCP-Server browser aktuell"
-      else cp "$f" "$f.bak-herdr-pocket"; printf '%s\n' "$new" > "$f"; ok "opencode: MCP-Server browser eingetragen"; fi
-    fi
-  elif [ -s "$f" ] && jq -e --arg o "$HOME/.cache/playwright-mcp" '.mcp.browser.command | index($o)' "$f" >/dev/null 2>&1; then
-    cp "$f" "$f.bak-herdr-pocket"; jq 'del(.mcp.browser)' "$f.bak-herdr-pocket" > "$f"; ok "opencode: MCP-Server browser entfernt"
-  fi
-}
+# ---------- Compose ----------
+step "Docker"
+IMAGE=${POCKET_IMAGE:-$DEF_IMAGE}
+envval() { [ -f "$D/.env" ] && sed -n "s/^$1=//p" "$D/.env" | head -1 || true; }
+OLD_TAG=$(envval POCKET_TAG)
+TAG=${POCKET_TAG:-${OLD_TAG:-latest}}
+PROJECT=${POCKET_PROJECT:-$(envval COMPOSE_PROJECT_NAME)}
+PROJECT=${PROJECT:-herdr-pocket}
+SRCDIR=${POCKET_SRC:-$(envval POCKET_SRC)}
+DOCKER_AGENTS=${POCKET_DOCKER:-$(case "$(envval COMPOSE_FILE)" in *compose.docker.yaml*) echo 1 ;; *) echo 0 ;; esac)}
+# absolute Pfade: Compose löst COMPOSE_FILE sonst relativ zum aktuellen Ordner auf
+files="$D/compose.yaml"; [ -n "$SRCDIR" ] && files="$files:$D/compose.dev.yaml"; [ "$DOCKER_AGENTS" = 1 ] && files="$files:$D/compose.docker.yaml"
+profiles=""; on BROWSER && profiles="browser"; [ "$CF_ON" = j ] && profiles="${profiles:+$profiles,}cloudflare"
+mkdir -p "$D" "$STATE/ctl"; chmod 700 "$D" "$STATE/ctl"
+for f in compose.yaml compose.dev.yaml compose.docker.yaml ctl.sh; do
+  write_if_changed "$D/$f" 644 < "$SRC/docker/$f" && ok "$f aktualisiert" || true
+done
+{
+  echo "# herdr-pocket: von install.sh geschrieben"
+  echo "COMPOSE_PROJECT_NAME=$PROJECT"
+  echo "COMPOSE_FILE=$files"
+  echo "COMPOSE_PROFILES=$profiles"
+  echo "POCKET_IMAGE=$IMAGE"
+  echo "POCKET_TAG=$TAG"
+  echo "POCKET_UID=$(id -u)"
+  echo "POCKET_GID=$(id -g)"
+  echo "POCKET_HOME=$PH"
+  echo "POCKET_DIR=$D"
+  echo "STATE_DIR=$STATE"
+  echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || echo 0)"
+  echo "BROWSER_IMAGE=$BROWSER_IMAGE"
+  echo "BROWSER_DIR=$BROWSER_DIR"
+  echo "BROWSER_ORIGIN=$ORIGIN"
+  echo "TZ=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo Europe/Berlin)"
+  if [ -n "$SRCDIR" ]; then echo "POCKET_SRC=$SRCDIR"; fi
+} | write_if_changed "$D/.env" 600 && ok ".env geschrieben" || ok ".env unverändert"
+printf '%s\n' "${APP_ENV[@]}" | write_if_changed "$D/app.env" 600 && ok "app.env geschrieben" || ok "app.env unverändert"
 
-# Browser
 if on BROWSER; then
-  if ! have docker; then
-    need_sudo; . /etc/os-release
-    case $PM in
-      apt-get) ;;
-      dnf) curl -fsSL https://get.docker.com | sudo sh >/dev/null ;;
-      pacman) apt_install docker docker-compose ;;
-      zypper) apt_install docker docker-compose ;;
-      *) die "Docker bitte selbst installieren" ;;
-    esac
-    [ "$PM" != apt-get ] && sudo systemctl enable --now docker >/dev/null 2>&1
-  fi
-  if ! have docker && apt_ok; then
-    sudo install -d -m 755 /etc/apt/keyrings
-    curl -fsSL "https://download.docker.com/linux/$ID/gpg" | sudo tee /etc/apt/keyrings/docker.asc >/dev/null
-    echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
-    apt_install docker-ce docker-ce-cli containerd.io docker-compose-plugin
-  fi
-  if ! id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then need_sudo; sudo usermod -aG docker "$USER"; TODO+=("Einmal neu anmelden oder den Rechner neu starten, damit die App Docker nutzen darf (Gruppe docker)"); fi
   mkdir -p "$BROWSER_DIR/config/.config/google-chrome" "$BROWSER_DIR/custom-services"
   write_if_changed "$BROWSER_DIR/custom-services/cdp-forward" 755 <<'EOF' || true
 #!/lsiopy/bin/python3
@@ -585,110 +290,39 @@ async def main():
     async with srv: await srv.serve_forever()
 asyncio.run(main())
 EOF
-  write_if_changed "$BROWSER_DIR/compose.yaml" 644 <<EOF || true
-services:
-  browser:
-    image: $BROWSER_IMAGE
-    container_name: browser
-    restart: unless-stopped
-    environment:
-      - PUID=$(id -u)
-      - PGID=$(id -g)
-      - TZ=$(timedatectl show -p Timezone --value 2>/dev/null || echo Europe/Berlin)
-      - SELKIES_ALLOWED_ORIGINS=$ORIGIN
-      - CHROME_CLI=--remote-debugging-port=9222 --user-data-dir=/config/cdp-profile
-    volumes:
-      - $BROWSER_DIR/config:/config
-      - $BROWSER_DIR/config/.config/google-chrome:/config/cdp-profile
-      - $BROWSER_DIR/custom-services:/custom-services.d:ro
-    ports:
-      - "127.0.0.1:7684:3000"
-      - "127.0.0.1:9222:9223"
-    shm_size: "1gb"
-    mem_limit: 4g
-    security_opt:
-      - seccomp:unconfined
-EOF
-  need_sudo; sudo docker compose -f "$BROWSER_DIR/compose.yaml" up -d >/dev/null 2>&1 && ok "Chrome-Container läuft (nur 127.0.0.1:7684 und :9222)" || warn "Chrome-Container startet nicht: sudo docker compose -f $BROWSER_DIR/compose.yaml up"
-  mcp_browser on
-  rules browser "$APP/install/claude-md/browser.md" j
-  ENV_LINES+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:7684")
   TODO+=("Im Tab Browser der App einmal bei den Seiten anmelden, die die Agents nutzen sollen")
-else
-  # Abgewählt: alles entfernen, was davon im System steht (auch wenn die Antwortdatei es nicht mehr weiß)
-  have docker && [ -f "$BROWSER_DIR/compose.yaml" ] && { need_sudo; sudo docker compose -f "$BROWSER_DIR/compose.yaml" down >/dev/null 2>&1 && ok "Chrome-Container gestoppt (Profil bleibt in $BROWSER_DIR)"; }
-  mcp_browser off
-  rules browser "" n
 fi
 
-# Firewall
-FW_NFT=/etc/nftables.d/herdr-pocket.nft
-NFT=$(PATH="$PATH:/usr/sbin:/sbin" command -v nft || echo /usr/sbin/nft)
-if on FIREWALL; then
-  need_sudo
-  rules="table inet herdr_pocket {
-	chain input {
-		type filter hook input priority filter - 10; policy accept;
-		iifname \"lo\" accept
-		tcp dport $PORT ip saddr { $(echo "$FW_FROM" | xargs | sed 's/ /, /g') } accept
-		tcp dport $PORT drop
-	}
-}"
-  if [ "$(sudo cat "$FW_NFT" 2>/dev/null)" != "$rules" ]; then
-    sudo install -d -m 755 /etc/nftables.d
-    printf '%s\n' "$rules" | sudo tee "$FW_NFT" >/dev/null
-    printf '[Unit]\nDescription=Firewall herdr-pocket (Port %s)\nAfter=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=-%s delete table inet herdr_pocket\nExecStart=%s -f %s\nExecStop=%s delete table inet herdr_pocket\n\n[Install]\nWantedBy=multi-user.target\n' "$PORT" "$NFT" "$NFT" "$FW_NFT" "$NFT" | sudo tee /etc/systemd/system/herdr-pocket-fw.service >/dev/null
-    sudo systemctl daemon-reload; sudo systemctl enable herdr-pocket-fw.service >/dev/null 2>&1; sudo systemctl restart herdr-pocket-fw.service
-    ok "Firewall: Port $PORT nur für $FW_FROM"
-  else ok "Firewall aktuell"; fi
-elif [ -f /etc/systemd/system/herdr-pocket-fw.service ] || [ "$PREV_FIREWALL" = j ]; then
-  need_sudo; sudo systemctl disable --now herdr-pocket-fw.service >/dev/null 2>&1 || true
-  sudo rm -f /etc/systemd/system/herdr-pocket-fw.service "$FW_NFT"; sudo systemctl daemon-reload; ok "Firewall entfernt"
-fi
+dc() { docker compose --progress quiet -p "$PROJECT" --project-directory "$D" "$@"; }
+if [ "${POCKET_PULL:-1}" = 1 ]; then dc pull -q >/dev/null 2>&1 && ok "Images geladen ($IMAGE:$TAG)" || warn "Laden der Images ging nicht, nutze die vorhandenen"; fi
 
-# ---------- Bausteine für die App, Dienst ----------
-step "Dienst"
-kinds=(); on AG_CLAUDE && kinds+=('"claude"'); on AG_CODEX && kinds+=('"codex"'); on AG_OPENCODE && kinds+=('"opencode"')
-jb() { on "$1" && echo true || echo false; }
-jq -n --argjson k "[$(IFS=,; echo "${kinds[*]}")]" --arg m "$LOCAL_MODEL" \
-  --argjson tg "$(jb TELEGRAM)" --argjson mail "$(jb MAIL)" --argjson s "$(jb SEARCH)" --argjson gh "$(jb GH)" \
-  --argjson br "$(jb BROWSER)" --argjson at "$(jb AGENT_TIPS)" \
-  '{kinds: $k, localModel: $m, telegram: $tg, mail: $mail, search: $s, gh: $gh, browser: $br, agentTips: $at}' 2>/dev/null \
-  | write_if_changed "$STATE/features.json" 600 && ok "Bausteine für die App: $STATE/features.json" || true
-[ -s "$STATE/features.json" ] || die "features.json fehlt (jq installiert?)"
-# Eigene API für die Hintergrund-KI: nur eintragen, wenn gefragt und beantwortet; was in der App gewählt ist, bleibt sonst
+# Einrichtung im Container (Claude Code, Integrationen, Regeln, MCP, features.json), danach Schlüssel der App
+dc run --rm --no-deps -T herdr setup || warn "Einrichtung im Container mit Fehlern, Ausgabe oben"
+if [ -n "${APP_PW_NEW:-}" ]; then
+  printf '%s\n' "$APP_PW_NEW" | dc run --rm --no-deps -T app shell -c 'cd "${POCKET_APP_DIR:-/opt/herdr-pocket}" && bun server/authcli.ts passwort' >/dev/null \
+    && ok "Passwort der App gesetzt" || die "Passwort ließ sich nicht setzen (mindestens 10 Zeichen)"
+elif [ "${LOGIN:-}" = passwort ] && [ ! -s "$STATE/auth.json" ]; then TODO+=("Passwort der App setzen: bash install.sh erneut ausführen"); fi
+if on MAIL && [ -n "${SMTP_HOST:-}" ]; then
+  dc run --rm --no-deps -T -e SMTP_HOST="$SMTP_HOST" -e SMTP_PORT="$SMTP_PORT" -e SMTP_SEC="$sec" -e SMTP_USER="${SMTP_USER:-}" -e SMTP_FROM="$SMTP_FROM" app shell -c \
+    'jq -n --arg h "$SMTP_HOST" --argjson p "$SMTP_PORT" --arg s "$SMTP_SEC" --arg u "$SMTP_USER" --arg f "$SMTP_FROM" "{host: \$h, port: \$p, security: \$s, user: \$u, from: \$f}"' \
+    | write_if_changed "$STATE/smtp.json" 600 && ok "E-Mail: Versand über $SMTP_HOST:$SMTP_PORT" || true
+  [ -n "${SMTP_PASS_NEW:-}" ] && { printf '%s' "$SMTP_PASS_NEW" | write_if_changed "$STATE/smtp-pass" 600 && ok "Mail-Passwort gespeichert" || true; }
+fi
 if [ -n "${AI_BASE:-}" ] && [ -n "${AI_MODEL:-}" ]; then
   case "$AI_BASE" in http://*|https://*) ;; *) die "Adresse der API muss mit http:// oder https:// beginnen" ;; esac
-  jq -n --arg b "${AI_BASE%/}" --arg m "$AI_MODEL" '{provider: "openai", baseUrl: $b, model: $m}' \
-    | write_if_changed "$STATE/ai.json" 600 && ok "Hintergrund-KI: $AI_MODEL über ${AI_BASE%/}" || true
+  printf '{"provider":"openai","baseUrl":"%s","model":"%s"}\n' "${AI_BASE%/}" "$AI_MODEL" | write_if_changed "$STATE/ai.json" 600 && ok "Hintergrund-KI: $AI_MODEL" || true
 fi
-if [ -n "${AI_KEY_NEW:-}" ]; then
-  printf '%s' "$AI_KEY_NEW" | write_if_changed "$STATE/ai-key" 600 && ok "Schlüssel der Hintergrund-KI gespeichert" || true
-fi
+[ -n "${AI_KEY_NEW:-}" ] && { printf '%s' "$AI_KEY_NEW" | write_if_changed "$STATE/ai-key" 600 && ok "Schlüssel der Hintergrund-KI gespeichert" || true; }
 
-{
-  echo "[Unit]"
-  echo "Description=herdr-pocket (Web-App für herdr)"
-  echo "After=herdr.service"
-  echo
-  echo "[Service]"
-  echo "Type=simple"
-  echo "WorkingDirectory=$APP"
-  for e in "${ENV_LINES[@]}"; do echo "Environment=\"$e\""; done
-  on FIREWALL && echo "ExecStartPre=/bin/sh -c 'test -f $FW_NFT'"
-  echo "ExecStart=$(command -v bun) server/main.ts"
-  echo "Restart=on-failure"
-  echo "RestartSec=5"
-  echo "OOMPolicy=continue"
-  echo
-  echo "[Install]"
-  echo "WantedBy=default.target"
-} | write_if_changed "$UNIT_DIR/$UNIT" 644 && { systemctl --user daemon-reload; ok "$UNIT geschrieben"; } || ok "$UNIT unverändert"
-systemctl --user enable "$UNIT" >/dev/null 2>&1
-systemctl --user restart "$UNIT"
-for i in $(seq 1 20); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && break; sleep 1; done
+# Starten; herdr nur neu, wenn sich etwas geändert hat (sonst laufen die Sitzungen weiter)
+dc up -d --remove-orphans >/dev/null 2>&1 || die "Start ging nicht: docker compose -p $PROJECT --project-directory $D up -d"
+ok "Dienste laufen (Projekt $PROJECT)"
+dc restart app >/dev/null 2>&1 || true
+for _ in $(seq 1 60); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && break; sleep 1; done
 if curl -fsS -m 3 "http://$HOST:$PORT/api/health" >/dev/null 2>&1; then ok "App antwortet auf http://$HOST:$PORT/api/health"
-else warn "App antwortet nicht. Protokoll: journalctl --user -u $UNIT -n 50"; fi
+else warn "App antwortet nicht. Protokoll: docker compose -p $PROJECT --project-directory $D logs app"; fi
+on AG_CLAUDE && [ ! -s "$PH/.claude/.credentials.json" ] && TODO+=("Claude anmelden: in der App eine Shell öffnen, claude starten und /login")
+on AG_CODEX && [ ! -s "$PH/.codex/auth.json" ] && TODO+=("Codex anmelden: in der App eine Shell öffnen und codex login --device-auth")
 
 # ---------- Zusammenfassung ----------
 step "Fertig"
@@ -696,4 +330,4 @@ echo "   Aufrufen: $ORIGIN"
 [ ${#NOTES[@]} -gt 0 ] && { echo; echo "   Hinweise:"; for n in "${NOTES[@]}"; do echo "   - $n"; done; }
 if [ ${#TODO[@]} -gt 0 ]; then echo; echo "   Noch selbst zu tun:"; i=1; for t in "${TODO[@]}"; do echo "   $i. $t"; i=$((i+1)); done; fi
 echo
-echo "   Erneut ausführen, um Bausteine an- oder abzuwählen: bash $APP/install.sh"
+echo "   Erneut ausführen, um Bausteine an- oder abzuwählen: bash $SRC/install.sh"

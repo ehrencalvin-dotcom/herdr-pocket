@@ -1,0 +1,6 @@
+# Docker für die Agents: hängt den Docker-Socket in herdr ein. Wer das einschaltet, gibt den Agents
+# Root-Rechte auf dem Host (jeder Container kann den Host einhängen). Nur auf eigenen Rechnern nutzen.
+services:
+  herdr:
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

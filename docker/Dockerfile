@@ -13,7 +13,7 @@ ARG GH_VERSION=2.106.0
 ARG UV_VERSION=0.13.1
 ARG HERDR_POCKET_COMMIT=""
 
-ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 TZ=Europe/Berlin
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 TZ=Europe/Berlin TINI_SUBREAPER=1
 
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \

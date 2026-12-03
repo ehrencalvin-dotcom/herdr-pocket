@@ -1,0 +1,11 @@
+# Entwicklung: die App läuft aus dem Quellordner im Heimatordner statt aus dem Image (POCKET_SRC in .env).
+# Update dann über git im Quellordner, Neustart der App über ctl (Einstellungen oder pocketctl restart-app).
+services:
+  herdr:
+    environment:
+      POCKET_APP_DIR: ${POCKET_SRC}
+      HERDR_POCKET_DOCKER_DEV: "1"
+  app:
+    environment:
+      POCKET_APP_DIR: ${POCKET_SRC}
+      HERDR_POCKET_DOCKER_DEV: "1"

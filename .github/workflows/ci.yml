@@ -1,5 +1,6 @@
-# Jeder Push und jeder Pull Request: Unit- und Oberflächentests, danach die komplette Installation auf einem frischen
-# Ubuntu 22.04, 24.04 und arm64, mit allen Bausteinen und mit abgewählten (tests/e2e/install-e2e.sh). Die App bietet ein Update nur an, wenn beides grün ist.
+# Jeder Push und jeder Pull Request: Unit- und Oberflächentests, dann das Docker-Image samt Installation mit Docker Compose
+# (tests/e2e/docker-*.sh) auf Ubuntu 22.04, 24.04 und arm64, dazu bis zu seiner Ablösung der alte Installer
+# (install-legacy.sh, tests/e2e/install-e2e.sh). Nach grüner CI auf main baut image.yml das Image für GHCR.
 name: CI
 
 on:
@@ -31,8 +32,33 @@ jobs:
       - run: bun test
       - name: Shell-Skripte prüfen
         run: |
-          bash -n install.sh tests/e2e/install-e2e.sh tests/e2e/pkg-e2e.sh bin/usage-statusline.sh
-          shellcheck -S error install.sh tests/e2e/install-e2e.sh tests/e2e/pkg-e2e.sh
+          bash -n install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh bin/usage-statusline.sh
+          shellcheck -S error install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh
+      - name: Steuerdienst ctl
+        run: bash tests/ctl.test.sh
+
+  docker:
+    name: Docker ${{ matrix.os }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, browser: j }
+          - { os: ubuntu-22.04, browser: n }
+          - { os: ubuntu-24.04-arm, browser: n }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Image, Benutzer und Werkzeuge
+        run: bash tests/e2e/docker-image.sh
+      - name: Einrichtung im Container
+        run: bash tests/e2e/pocket-setup.sh
+        env: { SKIP_BUILD: "1" }
+      - name: install.sh mit Docker Compose, ctl, Update, Neustart
+        run: bash tests/e2e/docker-e2e.sh
+        env: { E2E_BROWSER: "${{ matrix.browser }}" }
 
   pakete:
     name: Pakete auf ${{ matrix.image }}
@@ -75,7 +101,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: install.sh, prüfen, Update
+      - name: install-legacy.sh, prüfen, Update
         run: bash tests/e2e/install-e2e.sh
         env:
           E2E_OHNE: ${{ matrix.ohne }}

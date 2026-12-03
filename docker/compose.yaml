@@ -1,0 +1,84 @@
+# herdr-pocket mit Docker Compose. install.sh legt diese Datei mit .env und app.env in
+# ~/.config/herdr-app/docker ab; von Hand ändern nur, wenn man weiß, was man tut (install.sh überschreibt sie).
+#   herdr:   Sitzungsserver mit allen Agents (Werkzeuge aus dem Image, Claude Code im Heimatordner)
+#   app:     Webserver, teilt Netz und Heimatordner mit herdr; ein App-Update lässt die Sitzungen laufen. Prozessraum des
+#            Hosts (pid: host), damit die App die Agent-Prozesse sieht (Vorschau, Neustart), ohne an herdr zu hängen
+#   ctl:     einziger Dienst mit dem Docker-Socket, führt nur feste Befehle aus (Update, Neustarts)
+#   browser: Chrome für die Agents (Profil browser), cloudflared: Tunnel (Profil cloudflare)
+x-pocket: &pocket
+  image: ${POCKET_IMAGE}:${POCKET_TAG}
+  network_mode: host
+  restart: unless-stopped
+  env_file: [app.env]
+  environment:
+    POCKET_UID: ${POCKET_UID}
+    POCKET_GID: ${POCKET_GID}
+    POCKET_HOME: ${POCKET_HOME}
+  volumes:
+    - ${POCKET_HOME}:${POCKET_HOME}
+
+services:
+  herdr:
+    <<: *pocket
+    command: ["herdr"]
+    stop_grace_period: 30s
+
+  app:
+    <<: *pocket
+    command: ["app"]
+    pid: host
+    depends_on: [herdr]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -m 3 http://$$HOST:$$PORT/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+
+  ctl:
+    image: docker:27-cli
+    restart: unless-stopped
+    user: "${POCKET_UID}:${DOCKER_GID}"
+    entrypoint: ["sh", "${POCKET_DIR}/ctl.sh"]
+    environment:
+      HOME: /tmp
+      CTL_DIR: ${STATE_DIR}/ctl
+      POCKET_DIR: ${POCKET_DIR}
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${POCKET_DIR}:${POCKET_DIR}
+      - ${STATE_DIR}/ctl:${STATE_DIR}/ctl
+
+  browser:
+    profiles: [browser]
+    image: ${BROWSER_IMAGE}
+    restart: unless-stopped
+    environment:
+      PUID: ${POCKET_UID}
+      PGID: ${POCKET_GID}
+      TZ: ${TZ:-Europe/Berlin}
+      SELKIES_ALLOWED_ORIGINS: ${BROWSER_ORIGIN}
+      CHROME_CLI: --remote-debugging-port=9222 --user-data-dir=/config/cdp-profile
+    volumes:
+      - ${BROWSER_DIR}/config:/config
+      - ${BROWSER_DIR}/config/.config/google-chrome:/config/cdp-profile
+      - ${BROWSER_DIR}/custom-services:/custom-services.d:ro
+    ports:
+      - "127.0.0.1:${BROWSER_PORT:-7684}:3000"
+      - "127.0.0.1:${CDP_PORT:-9222}:9223"
+    shm_size: "1gb"
+    mem_limit: 4g
+    security_opt: ["seccomp:unconfined"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -m 3 http://127.0.0.1:9223/json/version >/dev/null || exit 1"]
+      interval: 60s
+      start_period: 60s
+
+  cloudflared:
+    profiles: [cloudflare]
+    image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:-2026.11.2}
+    restart: unless-stopped
+    network_mode: host
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/token"]
+    volumes:
+      - ${POCKET_DIR}/cloudflared.token:/token:ro

@@ -10,7 +10,7 @@ POCKET_DIR=${POCKET_DIR:?POCKET_DIR fehlt}
 P=${COMPOSE_PROJECT_NAME:-herdr-pocket}
 REQ="$CTL_DIR/request.json"
 ENVF="$POCKET_DIR/.env"
-dc() { docker compose -p "$P" -f "$POCKET_DIR/compose.yaml" --env-file "$ENVF" "$@"; }
+dc() { docker compose -p "$P" --project-directory "$POCKET_DIR" --env-file "$ENVF" "$@"; }   # Dateien aus COMPOSE_FILE in .env
 
 result() { # id ok msg
   tmp="$CTL_DIR/.result.$$"

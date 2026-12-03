@@ -25,7 +25,7 @@ nolog() { [ ! -s "$T/log" ]; }
 has() { case "$(res)" in *"$1"*) ;; *) echo "     '$1' fehlt in: $(res)"; return 1 ;; esac; }
 
 reset; req '{"id":"a1b2c3d4","cmd":"restart-app"}'
-check "restart-app startet app neu" logged "compose -p testpocket -f $T/pocket/compose.yaml --env-file $T/pocket/.env restart app"
+check "restart-app startet app neu" logged "compose -p testpocket --project-directory $T/pocket --env-file $T/pocket/.env restart app"
 check "restart-app Ergebnis ok" has '"id":"a1b2c3d4","ok":true'
 check "restart-app Ergebnis vor dem Neustart" logged "ergebnis-vorher"
 check "Auftrag gelöscht" test ! -e "$T/ctl/request.json"
