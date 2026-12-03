@@ -100,7 +100,7 @@ if [ "${E2E_LOGIN:-}" = passwort ]; then
   # ab hier schickt jeder curl-Aufruf das Sitzungs-Cookie mit
   printf 'cookie = "%s"\n' "$JAR" > "$HOME/.curlrc"
   check "mit Anmeldung: API offen" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.agents'"
-  check "Sicherheitsstand: Passwort, kein zweiter Faktor" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/auth/security | jq -e '.password and (.totp | not)'"
+  check "Sicherheitsstand: Passwort, kein zweiter Faktor" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/auth/security | jq -e '.configured and (.totp | not)'"
 fi
 
 section "Prüfen: Grundlagen und Agents"
@@ -121,7 +121,7 @@ section "Prüfen: Bausteine"
 F="$STATE/features.json"
 KINDS='["claude"'; on AG_CODEX && KINDS+=',"codex"'; on AG_OPENCODE && KINDS+=',"opencode"'; KINDS+=']'
 check "features.json: Agents $KINDS" jq -e --argjson k "$KINDS" '.kinds == $k' "$F"
-check "features.json: Modellname" jq -e '.localModel == "Testmodell 1B"' "$F"
+on AG_OPENCODE && check "features.json: Modellname" jq -e '.localModel == "Testmodell 1B"' "$F"
 check "features.json: Telegram, Mail, Suche, gh, Browser, Tipps wie gewählt" jq -e \
   ".telegram == $(tf TELEGRAM) and .mail == $(tf MAIL) and .search == $(tf SEARCH) and .gh == $(tf GH) and .browser == $(tf BROWSER) and .agentTips == $(tf AGENT_TIPS)" "$F"
 check "features.json Rechte 600" sh -c "[ \$(stat -c %a '$F') = 600 ]"
@@ -180,7 +180,8 @@ fi
 section "Wiederholung ohne Änderung (idempotent)"
 IDEM_FILES=("$HOME/.config/systemd/user/$UNIT" "$F" "$HOME/.claude/CLAUDE.md" "$HOME/.claude/settings.json" "$STATE/install.conf"
   "$HOME/.codex/AGENTS.md" "$HOME/.codex/config.toml" "$HOME/.config/opencode/AGENTS.md" "$HOME/.config/opencode/opencode.json")
-sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null; }
+# fehlende Dateien (z. B. ohne Browser keine config.toml) zählen als fehlend, brechen aber nicht ab
+sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null || true; }
 before=$(sum)
 cp "$STATE/install.conf" "$STATE/install.conf.vorher"
 bash "$APP/install.sh" --yes >/dev/null
