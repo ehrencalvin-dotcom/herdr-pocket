@@ -26,7 +26,7 @@ import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spawn } from "./jobs.ts";
 import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, talkEngine, speech } from "./integ.ts";
-import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
+import { Talk, startClaude, systemPrompt, feedSince, tasksToForward } from "./talk.ts";
 import { loadSmtp, saveSmtp, smtpPass, sendMail, MailError } from "./mail.ts";
 import { loadAi, saveAi, aiKey, pickProvider, PROVIDERS, type Provider, canRunJobs, JOB_ENGINES, complete as aiComplete, talkStarter, runCodexJob, runOpencodeJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
@@ -832,7 +832,7 @@ async function route(req: Request, url: URL): Promise<Response> {
         try {
           await talk.say(text, async e => {
             if (e.t === "done") {
-              for (const task of e.tasks) {
+              for (const task of tasksToForward(b.event, e.tasks)) {
                 const cur = agentOf(a.id);
                 try {
                   if (cur && cur.status === "working") { queue.push(a.id, task); scheduleState(); }
