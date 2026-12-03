@@ -26,13 +26,13 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Aufträge (geplante Läufe) | ✓ | ✓ | ✗ | `claude -p` oder `codex exec` (schreibt nur im Ordner, darf ins Netz); eine reine API hat keine Werkzeuge |
 | Nachricht verbessern (Optimierer) | ✓ | ✓ | ✓ | über die Hintergrund-KI |
 | Browser für die Agents (MCP) | ✓ | ✓ | ✓ | `claude mcp add`, `[mcp_servers.browser]` in `~/.codex/config.toml`, `mcp.browser` in `opencode.json` |
-| E-Mail aus Aufträgen | ✓ | ✗ | ✗ | Gmail-MCP in Claude |
+| E-Mail aus Aufträgen | ✓ | ✓ | ✓ | die App schickt per SMTP, egal welche KI den Auftrag ausführt |
 | Tipps („Wusste ich schon“, „Im Chat besprechen“) | ✓ | ✓ | ✓ | Claude: Plugin `cc-plugin-you-should-know@builtin`; Codex und opencode: eigener Katalog `install/tips/*.json`, gemerkt in `tips.json` |
 | Zitieren einer älteren Antwort | ✓ | ✓ | ✓ | Chatverlauf |
 | Fehler melden | ✓ | ✓ | ✓ | `gh issue create`, sonst vorausgefüllte GitHub-Seite |
 | Git-Tab, Vorschau, Anhänge, Push, Telegram, Sprache | ✓ | ✓ | ✓ | unabhängig vom Agent |
 
-**Stand nach Stufe 1 und 2 (Chat):** Chat, Antwortknöpfe, Zitieren, Vorlesen, Browser und Tipps gehen mit allen drei Agents. Seit Stufe 2 auch Freigaben, Neustart, Schlafen, Suche und Slash-Befehle. Seit Stufe 3 laufen Gespräch, Optimierer, Zusammenfassung und Aufträge über eine wählbare Hintergrund-KI (Einstellungen, Hintergrund-KI). Nur noch an Claude gebunden: Modell- und Moduswechsel, Kosten, E-Mail aus Aufträgen.
+**Stand nach Stufe 1 und 2 (Chat):** Chat, Antwortknöpfe, Zitieren, Vorlesen, Browser und Tipps gehen mit allen drei Agents. Seit Stufe 2 auch Freigaben, Neustart, Schlafen, Suche und Slash-Befehle. Seit Stufe 3 laufen Gespräch, Optimierer, Zusammenfassung und Aufträge über eine wählbare Hintergrund-KI (Einstellungen, Hintergrund-KI). Nur noch an Claude gebunden: Modell- und Moduswechsel und die Kostenübersicht.
 
 **Wichtig für Codex:** Codex führt den herdr-Hook erst aus, wenn man ihm einmal vertraut („Hooks need review“, Auswahl „Trust all and continue“). Ohne das meldet Codex weder Status noch Sitzung an herdr, und die App zeigt nur das Terminal.
 

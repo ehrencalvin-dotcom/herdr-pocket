@@ -54,6 +54,9 @@ test("Prompt und Aufruf: Mail-Anweisung nur mit Adresse, volle Rechte, Modell un
   expect(jobPrompt(j)).toContain("E-Mail an a@b.de");
   expect(jobPrompt({ ...j, email: "" })).not.toContain("E-Mail");
   expect(jobPrompt({ ...j, email: "a@b.de, c@d.de" })).toContain("E-Mail an a@b.de, c@d.de (eine Mail mit allen als Empfänger");
+  // Verschickt die App die Mail selbst (SMTP), bekommt der Agent keinen Mailauftrag
+  expect(jobPrompt(j, new Date(), null, true)).not.toContain("E-Mail an");
+  expect(jobPrompt(j)).toContain("mit deinem E-Mail-Werkzeug");
   expect(jobPrompt(j)).not.toContain("Telegram");
   expect(jobPrompt({ ...j, telegram: true })).toContain("keine Tabellen");
   expect(claudeArgs(j).slice(0, 9)).toEqual(["claude", "-p", "--model", "haiku", "--effort", "low", "--permission-mode", "bypassPermissions", "--output-format"]);

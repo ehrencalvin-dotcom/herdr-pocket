@@ -177,7 +177,18 @@ else BROWSER=n; echo "  Browser für die Agents: auf $ARCH nicht verfügbar (Chr
 yesno VOICE "Sprachnachrichten über Groq Whisper (sonst Diktat des Handys)" n
 on VOICE && secret GROQ_NEW "Groq-API-Key"
 yesno TELEGRAM "Telegram für Ergebnisse von Aufträgen (Bot-Token und Chat in den Einstellungen der App)" n
-yesno MAIL "E-Mail für Aufträge (braucht einen Gmail-MCP-Server in Claude Code)" n
+yesno MAIL "E-Mail für Aufträge (die App schickt per SMTP, z. B. Gmail mit App-Passwort, Microsoft 365, eigener Server)" n
+if on MAIL; then
+  [ -s "$STATE/smtp.json" ] && command -v jq >/dev/null && { SMTP_HOST=${SMTP_HOST:-$(jq -r '.host // ""' "$STATE/smtp.json")}; SMTP_PORT=${SMTP_PORT:-$(jq -r '.port // ""' "$STATE/smtp.json")}; SMTP_FROM=${SMTP_FROM:-$(jq -r '.from // ""' "$STATE/smtp.json")}; SMTP_USER=${SMTP_USER:-$(jq -r '.user // ""' "$STATE/smtp.json")}; }
+  echo "   Mailserver: Gmail = smtp.gmail.com 465, Microsoft 365 = smtp.office365.com 587, Relay im eigenen Netz = Port 25. Leer = später in der App."
+  ask SMTP_HOST "SMTP-Server" "${SMTP_HOST:-}"
+  if [ -n "$SMTP_HOST" ]; then
+    ask SMTP_PORT "Port" "${SMTP_PORT:-465}"
+    ask SMTP_FROM "Absender-Adresse" "${SMTP_FROM:-}"
+    ask SMTP_USER "Benutzer (leer = ohne Anmeldung)" "${SMTP_USER:-$SMTP_FROM}"
+    [ -n "$SMTP_USER" ] && secret SMTP_PASS_NEW "Passwort bzw. App-Passwort"
+  fi
+fi
 yesno ANSWERS "Antwortknöpfe: Regel in die globale Anweisungsdatei jedes gewählten Agents eintragen" j
 { on AG_CODEX || on AG_OPENCODE; } && yesno AGENT_TIPS "Tipps für Codex und opencode in der App (Karte mit „Wusste ich schon“)" j || AGENT_TIPS=${AGENT_TIPS:-n}
 on AG_CLAUDE && yesno TIPS "Tipps in Claude Code (Plugin „You should know“ mit „Wusste ich schon“)" j || TIPS=${TIPS:-n}
@@ -199,7 +210,7 @@ else FIREWALL=n; fi
 # Antworten speichern (ohne Schlüssel)
 {
   echo "# herdr-pocket install.sh: Antworten des Assistenten (bash install.sh liest sie als Vorgabe)"
-  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM AI_BASE AI_MODEL; do
+  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER; do
     printf '%s=%q\n' "$v" "${!v:-}"
   done
 } | write_if_changed "$CONF" 600 && ok "Antworten gespeichert: $CONF" || true
@@ -380,10 +391,18 @@ fi
 # Telegram
 on TELEGRAM && { [ -s "$STATE/telegram.key" ] && ok "Telegram-Bot eingerichtet" || TODO+=("Telegram: Bot bei @BotFather anlegen, in die Gruppe aufnehmen, Token und Gruppen-ID in der App eintragen (Einstellungen, Telegram)"); }
 
-# E-Mail
+# E-Mail: die App verschickt selbst per SMTP, unabhängig davon, welche KI den Auftrag ausführt
 if on MAIL; then
-  if [ -s "$HOME/.claude.json" ] && jq -e '.mcpServers // {} | keys | map(test("gmail|google"; "i")) | any' "$HOME/.claude.json" >/dev/null 2>&1; then ok "Gmail-MCP gefunden"
-  else TODO+=("E-Mail für Aufträge: einen Gmail-MCP-Server in Claude Code eintragen (claude mcp add --scope user ...)"); fi
+  if [ -n "${SMTP_HOST:-}" ]; then
+    case "${SMTP_PORT:-}" in ''|*[!0-9]*) die "SMTP-Port muss eine Zahl sein" ;; esac
+    case "$SMTP_FROM" in *@*.*) ;; *) die "Absender-Adresse für E-Mail fehlt oder ist ungültig" ;; esac
+    sec=starttls; [ "$SMTP_PORT" = 465 ] && sec=tls; [ "$SMTP_PORT" = 25 ] && sec=none
+    jq -n --arg h "$SMTP_HOST" --argjson p "$SMTP_PORT" --arg s "$sec" --arg u "${SMTP_USER:-}" --arg f "$SMTP_FROM" '{host: $h, port: $p, security: $s, user: $u, from: $f}' \
+      | write_if_changed "$STATE/smtp.json" 600 && ok "E-Mail: Versand über $SMTP_HOST:$SMTP_PORT als $SMTP_FROM" || true
+    [ -n "${SMTP_PASS_NEW:-}" ] && { printf '%s' "$SMTP_PASS_NEW" | write_if_changed "$STATE/smtp-pass" 600 && ok "Mail-Passwort gespeichert" || true; }
+    [ -n "${SMTP_USER:-}" ] && [ ! -s "$STATE/smtp-pass" ] && TODO+=("E-Mail: Passwort bzw. App-Passwort in der App eintragen (Einstellungen, E-Mail)")
+  elif [ -s "$STATE/smtp.json" ]; then ok "E-Mail eingerichtet"
+  else TODO+=("E-Mail: Mailserver in der App eintragen (Einstellungen, E-Mail), z. B. Gmail mit App-Passwort"); fi
 fi
 
 # Browser-MCP (Playwright über den DevTools-Port) für jeden gewählten Agent eintragen oder entfernen

@@ -1,6 +1,6 @@
 // Geplante Aufträge: zu festen Zeiten (Cron, Ortszeit) läuft "claude -p" unbeaufsichtigt im gewählten Ordner,
-// mit Modell und Effort nach Wahl. Das Ergebnis geht auf Wunsch per Telegram raus; eine Mail verschickt der Auftrag
-// selbst über das Gmail-Tool. Je Auftrag bleiben die letzten Läufe mit Ausgabe, Dauer und Kosten erhalten.
+// mit Modell und Effort nach Wahl. Das Ergebnis geht auf Wunsch per Telegram und E-Mail raus (Mail per SMTP aus der App,
+// siehe mail.ts; ohne SMTP schickt der Agent sie mit seinem eigenen Mail-Werkzeug). Je Auftrag bleiben die letzten Läufe mit Ausgabe, Dauer und Kosten erhalten.
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 
@@ -111,12 +111,13 @@ export function validateJob(b: any, prev?: Job): Job {
 
 // Was der Auftrag zusätzlich zur Aufgabe gesagt bekommt
 // lastOk: Beginn des letzten erfolgreichen Laufs, damit Aufgaben wie "seit dem letzten Lauf" einen festen Zeitpunkt haben
-export function jobPrompt(j: Job, now = new Date(), lastOk: number | null = null): string {
+// appMail: die App verschickt die Mail selbst (SMTP); sonst muss der Agent sie mit seinem eigenen Mail-Werkzeug schicken
+export function jobPrompt(j: Job, now = new Date(), lastOk: number | null = null, appMail = false): string {
   let p = j.prompt + "\n\n---\nDu läufst als geplanter Auftrag „" + j.name + "“ ohne Rückfragen (" + now.toLocaleString("de-DE") + "). Niemand kann dir antworten: entscheide selbst und arbeite die Aufgabe vollständig ab.";
   p += lastOk
     ? " Der letzte erfolgreiche Lauf dieses Auftrags begann am " + new Date(lastOk).toLocaleString("de-DE") + " (" + new Date(lastOk).toISOString() + ", Unix " + Math.floor(lastOk / 1000) + ")."
     : " Dieser Auftrag ist bisher noch nie erfolgreich gelaufen.";
-  if (j.email) p += " Schicke zum Schluss das Ergebnis als E-Mail an " + j.email + (j.email.includes(",") ? " (eine Mail mit allen als Empfänger, Gmail-Tool send_gmail_message)" : " (Gmail-Tool send_gmail_message)") + ", Betreff mit dem Namen des Auftrags.";
+  if (j.email && !appMail) p += " Schicke zum Schluss das Ergebnis als E-Mail an " + j.email + (j.email.includes(",") ? " (eine Mail mit allen als Empfänger, " : " (") + "mit deinem E-Mail-Werkzeug, z. B. Gmail send_gmail_message), Betreff mit dem Namen des Auftrags.";
   p += " Deine letzte Antwort ist die Zusammenfassung für den Nutzer: kurz, auf Deutsch, das Wichtigste zuerst.";
   p += " Gibt es nichts zu melden und verlangt die Aufgabe für diesen Fall keine Nachricht, beginne deine Antwort mit " + SILENT + " und schreib dahinter in einem Satz, was du geprüft hast (z. B. „" + SILENT + ": 14 Mails seit 07:00 geprüft, keine braucht eine Antwort“). Dann wird nichts zugestellt." +
     " " + SILENT + " nur, wenn du die Aufgabe wirklich vollständig ausführen konntest. Ging ein Werkzeug, ein Zugang (z. B. Gmail, Browser, MCP) oder ein Befehl nicht, oder bist du unsicher, ob du alles gesehen hast, melde das knapp als Problem, niemals als " + SILENT + ".";
@@ -124,8 +125,8 @@ export function jobPrompt(j: Job, now = new Date(), lastOk: number | null = null
   return p;
 }
 
-export function claudeArgs(j: Job, lastOk: number | null = null): string[] {
-  return ["claude", "-p", "--model", j.model, "--effort", j.effort, "--permission-mode", "bypassPermissions", "--output-format", "json", jobPrompt(j, new Date(), lastOk)];
+export function claudeArgs(j: Job, lastOk: number | null = null, appMail = false): string[] {
+  return ["claude", "-p", "--model", j.model, "--effort", j.effort, "--permission-mode", "bypassPermissions", "--output-format", "json", jobPrompt(j, new Date(), lastOk, appMail)];
 }
 
 // Ausgabe von "claude -p --output-format json"
@@ -184,6 +185,8 @@ export type Deliver = (job: Job, run: Run) => Promise<string[]>;
 export class JobStore {
   jobs: Job[] = [];
   running = new Map<string, number>();
+  // Verschickt die App Mails selbst (SMTP eingerichtet)? Dann bekommt der Agent keinen Mailauftrag
+  appMail: () => boolean = () => false;
   // Anderer Anbieter für Läufe (Codex); null = claude -p
   runner: ((j: Job, prompt: string, timeoutMs: number) => Promise<{ code: number; text: string; cost: number; ok: boolean; err: string } | null>) | null = null;
   private lastMinute = new Map<string, string>();
@@ -232,8 +235,9 @@ export class JobStore {
     this.running.set(id, at); this.onChange();
     let run: Run;
     try {
-      const alt = this.runner ? await this.runner(j, jobPrompt(j, new Date(), lastOk), this.timeoutMs) : null;
-      const r = alt ? { code: alt.code, out: "", err: alt.err } : await this.spawn(claudeArgs(j, lastOk), j.cwd, this.timeoutMs, this.envOf(j));
+      const appMail = this.appMail();
+      const alt = this.runner ? await this.runner(j, jobPrompt(j, new Date(), lastOk, appMail), this.timeoutMs) : null;
+      const r = alt ? { code: alt.code, out: "", err: alt.err } : await this.spawn(claudeArgs(j, lastOk, appMail), j.cwd, this.timeoutMs, this.envOf(j));
       const res = alt ? { text: alt.text, cost: alt.cost, ok: alt.ok } : parseResult(r.out);
       run = { at, ms: Date.now() - at, ok: r.code === 0 && res.ok, text: res.text || r.err.trim().slice(-2000), cost: res.cost, manual, delivered: [] };
       if (r.code !== 0 && !res.text) run.error = r.err.trim().slice(-500) || "Beendet mit Code " + r.code;

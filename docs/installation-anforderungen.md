@@ -19,7 +19,7 @@ Jeder Baustein ist entweder **Pflicht** oder **wählbar**. Bei wählbaren Bauste
 | 10 | Sprachnachrichten (Transkription) | wählbar | API-Key |
 | 11 | Vorlesen mit KI-Stimme (TTS) | wählbar | API-Key |
 | 12 | Telegram für Aufträge | wählbar | Bot-Token, Chat-ID |
-| 13 | E-Mail für Aufträge | wählbar | Gmail MCP |
+| 13 | E-Mail für Aufträge | wählbar | SMTP-Server |
 | 14 | Push-Benachrichtigungen | automatisch | |
 | 15 | Git-Werkzeuge (gh, PR, CI) | wählbar | GitHub-Anmeldung |
 | 16 | Suche, Vorschau, Hilfswerkzeuge | wählbar | |
@@ -116,7 +116,7 @@ Die App kann in die Terminals tippen und startet ohne Anmeldung nicht.
 
 ## 13. E-Mail für Aufträge (wählbar)
 
-- Der Auftrag verschickt die Mail selbst über einen Gmail-MCP-Server in Claude Code (z. B. Google-Workspace-MCP mit OAuth).
+- Die App verschickt die Mail selbst per SMTP, unabhängig von der KI, die den Auftrag ausführt (Gmail mit App-Passwort, Microsoft 365, eigenes Relay). Server, Absender und Benutzer in `smtp.json`, Passwort in `smtp-pass` (0600) im Zustandsordner. Ohne SMTP, aber mit Mail-Werkzeug im Agent (z. B. Gmail-MCP) schickt der Agent sie wie früher selbst.
 - Ohne: nur Telegram und Push.
 
 ## 14. Push (automatisch)

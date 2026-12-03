@@ -77,7 +77,7 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 ## Talk, scheduled jobs, sharing
 
 - **Live talk:** The headset button in a Claude chat opens a voice conversation about that agent. The app listens and notices when you stop speaking. Your speech goes through the configured transcription service, and a persistent `claude -p` (stream-json, no tools, your subscription) answers with the agent's transcript as context. Each sentence is spoken as soon as it is complete, and you can interrupt by talking. If you ask for work, Claude hands a written task to the agent. The voice comes from an OpenAI-compatible `/audio/speech` endpoint when a key is set in the settings, otherwise from the browser.
-- **Jobs tab:** Cron-scheduled `claude -p` runs in a folder of your choice, with model and effort, without prompts (`bypassPermissions`). Results arrive by Telegram (bot token and chat id in the settings), push, or e-mail (the job sends it itself via the Gmail MCP). The last 20 runs are kept.
+- **Jobs tab:** Cron-scheduled runs (`claude -p` or `codex exec`, see Settings, background AI) in a folder of your choice, without prompts. Results arrive by Telegram (bot token and chat id in the settings), push, or e-mail (sent by the app over SMTP, any provider: Gmail with an app password, Microsoft 365, your own relay). The last 20 runs are kept.
 - **Share target:** On Android, the installed app appears in the share menu. Shared text and files land in the chat input of the agent you pick.
 - **Cleanup:** Attachments and pasted images older than the configured period (default 30 days) are deleted hourly.
 
@@ -109,7 +109,7 @@ The app only shows what is set up. The wizard writes `~/.config/herdr-app/featur
 | `kinds` | agents offered under "new agent" (`claude`, `codex`, `opencode`) | installed commands |
 | `localModel` | name shown for opencode, e.g. `Qwen 3.5 9B` | empty |
 | `telegram` | Telegram in settings and jobs | on |
-| `mail` | e-mail field in jobs | a Gmail or Google MCP server in `~/.claude.json` |
+| `mail` | e-mail field in jobs | an SMTP server (Settings, E-Mail, or the installer) |
 | `search` | search across all transcripts | `rg` installed |
 | `gh` | pull requests and CI | `gh` installed |
 

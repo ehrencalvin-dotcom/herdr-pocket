@@ -1135,6 +1135,8 @@
       '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report>Melden</button></div></div>' +
       '<div class="gh">Update</div>' +
       '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
+      '<div class="gh">E-Mail</div>' +
+      '<div class="group" id="mailGroup">' + mailSetHTML() + '</div>' +
       '<div class="gh">Hintergrund-KI</div>' +
       '<div class="group" id="aiGroup">' + aiSetHTML() + '</div>' +
       '<div class="gh">Funktionen</div>' +
@@ -1163,7 +1165,7 @@
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
-  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null };
+  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null };
   // Funktionen an- und abschalten, wie im Installationsassistenten. Was nicht installiert ist, bleibt grau mit Hinweis.
   function featSetHTML() {
     const v = integ.feat;
@@ -1177,7 +1179,7 @@
       (f.kinds.includes("opencode") ? '<div class="row col">' + field("fModel", "Name des lokalen Modells", f.localModel, 'placeholder="z. B. Qwen 3.5 9B" maxlength="40"') + '</div>' : "") +
       row("browser", "Browser-Tab", a.browser ? "Chrome der Agents ansehen und bedienen" : "nicht eingerichtet, einrichten mit install.sh", f.browser && a.browser, a.browser) +
       row("telegram", "Telegram", "Ergebnisse von Aufträgen per Telegram", f.telegram, true) +
-      row("mail", "E-Mail für Aufträge", a.mailMcp ? "Versand über den Gmail-MCP-Server" : "kein Gmail-MCP-Server in Claude Code gefunden", f.mail, true) +
+      row("mail", "E-Mail für Aufträge", a.smtp ? "Versand aus der App über deinen Mailserver (unten bei E-Mail)" : a.mailMcp ? "kein Mailserver eingerichtet, der Agent schickt über sein Mail-Werkzeug" : "unten bei E-Mail einen Mailserver eintragen", f.mail, true) +
       row("search", "Suche in allen Verläufen", a.rg ? "über ripgrep" : "ripgrep fehlt", f.search, a.rg || f.search) +
       row("gh", "Pull Requests und CI", a.gh ? "über die GitHub CLI" : "GitHub CLI fehlt", f.gh, a.gh || f.gh) +
       row("answers", "Antwortknöpfe", answersSub(v.answers), v.answers.state !== "aus", Object.values(v.answers.agents).some(x => x !== "eigen")) +
@@ -1317,6 +1319,31 @@
         '<small class="muted">Neue Agents nutzen das sofort, laufende erst nach einem Neustart.</small>' +
       '</div>';
   }
+  // E-Mail per SMTP: die App verschickt Ergebnisse von Aufträgen selbst, egal welche KI sie erarbeitet hat
+  const MAIL_PRESET = { gmail: ["smtp.gmail.com", 465, "tls"], outlook: ["smtp.office365.com", 587, "starttls"] };
+  function mailSetHTML() {
+    const m = integ.mail;
+    if (!m) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const s = m.smtp || { host: "", port: 465, security: "tls", user: "", from: "" };
+    const sec = (k, l) => '<button type="button" data-mail-sec="' + k + '" aria-pressed="' + (s.security === k) + '">' + l + '</button>';
+    return '<div class="row col">' +
+      '<div class="lbl">Mailserver (SMTP)<small>' + (m.smtp ? "Ergebnisse von Aufträgen gehen von " + esc(s.from) + " aus raus." : "Noch keiner. Gmail: App-Passwort unter myaccount.google.com/apppasswords anlegen.") + '</small></div>' +
+      '<div class="chips"><button type="button" data-mail-preset="gmail">Gmail</button><button type="button" data-mail-preset="outlook">Microsoft 365</button></div>' +
+      field("mHost", "Server", s.host, ' inputmode="url" placeholder="smtp.example.com"') +
+      field("mPort", "Port", String(s.port || ""), ' inputmode="numeric"') +
+      '<div class="chips">' + sec("tls", "TLS (465)") + sec("starttls", "STARTTLS (587)") + sec("none", "ohne (Relay im Netz)") + '</div>' +
+      field("mFrom", "Absender", s.from, ' inputmode="email" placeholder="ich@example.com"') +
+      field("mUser", "Benutzer (leer: ohne Anmeldung)", s.user, ' inputmode="email"') +
+      field("mPass", "Passwort bzw. App-Passwort", "", ' type="password" placeholder="' + (m.hasPass ? "gespeichert, leer lassen zum Behalten" : "Passwort") + '"') +
+      '<div class="btnrow"><button type="button" class="btn primary" data-mail-save>Speichern</button>' + (m.smtp ? '<button type="button" class="btn" data-mail-test>Testmail an mich</button><button type="button" class="btn" data-mail-off>Entfernen</button>' : "") + '</div>' +
+    '</div>';
+  }
+  function saveMailSet(extra) {
+    const m = integ.mail, cur = (m && m.smtp) || {};
+    const body = Object.assign({ host: val("mHost"), port: Number(val("mPort")) || 0, security: (integ.mailSec || cur.security || ""), from: val("mFrom"), user: val("mUser") }, extra || {});
+    const pass = $("#mPass") ? $("#mPass").value : ""; if (pass) body.pass = pass;
+    return API.put("/api/settings/mail", body).then(v => { integ.mail = v; integ.mailSec = null; paintInteg(); API.get("/api/settings/features").then(f => { integ.feat = f; paintInteg(); }); toast(body.host ? "Gespeichert" : "Mailserver entfernt"); });
+  }
   // Hintergrund-KI: wer Optimierer, Zusammenfassung, Gespräch und Aufträge übernimmt
   const AI_NAME = { claude: "Claude Code", codex: "Codex", openai: "Eigene API" };
   function aiSetHTML() {
@@ -1342,6 +1369,7 @@
     return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); toast("Gespeichert"); });
   }
   function paintInteg() {
+    const mg = $("#mailGroup"); if (mg && !(document.activeElement && /^m[A-Z]/.test(document.activeElement.id || ""))) mg.innerHTML = mailSetHTML();
     const ag = $("#aiGroup"); if (ag && !(document.activeElement && /^ai/.test(document.activeElement.id || ""))) ag.innerHTML = aiSetHTML();
     const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
     const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
@@ -1358,6 +1386,7 @@
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/ai").then(v => { integ.ai = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/settings/mail").then(v => { integ.mail = v; paintInteg(); }).catch(e => toast(e.message));
   }
   function saveTtsSet(extra) {
     const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice, talkModel: integ.tts.talkModel }, extra || {});
@@ -1372,6 +1401,16 @@
   }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.dataset.mailPreset) {
+      const [h, p, sec] = MAIL_PRESET[t.dataset.mailPreset];
+      $("#mHost").value = h; $("#mPort").value = p; integ.mailSec = sec;
+      document.querySelectorAll("[data-mail-sec]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mailSec === sec));
+      return true;
+    }
+    if (t.dataset.mailSec) { integ.mailSec = t.dataset.mailSec; document.querySelectorAll("[data-mail-sec]").forEach(b => b.setAttribute("aria-pressed", b === t)); return true; }
+    if (t.hasAttribute("data-mail-save")) { saveMailSet().catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-mail-off")) { saveMailSet({ host: "" }).catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-mail-test")) { toast("Sende Testmail …"); API.post("/api/settings/mail/test", {}).then(r => toast("Testmail an " + r.to + " verschickt")).catch(e => toast(e.message)); return true; }
     if (t.dataset.aiProv) {
       integ.ai.provider = t.dataset.aiProv;
       // Eigene API ohne Adresse: erst die Felder zeigen, gespeichert wird mit "Speichern"

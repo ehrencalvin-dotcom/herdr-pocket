@@ -25,6 +25,7 @@ import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spaw
 import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
 import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
+import { loadSmtp, saveSmtp, smtpPass, sendMail, MailError } from "./mail.ts";
 import { loadAi, saveAi, aiKey, pickProvider, canRunJobs, complete as aiComplete, talkStarter, runCodexJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
@@ -118,7 +119,7 @@ async function runUpdateCheck() {
 }
 setTimeout(runUpdateCheck, 20_000);
 setInterval(runUpdateCheck, 30 * 60_000);
-const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
+const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
   try {
     const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -169,9 +170,21 @@ const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
     if (!token || !chat) throw new Error("Telegram ist nicht eingerichtet");
     await sendTelegram(token, chat, runMessage(j, r)); done.push("telegram");
   }
+  // E-Mail verschickt die App selbst (SMTP), egal welche KI den Auftrag ausgeführt hat
+  if (j.email && FEATURES.mail) {
+    const smtp = loadSmtp(STATE_DIR);
+    if (smtp && smtpReady()) {
+      const text = (r.ok ? "" : "Der Auftrag ist fehlgeschlagen.\n\n") + (r.text || r.error || "(keine Ausgabe)") + "\n\n-- \nherdr, Auftrag „" + j.name + "“, " + new Date(r.at).toLocaleString("de-DE");
+      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : "Fehlgeschlagen: ") + j.name, text);
+      done.push("mail");
+    }
+  }
   try { await pushHub.notifyAll({ title: (r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ") + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
   return done;
 }, () => broadcastJobs(), undefined, (j): Record<string, string> => { const c = jobChat(j); return c ? { HERDR_TELEGRAM_CHAT: c } : {}; });
+// Nur vollständig eingerichtet (mit Passwort, wenn ein Benutzer eingetragen ist); sonst schickt der Agent wie früher selbst
+const smtpReady = () => { const s = loadSmtp(STATE_DIR); return !!s && (!s.user || !!smtpPass(STATE_DIR)); };
+jobs.appMail = () => !!FEATURES.mail && smtpReady();
 setInterval(() => jobs.tick(), 30_000);
 
 // Hintergrund-KI (Stufe 3): Anbieter für Optimierer, Zusammenfassung, Gespräch und Aufträge, siehe ai.ts
@@ -820,6 +833,18 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   // Funktionen an- und abschalten (wie install.sh): features.json, dazu Antwortknöpfe und Abo-Anzeige in Claudes Einstellungen
   if (req.method === "GET" && p === "/api/settings/features") return json(featureView());
+  // E-Mail per SMTP: Server, Absender, Benutzer; das Passwort wird nie zurückgegeben
+  if (req.method === "GET" && p === "/api/settings/mail") return json({ smtp: loadSmtp(STATE_DIR), hasPass: !!smtpPass(STATE_DIR) });
+  if (req.method === "PUT" && p === "/api/settings/mail") {
+    try { const s = saveSmtp(STATE_DIR, await body()); return json({ smtp: s, hasPass: !!smtpPass(STATE_DIR) }); }
+    catch (e) { if (e instanceof MailError) return fail(e.status, e.message); throw e; }
+  }
+  if (req.method === "POST" && p === "/api/settings/mail/test") {
+    const s = loadSmtp(STATE_DIR); if (!s) return fail(409, "Kein Mailserver eingerichtet");
+    const to = String((await body()).to || s.from).trim();
+    try { await sendMail(s, smtpPass(STATE_DIR), [to], "herdr: Testmail", "Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken."); return json({ ok: true, to }); }
+    catch (e: any) { return fail(e instanceof MailError ? e.status : 424, String(e?.message || e).slice(0, 300)); }
+  }
   // Hintergrund-KI: Anbieter, Adresse und Modell der eigenen API; der Schlüssel wird nie zurückgegeben
   if (req.method === "GET" && p === "/api/settings/ai") return json(aiView());
   if (req.method === "PUT" && p === "/api/settings/ai") {

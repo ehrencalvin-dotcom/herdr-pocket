@@ -195,7 +195,7 @@ export function talkStarter(c: Ctx, claudeStart: StartProc): StartProc {
 
 // ---------- Aufträge ----------
 export type JobOut = { code: number; text: string; cost: number; ok: boolean; err: string };
-// Codex-Auftrag: darf im Ordner schreiben und ins Netz, sonst nichts (kein Gmail-Werkzeug wie bei Claude)
+// Codex-Auftrag: darf im Ordner schreiben und ins Netz, sonst nichts. Mails schickt die App selbst (mail.ts)
 export async function runCodexJob(spawn: Spawn, prompt: string, cwd: string, timeoutMs: number): Promise<JobOut> {
   const r = await viaCodex(spawn, prompt, cwd, timeoutMs, true);
   return { code: r.code, text: r.text, cost: 0, ok: r.code === 0 && !!r.text, err: r.err };
