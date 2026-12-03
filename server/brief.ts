@@ -1,6 +1,7 @@
 // Zusammenfassung über alle Agents: was seit einem Zeitpunkt passiert ist (Nachrichten, Schritte, Dateien, Commits, Kosten).
 // Auf Wunsch fasst Haiku jeden Agent in zwei Sätzen zusammen, über "claude -p" mit dem Abo, ohne gespeicherte Sitzung.
 import { messageCost } from "./cost.ts";
+import { splitAnswers } from "./transcript.ts";
 import type { Exec } from "./git.ts";
 
 export type Activity = { prompts: number; steps: number; files: string[]; lastText: string; firstAt: number; lastAt: number; cost: number; excerpt: string };
@@ -35,7 +36,7 @@ export function activitySince(text: string, since: number): Activity {
       const cost = messageCost(String(m.model || ""), m.usage);
       if (cost) a.cost += cost;
       for (const c of Array.isArray(m.content) ? m.content : []) {
-        if (c?.type === "text" && typeof c.text === "string" && c.text.trim()) { a.lastText = c.text.trim(); parts.push("Claude: " + a.lastText.slice(0, 1200)); }
+        if (c?.type === "text" && typeof c.text === "string" && c.text.trim()) { a.lastText = splitAnswers(c.text).v.trim(); parts.push("Claude: " + a.lastText.slice(0, 1200)); }
         if (c?.type === "tool_use") { a.steps++; if (EDIT.has(c.name) && typeof c.input?.file_path === "string") files.add(c.input.file_path); }
       }
     } else continue;

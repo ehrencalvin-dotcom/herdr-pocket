@@ -558,11 +558,11 @@
     const q = last.split(/(?<=[.!:])\s+/).pop();
     return YESNO.test(q) ? q : null;
   }
-  function quickHTML(q) {
-    // Die Frage mitschicken, damit im Verlauf (und für Claude) klar ist, worauf sich Ja oder Nein bezieht
-    const ctx = ' (zu: „' + q + '“)';
-    return '<div class="quick" title="' + esc(q) + '"><button type="button" class="btn primary" data-quick="' + esc("Ja" + ctx) + '">Ja</button><button type="button" class="btn" data-quick="' + esc("Nein" + ctx) + '">Nein</button></div>';
+  // opts: [{label, text}] aus dem antworten-Block der Antwort; sonst Ja/Nein mit der Frage als Zusammenhang
+  function quickHTML(opts) {
+    return '<div class="quick">' + opts.map((o, i) => '<button type="button" class="btn' + (i === 0 ? " primary" : "") + '" data-quick="' + esc(o.text) + '" data-qlabel="' + esc(o.label) + '" title="' + esc(o.text) + '">' + esc(o.label) + '</button>').join("") + '</div>';
   }
+  const yesNo = q => { const ctx = ' (zu: „' + q + '“)'; return [{ label: "Ja", text: "Ja" + ctx }, { label: "Nein", text: "Nein" + ctx }]; };
   function feedHTML(a) {
     const F = feeds[a.id];
     if (!F) return '<div class="loading">Lade Verlauf …</div>';
@@ -586,7 +586,8 @@
     if (a.status === "working") h += thinkingHTML(a, F);
     const lastIt = F.feed[F.feed.length - 1];
     if (lastIt && lastIt.t === "text" && a.status !== "working" && a.status !== "blocked" && !(F.pending || []).length && !(a.queue || []).length) {
-      const q = quickQuestion(lastIt.v); if (q) h += quickHTML(q);
+      if (lastIt.opts && lastIt.opts.length) h += quickHTML(lastIt.opts);
+      else { const q = quickQuestion(lastIt.v); if (q) h += quickHTML(yesNo(q)); }
     }
     // Während der Arbeit geschickt: Claude Code hat sie eingereiht und nimmt sie nach dem laufenden Schritt auf
     (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small>wartet, Claude liest sie nach dem laufenden Schritt</small></div>'; });
@@ -2078,7 +2079,7 @@
       const id = state.agent, v = t.dataset.quick; if (!id || t.disabled) return;
       t.closest(".quick").querySelectorAll("button").forEach(b => { b.disabled = true; });
       t.textContent = "Sende …";
-      act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: v }), "Gesendet: " + v.replace(/ \(zu:[\s\S]*$/, ""))
+      act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: v }), "Gesendet: " + (t.dataset.qlabel || v))
         .then(() => { setTimeout(() => loadFeed(id), 700); })
         .catch(() => { renderMain(); });
       return;

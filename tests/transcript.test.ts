@@ -220,3 +220,15 @@ test("!-Befehl aus dem Terminal wird ein bash-Eintrag mit Zeit und Ausgabe", () 
   expect(f[1].err).toBeUndefined();
   expect(f[2].out).toBeUndefined();
 });
+
+test("antworten-Block wird aus dem Text gelöst und zu opts, ungültiger bleibt stehen", async () => {
+  const { splitAnswers } = await import("../server/transcript.ts");
+  const blk = '```antworten\n[{"label": "Ja, beides", "text": "Ja, mach beides."},\n {"label": "Nein", "text": "Nein."}, {"label": "", "text": "x"}]\n```';
+  expect(splitAnswers("Soll ich?\n\n" + blk)).toEqual({ v: "Soll ich?", opts: [{ label: "Ja, beides", text: "Ja, mach beides." }, { label: "Nein", text: "Nein." }] });
+  expect(splitAnswers("Text ohne Block")).toEqual({ v: "Text ohne Block" });
+  const kaputt = "Soll ich?\n```antworten\n[kein json\n```";
+  expect(splitAnswers(kaputt)).toEqual({ v: kaputt });
+  const L = (o: any) => JSON.stringify(o);
+  const f = parseTranscript(L({ type: "assistant", timestamp: "2026-12-03T08:00:00Z", message: { role: "assistant", content: [{ type: "text", text: "Soll ich?\n\n" + blk }] } })).feed as any[];
+  expect(f).toEqual([{ t: "text", v: "Soll ich?", opts: [{ label: "Ja, beides", text: "Ja, mach beides." }, { label: "Nein", text: "Nein." }] }]);
+});

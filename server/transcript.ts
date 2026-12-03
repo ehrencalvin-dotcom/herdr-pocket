@@ -6,10 +6,11 @@ import { browserTool, describeBrowser } from "./browser.ts";
 export type FeedItem =
   | { t: "user"; v: string }
   | { t: "compact"; trigger: string; v: string }
-  | { t: "text"; v: string }
+  | { t: "text"; v: string; opts?: Answer[] }
   | { t: "tool"; k: string; a: string; s: "ok" | "run" | "err" }
   | { t: "diff"; f: string; add: number; del: number; lines: string[]; more?: number }
   | { t: "bash"; cmd: string; at: number; out?: string; err?: string; more?: number };
+export type Answer = { label: string; text: string };
 export type PlanStep = [string, "done" | "run" | "todo"];
 export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; cfgAt: number; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null; dropped: { id: string; at: number; reason: string } | null };
 
@@ -61,6 +62,25 @@ function compactText(s: string): string {
     .replace(/\n*If you need specific details from before compaction[\s\S]*$/, "")
     .trim();
 }
+// Antwortknöpfe: Claude hängt an Rückfragen einen Block ```antworten [{"label","text"}, …]``` an (Vorgabe in der globalen
+// CLAUDE.md). Gültige Blöcke verschwinden aus dem Text und werden zu opts; ungültige bleiben sichtbar stehen.
+const ANSWERS_RE = /\n*```antworten[ \t]*\n([\s\S]*?)\n?```[ \t]*(?=\n|$)/g;
+export function splitAnswers(text: string): { v: string; opts?: Answer[] } {
+  let opts: Answer[] | undefined;
+  const v = text.replace(ANSWERS_RE, (m, body) => {
+    try {
+      const j = JSON.parse(body);
+      if (!Array.isArray(j) || !j.length) return m;
+      const ok = j.filter((x: any) => x && typeof x.label === "string" && x.label.trim() && typeof x.text === "string" && x.text.trim())
+        .slice(0, 6).map((x: any) => ({ label: x.label.trim().slice(0, 40), text: x.text.trim() }));
+      if (!ok.length) return m;
+      opts = ok;
+      return "";
+    } catch { return m; }
+  }).trimEnd();
+  return opts ? { v, opts } : { v };
+}
+
 // "!"-Befehle aus dem Terminal: <bash-input> und danach <bash-stdout>/<bash-stderr> (HTML-maskiert)
 const MAX_BASH_LINES = 200;
 const unesc = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
@@ -160,7 +180,7 @@ export function parseTranscript(text: string): SessionInfo {
       const content = Array.isArray(o.message.content) ? o.message.content : [];
       for (const c of content) {
         if (!c || typeof c !== "object") continue;
-        if (c.type === "text" && typeof c.text === "string" && c.text.trim()) feed.push({ t: "text", v: c.text });
+        if (c.type === "text" && typeof c.text === "string" && c.text.trim()) { const sa = splitAnswers(c.text); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa }); }
         if (c?.type !== "tool_use") continue;
         if (c.name === "TodoWrite" && Array.isArray(c.input?.todos)) {
           plan = c.input.todos.filter((x: any) => x && typeof x === "object").map((x: any) => [String(x.content ?? x.activeForm ?? ""), x.status === "completed" ? "done" : x.status === "in_progress" ? "run" : "todo"]);

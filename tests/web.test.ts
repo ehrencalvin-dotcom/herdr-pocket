@@ -2158,6 +2158,15 @@ test("Ja/Nein-Frage am Ende der Antwort bekommt Knöpfe, die als Nachricht sende
     expect(calls.find(c => c.p.endsWith("/prompt"))!.body).toEqual({ text: "Ja (zu: „Soll ich committen und pushen?“)" });
     expect(btns[1].disabled).toBe(true);
     await w.happyDOM.abort(); w.close();
+    // antworten-Block aus der Antwort: eigene Knöpfe mit eigenem Text, auch ohne Fragezeichen
+    w = await open([{ t: "text", v: "Wenn du willst, räume ich auf:\n1. A\n2. B", opts: [{ label: "Beides", text: "Ja, räum A und B auf." }, { label: "Nur 1", text: "Nur A." }, { label: "Nein", text: "Nein, lass es." }] }]);
+    const ob = [...w.document.querySelectorAll(".feed .quick button")] as any[];
+    expect(ob.map(b => b.textContent)).toEqual(["Beides", "Nur 1", "Nein"]);
+    calls.length = 0;
+    ob[1].click();
+    await new Promise(r => setTimeout(r, 50));
+    expect(calls.find(c => c.p.endsWith("/prompt"))!.body).toEqual({ text: "Nur A." });
+    await w.happyDOM.abort(); w.close();
     // keine Ja/Nein-Frage, Frage mitten im Text, oder schon beantwortet: keine Knöpfe
     for (const f of [
       [{ t: "text", v: "Welche Farbe hättest du gern?" }],
