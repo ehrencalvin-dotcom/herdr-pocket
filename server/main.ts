@@ -307,6 +307,8 @@ const appName = () => settings.name || "herdr";
 setAppLang(L());
 if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
+// Stummgeschaltete Agents (Schlüssel wie beim Anheften): melden per Push nur noch Freigaben
+let mutes: string[] = readJson("mutes.json", []);
 // Gesendete "!"-Zeilen aus Codeblöcken: Sitzung|Zeile -> Zeitpunkt, damit jedes Gerät "Gesendet" anzeigt
 const RUNSENT_MAX = 500;
 let runSent: Record<string, number> = readJson("runsent.json", {});
@@ -424,7 +426,7 @@ async function stateJson() {
     const tp = a.kind === "claude" && a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
-    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
+    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), muted: isPinned(mutes, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
   return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
@@ -539,6 +541,9 @@ let paneSessions: PaneSessions = readJson("pane-sessions.json", {});
 poller.addEventListener("snapshot", () => {
   const r = followSessions(pins, paneSessions, poller.snapshot.agents);
   if (r.list !== pins) { pins = r.list; writeJson("pins.json", pins); scheduleState(); }
+  // Stummschalten wandert genauso mit (gleiche alte Zuordnung, deshalb mit paneSessions vor dem Speichern)
+  const rm = followSessions(mutes, paneSessions, poller.snapshot.agents);
+  if (rm.list !== mutes) { mutes = rm.list; writeJson("mutes.json", mutes); }
   if (JSON.stringify(r.seen) !== JSON.stringify(paneSessions)) { paneSessions = r.seen; writeJson("pane-sessions.json", paneSessions); }
 });
 let sweeping = false;
@@ -1260,6 +1265,14 @@ async function route(req: Request, url: URL): Promise<Response> {
     writeJson("pins.json", pins); scheduleState();
     return json({ pinned: !!b.pinned });
   }
+  if (req.method === "PUT" && (r = m(/^\/api\/agents\/([^/]+)\/mute$/))) {
+    const a = poller.snapshot.agents.find(x => x.id === r![1]);
+    if (!a) return fail(404, "Agent nicht gefunden");
+    const b = await body();
+    mutes = setPin(mutes, pinKey(a), !!b.muted);
+    writeJson("mutes.json", mutes); scheduleState();
+    return json({ muted: !!b.muted });
+  }
   // Anheften über die Claude-Sitzung, auch für schlafende Agents (die haben keine Pane)
   if (req.method === "PUT" && (r = m(/^\/api\/sessions\/([\w-]+)\/pin$/))) {
     const b = await body();
@@ -1417,7 +1430,7 @@ function usageAlerts() {
 const vapidKey = setupVapid(/^https:/.test(ORIGIN) ? ORIGIN : "mailto:herdr-app@localhost");
 const pushHub = new PushHub();
 hooks.onStatus.push((a, _from, to, s) => {
-  if (!shouldNotify(to, s, new Date())) return;
+  if (!shouldNotify(to, s, new Date(), isPinned(mutes, a))) return;
   if (to !== "blocked") { pushHub.notifyAll(pushPayload(a, to, L())).catch(e => console.error("Push:", e)); return; }
   // Freigabe: den Dialog kurz abwarten (erscheint oft erst nach dem Statuswechsel), damit Befehl und Knöpfe mitkommen
   void (async () => {

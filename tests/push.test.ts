@@ -74,3 +74,9 @@ test("pushPayload: ohne Befehl in der Mitteilung keine Knöpfe (nicht blind frei
   const q = pushPayload({ id: "w1:p1", project: "app" } as any, "blocked", "de", { hash: "h2", kind: "question", detail: "Welche Farbe?" } as any, true);
   expect(q.actions).toBeFalsy();
 });
+
+test("shouldNotify: stummgeschalteter Agent meldet nur noch Freigaben", () => {
+  expect(shouldNotify("done", S(), at(12, 0), true)).toBe(false);
+  expect(shouldNotify("blocked", S(), at(12, 0), true)).toBe(true);
+  expect(shouldNotify("done", S(), at(12, 0), false)).toBe(true);
+});

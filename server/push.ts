@@ -10,9 +10,10 @@ type Sub = { endpoint: string; keys: { p256dh: string; auth: string } };
 type Sender = (sub: Sub, data: string) => Promise<unknown>;
 
 // Ruhezeit 22:00 bis 7:00: dann nur noch Freigaben
-export function shouldNotify(to: Status, s: Settings, now: Date): boolean {
+// muted: Agent stummgeschaltet, dann nur noch Freigaben
+export function shouldNotify(to: Status, s: Settings, now: Date, muted = false): boolean {
   if (to === "blocked") return !!s.notify.blocked;
-  if (to !== "done" && to !== "working") return false;
+  if (muted || (to !== "done" && to !== "working")) return false;
   if (!s.notify[to]) return false;
   const h = now.getHours();
   return !(s.quiet && (h >= 22 || h < 7));
