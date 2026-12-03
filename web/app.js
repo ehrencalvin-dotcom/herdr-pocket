@@ -1276,7 +1276,7 @@
       : !a.browser ? "install.sh erneut ausführen, dann lässt er sich hier einschalten"
       : j && j.phase === "failed" ? "Umschalten ging nicht, bitte erneut versuchen"
       : f.browser ? "Chrome läuft, die Agents können ihn bedienen. Ausschalten behält die Anmeldungen im Browser"
-      : "Beim Einschalten lädt die App Chrome herunter (etwa 1,5 GB) und verbindet ihn mit den Agents";
+      : "Beim Einschalten lädt die App Chrome herunter (etwa 1,1 GB, auf der Platte rund 4,5 GB) und verbindet ihn mit den Agents";
     return row("browser", "Browser für die Agents", sub, f.browser && a.browser, a.browser && v.browserX64);
   }
   let bPollT = null;

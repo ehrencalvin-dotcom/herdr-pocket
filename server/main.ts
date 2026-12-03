@@ -147,7 +147,7 @@ async function setupView() {
 const cdpReady = async () => { try { return (await fetch("http://127.0.0.1:" + (process.env.CDP_PORT || "9222") + "/json/version", { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; } };
 const power = DOCKER ? new BrowserPower({
   stateDir: STATE_DIR,
-  // Der Download von Chrome (etwa 1,5 GB) kann bei langsamer Leitung dauern
+  // Der Download von Chrome (etwa 1,1 GB) kann bei langsamer Leitung dauern
   ctl: cmd => ctlRequest(STATE_DIR, cmd, undefined, 30 * 60_000),
   ready: cdpReady,
   after: async on => {

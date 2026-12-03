@@ -3079,7 +3079,7 @@ test("Einstellungen im Docker-Betrieb: Schalter Browser lädt und startet Chrome
     const w = await openSettings();
     const d = w.document;
     const sw = () => d.getElementById("featGroup")!.querySelector('[data-feat="browser"]') as any;
-    expect(d.getElementById("featGroup")!.textContent).toContain("etwa 1,5 GB");
+    expect(d.getElementById("featGroup")!.textContent).toContain("rund 4,5 GB");
     expect(sw().disabled).toBe(false);
     calls.length = 0;
     sw().click();

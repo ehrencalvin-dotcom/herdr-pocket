@@ -138,7 +138,7 @@
       const pct = j.phase === "pull" && typeof j.percent === "number" ? j.percent : null;
       return '<div class="sw-power"><div class="sw-wait"><span class="sw-spin" aria-hidden="true"></span><span><span>' + PHASE[j.phase] + ' …</span>' + (pct !== null ? ' <b data-noi18n>' + pct + ' %</b>' : "") + '</span></div>' +
         '<div class="sw-bar' + (pct === null ? " indet" : "") + '" role="progressbar" aria-label="Fortschritt"' + (pct !== null ? ' aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100"' : "") + '><span style="width:' + (pct === null ? 35 : pct) + '%"></span></div>' +
-        '<span class="sw-muted">Chrome ist etwa 1,5 GB groß, das dauert je nach Leitung ein paar Minuten. Du kannst schon weitergehen, es läuft im Hintergrund weiter.</span></div>';
+        '<span class="sw-muted">Der Download ist etwa 1,1 GB groß, das dauert je nach Leitung ein paar Minuten. Du kannst schon weitergehen, es läuft im Hintergrund weiter.</span></div>';
     }
     if (bOn()) {
       return '<div class="sw-panel ok sw-pop"><span class="sw-bigcheck">' + ICON.check + '</span><div class="sw-pt"><b>Der Browser läuft</b><span>' + (b.running ? "Claude, Codex und opencode können ihn jetzt bedienen." : "Er ist eingeschaltet, antwortet aber gerade nicht. Gleich noch einmal versuchen.") + '</span></div></div>' +
@@ -151,7 +151,7 @@
     return err + '<ul class="sw-facts"><li>' + ICON.check + '<span>Eigener Chrome im Docker-Container, getrennt von deinem Rechner</span></li>' +
       '<li>' + ICON.check + '<span>Automatisch verbunden mit Claude, Codex und opencode</span></li>' +
       '<li>' + ICON.check + '<span>Jederzeit in den Einstellungen wieder auszuschalten</span></li></ul>' +
-      '<div class="sw-start"><button type="button" class="btn primary sw-btn sw-lg" data-browser-on>' + (j && j.phase === "failed" && j.on ? "Erneut versuchen" : "Browser einrichten") + '</button><span class="sw-muted">Lädt Chrome herunter (etwa 1,5 GB) und startet ihn.</span></div>';
+      '<div class="sw-start"><button type="button" class="btn primary sw-btn sw-lg" data-browser-on>' + (j && j.phase === "failed" && j.on ? "Erneut versuchen" : "Browser einrichten") + '</button><span class="sw-muted">Lädt Chrome herunter (etwa 1,1 GB, auf der Platte rund 4,5 GB) und startet ihn.</span></div>';
   }
 
   function stepHTML(p) {
