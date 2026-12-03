@@ -110,6 +110,8 @@
   const localName = () => "Lokale KI" + (feat().localModel ? " · " + feat().localModel : "");
   const KIND_LONG = { codex: "Codex · ChatGPT-Abo", get opencode() { return localName(); } };
   const isClaude = a => !a.kind || a.kind === "claude";
+  // Chatverlauf gibt es für Claude und, sobald die Sitzung bekannt ist, für Codex und opencode
+  const hasChat = a => !!a && (isClaude(a) || ((a.kind === "codex" || a.kind === "opencode") && !!a.sessionId));
   // Agent arbeitet und hat in den letzten 3 Minuten den Browser bedient (Browser-MCP oder früher Claude in Chrome)
   const BROWSER_WINDOW = 3 * 60 * 1000;
   const usesBrowser = a => !!(a && a.status === "working" && a.browserAt && Date.now() - a.browserAt < BROWSER_WINDOW);
@@ -984,7 +986,7 @@
           '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
           '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
           (isClaude(a) ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
-          (SPEAK && isClaude(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
+          (SPEAK && hasChat(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
         '</div>' +
         '<div class="gutter" style="padding-block:8px 0;background:var(--bg)"><div class="segw"><button type="button" data-view="chat" aria-pressed="' + (state.view === "chat") + '">Chat</button><button type="button" data-view="changes" aria-pressed="' + (state.view === "changes") + '">Änderungen</button><button type="button" data-view="term" aria-pressed="' + (state.view === "term") + '">Terminal</button></div></div>' +
@@ -1538,7 +1540,7 @@
   function setHash(h) { if (IOS_APP) return; try { history.replaceState(null, "", h); } catch (_) {} }
   function openAgent(id) {
     if (!byId(id)) { toast("Agent läuft nicht mehr"); return; }
-    state.shell = null; state.agent = id; state.view = isClaude(byId(id)) ? "chat" : "term"; state.planOpen = false; feedStick = true;
+    state.shell = null; state.agent = id; state.view = hasChat(byId(id)) ? "chat" : "term"; state.planOpen = false; feedStick = true;
     if (!isListTab(state.tab)) state.tab = state.list;
     markTabs(); app.dataset.mview = "main";
     setHash("#agent-" + id.replace(/:/g, "-"));

@@ -12,6 +12,7 @@ import { Actions, ActionError } from "./actions.ts";
 import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
+import { readAgentLog, agentLogMtime } from "./agentlogs.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
@@ -217,6 +218,7 @@ if (CFG.auth.kind === "cloudflare") verify = accessVerifier(CFG.auth.issuer, CFG
 const sessions = new Map<string, { mtime: number; info: SessionInfo | null }>();
 function mtimeOf(a: Agent): number {
   if (!a.sessionId) return 0;
+  if (a.kind === "codex" || a.kind === "opencode") return agentLogMtime(a.kind, a.sessionId);
   try { return statSync(transcriptPath(a.cwd, a.sessionId)).mtimeMs; } catch { return 0; }
 }
 async function session(a: Agent): Promise<SessionInfo | null> {
@@ -224,7 +226,9 @@ async function session(a: Agent): Promise<SessionInfo | null> {
   const c = sessions.get(a.id);
   if (c && c.mtime === m) return c.info;
   let info: SessionInfo | null = null;
-  try { info = a.sessionId && m ? await readSession(a.cwd, a.sessionId) : null; } catch (e) { console.error("Verlauf:", e); }
+  try {
+    if (a.sessionId && m) info = a.kind === "codex" || a.kind === "opencode" ? await readAgentLog(a.kind, a.sessionId, a.cwd) : await readSession(a.cwd, a.sessionId);
+  } catch (e) { console.error("Verlauf:", e); }
   sessions.set(a.id, { mtime: m, info });
   return info;
 }
@@ -267,7 +271,7 @@ async function stateJson() {
     const tip = tipInfo(TIP_FILE, a.sessionId);
     const lastActive = i?.last || mtimeOf(a) || null;
     // Token-Verbrauch der Sitzung samt Subagents; liest nur, was seit dem letzten Mal dazugekommen ist
-    const tp = a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
+    const tp = a.kind === "claude" && a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
