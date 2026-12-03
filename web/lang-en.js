@@ -721,6 +721,7 @@ window.I18N_EN = {
 "Teste …": "Testing …",
 "Testen": "Test",
 "Testergebnis unbekannt": "Test result unknown",
+"Testmail": "Test email",
 "Testmail an": "Test email to",
 "Testmail an mich": "Test email to me",
 "Testnachricht gesendet": "Test message sent",

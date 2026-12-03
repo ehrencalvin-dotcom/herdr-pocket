@@ -81,3 +81,12 @@ test("Einstellungen: Prüfung, Passwort getrennt mit 0600, leerer Server schalte
   expect(loadSmtp(dir)).toBeNull();
   expect(existsSync(join(dir, "smtp-pass"))).toBe(false);
 });
+
+test("Absendername: Name der App, sicher im Kopf", () => {
+  const { buildMessage, displayName } = require("../server/mail.ts");
+  expect(buildMessage("erna@x.de", ["a@b.de"], "s", "t", new Date(0), "id", "erna")).toContain('From: "erna" <erna@x.de>');
+  expect(buildMessage("h@x.de", ["a@b.de"], "s", "t", new Date(0), "id")).toContain('From: "herdr" <h@x.de>');
+  expect(displayName('Böse"\r\nBcc: x@y.de')).toMatch(/^=\?UTF-8\?B\?/);
+  expect(displayName('a"\r\nBcc: x')).toBe('"aBcc: x"');
+  expect(displayName("")).toBe('"herdr"');
+});

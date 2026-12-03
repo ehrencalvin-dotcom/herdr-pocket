@@ -54,10 +54,16 @@ const wrap = (s: string) => s.replace(/.{1,76}/g, "$&\r\n");
 // Betreff: nur ASCII bleibt lesbar, sonst als encoded-word (UTF-8, Base64)
 const header = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : "=?UTF-8?B?" + b64(s) + "?=");
 
-export function buildMessage(from: string, to: string[], subject: string, text: string, now = new Date(), id = crypto.randomUUID()): string {
+// Anzeigename im From: ASCII in Anführungszeichen, sonst als encoded-word; ohne Zeilenumbrüche und Steuerzeichen
+export function displayName(name: string): string {
+  const n = String(name || "").replace(/[\u0000-\u001f\u007f"\\<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 60) || "herdr";
+  return /^[\x20-\x7e]*$/.test(n) ? '"' + n + '"' : header(n);
+}
+
+export function buildMessage(from: string, to: string[], subject: string, text: string, now = new Date(), id = crypto.randomUUID(), name = "herdr"): string {
   const domain = from.split("@")[1] || "localhost";
   return [
-    "From: herdr <" + from + ">",
+    "From: " + displayName(name) + " <" + from + ">",
     "To: " + to.join(", "),
     "Subject: " + header(subject.replace(/[\r\n]+/g, " ").slice(0, 200)),
     "Date: " + now.toUTCString().replace("GMT", "+0000"),
@@ -116,7 +122,8 @@ function open(host: string, port: number, tls: boolean, timeoutMs: number): Prom
   });
 }
 
-export async function sendMail(s: SmtpSettings, pass: string, to: string[], subject: string, text: string, timeoutMs = 20_000): Promise<void> {
+// name: Absendername (der Name der App aus den Einstellungen)
+export async function sendMail(s: SmtpSettings, pass: string, to: string[], subject: string, text: string, timeoutMs = 20_000, name = "herdr"): Promise<void> {
   const rcpt = to.map(x => x.trim()).filter(Boolean);
   if (!rcpt.length || rcpt.some(x => !ADDR.test(x))) throw new MailError(400, "Empfänger ist ungültig");
   let c = wrapSock(await open(s.host, s.port, s.security === "tls", timeoutMs));
@@ -153,7 +160,7 @@ export async function sendMail(s: SmtpSettings, pass: string, to: string[], subj
     c.write("MAIL FROM:<" + s.from + ">"); await expect(c, [250], "Absender");
     for (const r of rcpt) { c.write("RCPT TO:<" + r + ">"); await expect(c, [250, 251], "Empfänger " + r); }
     c.write("DATA"); await expect(c, [354], "DATA");
-    c.sock.write(buildMessage(s.from, rcpt, subject, text) + "\r\n.\r\n");
+    c.sock.write(buildMessage(s.from, rcpt, subject, text, undefined, undefined, name) + "\r\n.\r\n");
     await expect(c, [250], "Versand");
     c.write("QUIT");
   } finally {
