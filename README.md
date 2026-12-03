@@ -91,6 +91,32 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 
 ## Install
 
+### With the setup wizard (recommended)
+
+On a fresh Debian or Ubuntu machine, as your normal user:
+
+```sh
+git clone https://github.com/essendyx/herdr-pocket.git ~/herdr-pocket
+bash ~/herdr-pocket/install.sh
+```
+
+The wizard (German) asks for every part and sets up only what you pick: herdr, Claude Code, Codex, opencode, access (Cloudflare Access, VPN only, or local), the browser container with the Playwright MCP server, voice messages, Telegram, e-mail for jobs, answer buttons and the usage status line in your Claude settings, GitHub CLI, search and a firewall for the port. Run it again to change your choices; parts you deselect are removed again (data stays). Answers are kept in `~/.config/herdr-app/install.conf`, `--yes` reuses them without questions. What each part needs is listed in [`docs/installation-anforderungen.md`](docs/installation-anforderungen.md).
+
+The app only shows what is set up. The wizard writes `~/.config/herdr-app/features.json`; without that file the app detects it at start:
+
+| Key | Meaning | Detected without the file |
+|---|---|---|
+| `kinds` | agents offered under "new agent" (`claude`, `codex`, `opencode`) | installed commands |
+| `localModel` | name shown for opencode, e.g. `Qwen 3.5 9B` | empty |
+| `telegram` | Telegram in settings and jobs | on |
+| `mail` | e-mail field in jobs | a Gmail or Google MCP server in `~/.claude.json` |
+| `search` | search across all transcripts | `rg` installed |
+| `gh` | pull requests and CI | `gh` installed |
+
+The browser tab and its settings only show up when `HERDR_APP_BROWSER_UPSTREAM` is set.
+
+### By hand
+
 ```sh
 git clone https://github.com/essendyx/herdr-pocket.git ~/herdr-pocket
 cd ~/herdr-pocket
@@ -123,6 +149,12 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 | `HERDR_APP_GROQ_KEY_FILE` | | Optional. File with a [Groq](https://console.groq.com) API key, the default for voice messages (`whisper-large-v3-turbo`, German). Provider, model, language and key can also be set in the app under *Settings*, which then takes precedence (stored in `$HERDR_APP_STATE`, the key in its own `600` file). Without any key the mic uses the browser's own dictation |
 | `HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr API socket |
 | `HERDR_APP_DEV` | | `1` = development mode: no login, only together with `HOST=127.0.0.1` |
+
+## Updates and CI
+
+Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit and UI tests, then a complete install from scratch on a fresh Ubuntu runner with every part switched on (`tests/e2e/install-e2e.sh`). That run checks each part, updates the app from inside the app (including the restart through systemd), switches parts off again in the app and in the wizard and checks that they are gone. With the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) it also starts a real Claude agent and waits for its answer.
+
+The app checks GitHub every 30 minutes. A new version shows up as a dot on the settings tab and under *Settings > Update* with its commits, and installs with one tap, but only when the CI run for that commit passed and the app folder has no local changes. The update fast-forwards, runs `bun install`, starts the new version on a spare port as a probe and only then restarts (exit code 75, `Restart=on-failure`). If the probe fails, the old version stays.
 
 ## Security
 
