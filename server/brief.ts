@@ -3,7 +3,7 @@
 import { langWord, langWordDat } from "./i18n.ts";
 import { messageCost } from "./cost.ts";
 import { splitAnswers } from "./transcript.ts";
-import type { Exec } from "./git.ts";
+import { SAFE as SAFE_GIT, type Exec } from "./git.ts";
 import { lruSet } from "./bounded.ts";
 
 export type Activity = { prompts: number; steps: number; files: string[]; lastText: string; firstAt: number; lastAt: number; cost: number; excerpt: string };
@@ -53,7 +53,7 @@ export function activitySince(text: string, since: number): Activity {
 }
 
 export async function commitsSince(exec: Exec, cwd: string, since: number): Promise<string[]> {
-  const r = await exec(["git", "-C", cwd, "log", "--since=@" + Math.floor(since / 1000), "--format=%s", "-20"], { timeoutMs: 5000 }).catch(() => null);
+  const r = await exec(["git", "-C", cwd, ...SAFE_GIT, "log", "--since=@" + Math.floor(since / 1000), "--format=%s", "-20"], { timeoutMs: 5000 }).catch(() => null);
   return r && r.code === 0 ? r.out.split("\n").map(s => s.trim()).filter(Boolean) : [];
 }
 

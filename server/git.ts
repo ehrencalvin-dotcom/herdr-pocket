@@ -75,17 +75,22 @@ export function parsePr(out: string): PullRequest | null {
   return { number: o.number, title: String(o.title || ""), url: String(o.url || ""), state: String(o.state || ""), draft: !!o.isDraft, checks };
 }
 
+// Abfragen der App (status, log, diff) laufen ständig in Ordnern der Agents, auch in fremden Repositories: deren
+// .git/config darf dabei keine Programme starten (fsmonitor, Hooks; beim Diff zusätzlich --no-ext-diff und --no-textconv).
+// Nur push behält die Hooks des Repositories (pre-push ist gewollt, push löst man selbst aus).
+export const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
 // PR-Abfrage braucht Netz und dauert: je Ordner und Branch eine Minute zwischengespeichert
 const prCache = new Map<string, { at: number; pr: PullRequest | null; gh: boolean }>();
 
 export async function gitInfo(exec: Exec, cwd: string, withPr = true, now = Date.now()): Promise<GitInfo> {
-  const top = await exec(["git", "-C", cwd, "rev-parse", "--show-toplevel"], { timeoutMs: 5000 });
+  const top = await exec(["git", "-C", cwd, ...SAFE, "rev-parse", "--show-toplevel"], { timeoutMs: 5000 });
   if (top.code !== 0) return { repo: false };
   const root = top.out.trim();
-  const st = await exec(["git", "-C", cwd, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], { timeoutMs: 15_000 });
+  const st = await exec(["git", "-C", cwd, ...SAFE, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], { timeoutMs: 15_000 });
   if (st.code !== 0) throw new GitError(500, "git status ging nicht: " + st.err.trim().slice(0, 200));
   const status = parseStatus(st.out);
-  const log = await exec(["git", "-C", cwd, "log", "-8", "--format=%H%x1f%ct%x1f%an%x1f%s%x1e"], { timeoutMs: 5000 });
+  const log = await exec(["git", "-C", cwd, ...SAFE, "log", "-8", "--format=%H%x1f%ct%x1f%an%x1f%s%x1e"], { timeoutMs: 5000 });
   const commits = log.code === 0 ? parseLog(log.out, status.upstream ? status.ahead : 99) : [];
   let pr: PullRequest | null = null, gh = false;
   if (withPr && status.branch) {
@@ -110,8 +115,8 @@ export async function fileDiff(exec: Exec, cwd: string, path: string): Promise<{
   const f = info.status.files.find(x => x.path === path);
   if (!f) throw new GitError(404, "Datei ist nicht (mehr) geändert");
   const args = f.kind === "unverfolgt"
-    ? ["git", "-C", info.root, "diff", "--no-color", "--no-index", "--", "/dev/null", path]
-    : ["git", "-C", info.root, "diff", "--no-color", "HEAD", "--", ...(f.from ? [f.from] : []), path];
+    ? ["git", "-C", info.root, ...SAFE, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", path]
+    : ["git", "-C", info.root, ...SAFE, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD", "--", ...(f.from ? [f.from] : []), path];
   const r = await exec(args, { timeoutMs: 15_000 });
   // --no-index meldet 1, wenn es Unterschiede gibt
   if (r.code > 1) throw new GitError(500, "git diff ging nicht: " + r.err.trim().slice(0, 200));
