@@ -81,7 +81,7 @@ beforeAll(() => {
       if (u.pathname === "/api/optimize") return J({ prompt: "Klarer: " + body.prompt });
       if (u.pathname === "/api/jobs/optimize") return J({ prompt: "Besser: " + body.prompt });
       if (u.pathname === "/api/jobs" && req.method === "GET") return J({ jobs: JOBS, telegram: true, tgGroups: TG_GROUPS, tgDefault: "-1" });
-      if (u.pathname === "/api/projects") return J({ root: "/home/alex/src", projects: ["idlegame", "smarthome"] });
+      if (u.pathname === "/api/projects") return J({ root: "/home/alex/src", projects: noProjects ? [] : ["idlegame", "smarthome"] });
       if (u.pathname.startsWith("/api/share/")) return J(SHARE);
       if (u.pathname.startsWith("/api/talk/")) return new Response(JSON.stringify({ t: "delta", v: "Hallo! Der Agent baut gerade den Login. " }) + "\n" + JSON.stringify({ t: "done", text: "Hallo! Der Agent baut gerade den Login.", tasks: [] }) + "\n", { headers: { "content-type": "application/x-ndjson" } });
       if (u.pathname === "/api/tts") return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "audio/mpeg" } });
@@ -170,6 +170,7 @@ function ev2(w: any, file: any) {
   return ev;
 }
 let LANG = "de";
+let noProjects = false;
 async function boot(pre?: (w: any) => void, path = "/") {
   const w = new Window({ url: `http://127.0.0.1:${srv.port}${path}`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
   (w as any).WebSocket = FakeWS;
@@ -2633,4 +2634,22 @@ test("Name der App: vom Server oben links und im Titel, in den Einstellungen än
   expect(d.getElementById("appName")!.textContent).toBe("Meine Agents");
   expect(w.localStorage.getItem("herdr-name")).toBe("Meine Agents");
   await w.happyDOM.abort(); w.close();
+});
+
+test("Neuer Agent ohne Projekte: Namensfeld für das neue Projekt ist sofort sichtbar", async () => {
+  noProjects = true;
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector("[data-new]") as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect((d.querySelector("#np") as any).value).toBe("__new__");
+    expect(d.querySelector("#newProjectBox")!.classList.contains("on")).toBe(true);
+    await w.happyDOM.abort(); w.close();
+  } finally { noProjects = false; }
+  const w2 = await boot();
+  (w2.document.querySelector("[data-new]") as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect(w2.document.querySelector("#newProjectBox")!.classList.contains("on")).toBe(false);
+  await w2.happyDOM.abort(); w2.close();
 });
