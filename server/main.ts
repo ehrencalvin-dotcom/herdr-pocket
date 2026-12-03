@@ -46,6 +46,7 @@ import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, 
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
 import { runCmd } from "./proc.ts";
+import { isLongRequest, IDLE_TIMEOUT } from "./longreq.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
@@ -826,6 +827,8 @@ async function route(req: Request, url: URL): Promise<Response> {
     const stream = new ReadableStream({
       async start(ctl) {
         const send = (o: unknown) => { try { ctl.enqueue(enc.encode(JSON.stringify(o) + "\n")); } catch {} };
+        // Lebenszeichen (Leerzeile, die App überspringt sie), damit die Verbindung beim Nachdenken nicht als still gilt
+        const alive = setInterval(() => { try { ctl.enqueue(enc.encode("\n")); } catch {} }, 5000);
         try {
           await talk.say(text, async e => {
             if (e.t === "done") {
@@ -841,6 +844,7 @@ async function route(req: Request, url: URL): Promise<Response> {
             send(e);
           }, () => req.signal.aborted);
         } catch (err: any) { send({ t: "error", v: String(err?.message || err) }); }
+        clearInterval(alive);
         try { ctl.close(); } catch {}
       },
     });
@@ -1292,8 +1296,10 @@ async function serveStatic(p: string): Promise<Response> {
 export const server = Bun.serve({
   hostname: HOST,
   port: PORT,
+  idleTimeout: IDLE_TIMEOUT,
   async fetch(req, srv) {
     const url = new URL(req.url);
+    if (isLongRequest(url.pathname)) srv.timeout(req, 0);
     if (url.pathname === "/api/health") return json({ ok: true, herdr: poller.snapshot.ok, commit: process.env.HERDR_POCKET_COMMIT || undefined });
     if (url.pathname === "/api/health/browser") {
       if (!BROWSER) return fail(404, "Browser nicht eingerichtet");
@@ -1324,6 +1330,7 @@ export const server = Bun.serve({
     // WebSockets der Dev-Server (Vite-HMR verbindet sich auf "/"): alles außer /ws und /browser
     const toDev = !!cport && (isUpgrade(req) ? url.pathname !== "/ws" && subPath(url.pathname) === null : !(await isAppPath(url.pathname)));
     if (pv || toDev) {
+      if (toDev) srv.timeout(req, 0);
       const target = await previewOf(pv ? pv.port : cport!);
       if (!target) return pv ? fail(404, "Kein Dev-Server auf diesem Port") : fail(404, "Nicht gefunden");
       if (pv && pv.rest === null) return new Response(null, { status: 308, headers: { location: url.pathname + "/" + url.search } });
