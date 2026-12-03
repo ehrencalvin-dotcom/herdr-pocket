@@ -2924,7 +2924,8 @@
     return job;
   }
   // Zurück in die App mit offenem Chat: der gilt jetzt als gesehen
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.agent) renderAll(); });
+  // Zurück aus dem Hintergrund: offenen Chat nachladen, im Hintergrund kamen evtl. keine Nachrichten an
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.agent) { renderAll(); loadFeed(state.agent); } });
   addEventListener("resize", () => {
     if (isDesk()) app.dataset.mview = "main";
     else if (isListTab(state.tab)) app.dataset.mview = state.agent || state.shell ? "main" : "list";
@@ -2965,7 +2966,15 @@
       }
     }
   }
-  API.connect(onMessage, online => { wsOnline = online; renderConn(); if (online) loadUpd(); });
+  // Nach einer Trennung fehlen die feed- und activity-Nachrichten dazwischen: offenen Chat und Zeitleiste neu holen
+  let wsSeen = false;
+  API.connect(onMessage, online => {
+    wsOnline = online; renderConn();
+    if (!online) return;
+    loadUpd();
+    if (wsSeen) { if (state.agent) loadFeed(state.agent); loadActivity(); }
+    wsSeen = true;
+  });
   API.get("/api/settings").then(s => { settings = s; showName(s.name); }).catch(() => {});
   loadActivity();
   loadBrief();

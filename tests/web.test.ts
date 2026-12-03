@@ -122,8 +122,10 @@ afterAll(() => srv.stop(true));
 class FakeWS {
   static last: FakeWS | null = null;
   static refuse = false;
+  static count = 0;
   readyState = 0; onopen: any; onmessage: any; onclose: any;
   constructor() {
+    FakeWS.count++;
     FakeWS.last = this;
     setTimeout(() => { if (FakeWS.refuse) { this.readyState = 3; this.onclose?.(); } else { this.readyState = 1; this.onopen?.(); } }, 5);
   }
@@ -3151,4 +3153,33 @@ test("PR-Link nur mit http(s)-Adresse", async () => {
     expect(row.getAttribute("href")).toBeNull();
     await w.happyDOM.abort(); w.close();
   } finally { GIT.pr.url = keep; }
+});
+
+test("WebSocket: Neuversuch und Rückkehr in die App öffnen nur eine Verbindung", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.count = 0;
+  FakeWS.last!.close();
+  // Rückkehr in die App vor dem geplanten Neuversuch
+  d.dispatchEvent(new w.Event("visibilitychange"));
+  await tick(30);
+  expect(FakeWS.count).toBe(1);
+  const cur = FakeWS.last!;
+  await tick(1200);
+  expect(FakeWS.count).toBe(1);
+  expect(FakeWS.last).toBe(cur);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Neu verbunden: offener Chat und Zeitleiste werden nachgeladen", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  calls.length = 0;
+  FakeWS.last!.close();
+  await tick(1150);
+  expect(calls.some(c => c.p === "/api/agents/w1:p2/feed")).toBe(true);
+  expect(calls.some(c => c.p === "/api/activity")).toBe(true);
+  await w.happyDOM.abort(); w.close();
 });
