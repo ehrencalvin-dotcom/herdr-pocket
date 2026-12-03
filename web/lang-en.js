@@ -1024,6 +1024,7 @@ window.I18N_EN = {
 "Zu kurz, nichts aufgenommen": "Too short, nothing recorded",
 "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal": "Too many failed attempts, please try again in 15 minutes",
 "Zu viele Fehlversuche, bitte kurz warten": "Too many failed attempts, please wait a moment",
+"Zu {datei}: ": "On {datei}: ",
 "Zum Diktieren das Mikrofon der Tastatur nehmen": "Use the keyboard microphone to dictate",
 "Zur App": "Go to the app",
 "Zur Minute": "At minute",

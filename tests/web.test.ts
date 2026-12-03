@@ -42,6 +42,8 @@ beforeAll(() => {
       if (u.pathname.startsWith("/api/setup")) { const r = setupApi(req.method, u.pathname, body); if (r) return J(r); }
       if (u.pathname === "/api/browser/power") { const r = browserApi(req.method, body); if (r) return J(r); }
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
+      if (u.pathname.endsWith("/prompt") && promptDelay) await new Promise(r => setTimeout(r, promptDelay));
+      if ((u.pathname.endsWith("/file") || u.pathname.endsWith("/image")) && uploadDelay) await new Promise(r => setTimeout(r, uploadDelay));
       if (u.pathname === "/api/update") return J(UPD);
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
       if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
@@ -65,6 +67,7 @@ beforeAll(() => {
       }
       if (u.pathname === "/api/brief") return J(BRIEF);
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
+      if (u.pathname.endsWith("/changes")) return J({ changes: [{ f: "/home/alex/src/idlegame/a.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], add: 1, del: 1 }] });
       if (u.pathname.endsWith("/git")) return J(GIT);
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
@@ -139,6 +142,8 @@ const TG_GROUPS = [{ id: "-1", title: "Allgemein" }, { id: "-2", title: "Mails" 
 const JOBS = [{ id: "j1", name: "Morgen-Briefing", cwd: "/home/alex/src/idlegame", prompt: "Mails sichten", cron: "0 7 * * 1-5", model: "sonnet", effort: "medium", telegram: true, email: "", enabled: true, created: 1, when: "werktags 07:00", next: Date.now() + 3600_000, running: null, last: { at: Date.now() - 86400_000, ok: true, ms: 42_000, cost: 0.31, text: "3 neue Mails, nichts Dringendes." } }];
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
+let promptDelay = 0;
+let uploadDelay = 0;
 let totpSvg = '<svg id="qr"></svg>';
 let bkCheckOverride: any = null;
 let lastQuery = "";
@@ -3181,5 +3186,100 @@ test("Neu verbunden: offener Chat und Zeitleiste werden nachgeladen", async () =
   await tick(1150);
   expect(calls.some(c => c.p === "/api/agents/w1:p2/feed")).toBe(true);
   expect(calls.some(c => c.p === "/api/activity")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
+// ---------- Senden ----------
+test("Senden: Doppeltipp schickt einmal, Weitergetipptes bleibt, Fehler bringt den Text zurück", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  promptDelay = 150;
+  try {
+    ta.value = "Eins";
+    calls.length = 0;
+    (d.querySelector("[data-send]") as any).click();
+    (d.querySelector("[data-send]") as any).click();
+    await tick(20);
+    // Feld ist sofort leer, Tippen während der Anfrage
+    expect(ta.value).toBe("");
+    ta.value = "Zwei";
+    await tick(250);
+    expect(calls.filter(c => c.p === "/api/agents/w1:p2/prompt").length).toBe(1);
+    expect(ta.value).toBe("Zwei");
+  } finally { promptDelay = 0; }
+  blockSend = true;
+  try {
+    ta.value = "Drei";
+    (d.querySelector("[data-send]") as any).click();
+    await tick(150);
+    expect(ta.value).toBe("Drei");
+  } finally { blockSend = false; }
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Senden während eines Uploads geht an den Agent, der beim Tippen offen war", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  ta.value = "";
+  uploadDelay = 200;
+  try {
+    const inp = d.getElementById("photoInput") as any;
+    const file = new (w as any).File([new Uint8Array([1, 2, 3])], "plan.pdf", { type: "application/pdf" });
+    Object.defineProperty(inp, "files", { value: [file], configurable: true });
+    inp.dispatchEvent(new (w as any).Event("change", { bubbles: true }));
+    ta.value += "für B"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
+    calls.length = 0;
+    (d.querySelector("[data-send]") as any).click();
+    await tick(30);
+    // Wechsel zum anderen Agent, dort steht schon ein Entwurf
+    (d.querySelector('#listBody [data-agent="w1:p1"]') as any).click();
+    await tick(60);
+    const ta2 = d.getElementById("msg") as any;
+    ta2.value = "Entwurf A"; ta2.dispatchEvent(new w.Event("input", { bubbles: true }));
+    await tick(300);
+    const sent = calls.filter(c => c.p.endsWith("/prompt"));
+    expect(sent.length).toBe(1);
+    expect(sent[0].p).toBe("/api/agents/w1:p2/prompt");
+    expect(sent[0].body.text).toContain("für B");
+    expect(sent[0].body.text).toContain("Rechnung_März.pdf");
+    expect((d.getElementById("msg") as any).value).toBe("Entwurf A");
+  } finally { uploadDelay = 0; }
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Kommentieren am Diff hängt an den Entwurf an", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  ta.value = "Vorher"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(150);
+  const b = d.querySelector("[data-comment]") as any;
+  b.click();
+  await tick(30);
+  const v = (d.getElementById("msg") as any).value;
+  expect(v.startsWith("Vorher\n\nZu ")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Terminal: mehrfaches Umschalten startet keine weiteren Abfrageschleifen", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  for (let i = 0; i < 4; i++) { (d.querySelector('[data-view="term"]') as any).click(); await tick(2); }
+  calls.length = 0;
+  await tick(2100);
+  const n = calls.filter(c => c.p === "/api/panes/w1:p2/screen").length;
+  expect(n).toBeGreaterThan(0);
+  expect(n).toBeLessThanOrEqual(3);
   await w.happyDOM.abort(); w.close();
 });

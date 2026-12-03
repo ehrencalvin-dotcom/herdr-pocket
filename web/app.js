@@ -1940,19 +1940,23 @@
     try { activity = (await API.get("/api/activity")).entries; } catch (_) {}
     renderSide(); if (state.tab === "activity") renderMain();
   }
-  let screenTimer = null;
+  // Genau eine Abfrageschleife: jeder Aufruf startet eine neue Generation, ältere Läufe enden nach ihrem await
+  let screenTimer = null, screenGen = 0;
   async function pollScreen() {
     clearTimeout(screenTimer);
+    const gen = ++screenGen;
     const id = state.shell || (state.view === "term" ? state.agent : null);
     if (!id || document.visibilityState !== "visible") { screenTimer = setTimeout(pollScreen, 1500); return; }
     try {
       const r = await API.get("/api/panes/" + encodeURIComponent(id) + "/screen?source=" + (state.shell ? "recent" : "visible"));
+      if (gen !== screenGen) return;
       if (screens[id] !== r.text) {
         screens[id] = r.text;
         const t = $("#term");
         if (t && (state.shell === id || state.agent === id)) { t.textContent = r.text; scrollTerm(); }
       }
     } catch (_) {}
+    if (gen !== screenGen) return;
     screenTimer = setTimeout(pollScreen, 1000);
   }
   // Rechte Spalte (breite Bildschirme): Zeitleiste oder Kosten
@@ -2146,38 +2150,67 @@
     // Neuen Stand holen: bei Teilfragen kommt sofort die nächste Frage, ohne Statuswechsel
     refreshState(); loadFeed(id);
   }
+  // Senden: Ziel (Agent oder Shell) gilt ab dem Tippen auf Senden, auch wenn man danach woanders hinwechselt.
+  // Der Text wird nach dem Warten auf Sprachnachricht und Anhänge übernommen und das Feld sofort geleert; was man
+  // während der Anfrage weitertippt, bleibt stehen. Geht das Senden schief, kommt der Text zurück. Kein Doppelversand.
+  let sending = false;
+  const keyNow = () => (state.shell ? "s:" + state.shell : state.agent);
+  function markSending(on) { document.querySelectorAll("[data-send]").forEach(b => { b.disabled = on; b.setAttribute("aria-busy", String(on)); }); }
+  // Eingabe des Ziels: das offene Feld, wenn es noch zu ihm gehört, sonst der gemerkte Entwurf
+  const readDraft = key => { const ta = $("#msg"); return ta && keyNow() === key ? ta.value : drafts[key] || ""; };
+  function writeDraft(key, v) {
+    const ta = $("#msg");
+    if (ta && keyNow() === key) { ta.value = v; autoGrow(ta); }
+    if (v) drafts[key] = v; else delete drafts[key];
+    store.set("drafts", drafts);
+  }
   async function send() {
-    if (!$("#msg")) return;
-    const key = state.shell ? "s:" + state.shell : state.agent;
-    // Senden während einer Sprachnachricht: Aufnahme beenden, auf den Text warten und dann alles zusammen schicken
-    const job = voice && voice.key === key ? (voice.stop(), voice.done) : voiceBusy && voiceJob ? voiceJob : null;
-    if (job) { toast("Sprachnachricht wird umgewandelt …"); if (!(await job) || state.agent !== key) return; }
-    const ta = $("#msg"); if (!ta) return;
-    if (uploading[key] && uploading[key].length) { toast("Anhang lädt noch …"); await Promise.all(uploading[key]); }
-    const v = withPaths(key, ta.value.trim()); if (!v) { ta.focus(); return; }
+    if (sending || !$("#msg")) return;
+    const key = keyNow(), shell = state.shell, agent = shell ? null : state.agent;
+    if (!key) return;
+    sending = true; markSending(true);
+    let raw = null;
     try {
-      const auth = !state.shell && (feeds[state.agent] || {}).auth;
-      if (state.shell) { await API.post("/api/panes/" + enc(state.shell) + "/line", { text: v }); }
+      // Senden während einer Sprachnachricht: Aufnahme beenden, auf den Text warten und dann alles zusammen schicken
+      const job = voice && voice.key === key ? (voice.stop(), voice.done) : voiceBusy && voiceJob ? voiceJob : null;
+      if (job) { toast("Sprachnachricht wird umgewandelt …"); if (!(await job)) return; }
+      if (uploading[key] && uploading[key].length) { toast("Anhang lädt noch …"); await Promise.all(uploading[key]); }
+      const text = readDraft(key);
+      const v = withPaths(key, text.trim());
+      if (!v) { const ta = $("#msg"); if (ta && keyNow() === key) ta.focus(); return; }
+      const a = agent && byId(agent);
+      if (a && a.status === "blocked" && (a.dialog || {}).freeText) {
+        const seen = dialogSeen[agent];
+        if (!seen || Date.now() - seen.at < SETTLE_MS) { toast("Neue Frage, bitte erst lesen"); return; }
+      }
+      raw = text; writeDraft(key, ""); closeSlash();
+      const auth = agent && (feeds[agent] || {}).auth;
+      if (shell) { await API.post("/api/panes/" + enc(shell) + "/line", { text: v }); }
       else if (auth && auth.paste) {
         // MCP-Anmeldung wartet auf die Adresse aus dem Browser: direkt dorthin, nicht in die Warteschlange
-        const id = state.agent;
-        await API.post("/api/agents/" + enc(id) + "/auth", { text: v });
-        toast("Adresse an die Anmeldung geschickt"); setTimeout(() => loadFeed(id), 1500);
+        await API.post("/api/agents/" + enc(agent) + "/auth", { text: v });
+        toast("Adresse an die Anmeldung geschickt"); setTimeout(() => loadFeed(agent), 1500);
       }
-      else if ((byId(state.agent) || {}).status === "blocked" && (byId(state.agent).dialog || {}).freeText) {
-        const d = byId(state.agent).dialog, seen = dialogSeen[state.agent];
-        if (!seen || Date.now() - seen.at < SETTLE_MS) { toast("Neue Frage, bitte erst lesen"); return; }
-        await API.post("/api/agents/" + enc(state.agent) + "/answer", { hash: d.hash, text: v });
+      else if (a && a.status === "blocked" && (a.dialog || {}).freeText) {
+        await API.post("/api/agents/" + enc(agent) + "/answer", { hash: a.dialog.hash, text: v });
         toast("Antwort gesendet"); setTimeout(refreshState, 600);
       } else {
-        const r = await API.post("/api/agents/" + enc(state.agent) + "/prompt", { text: v });
+        const r = await API.post("/api/agents/" + enc(agent) + "/prompt", { text: v });
         toast(r.queued ? "In der Warteschlange" : "Gesendet");
         // Slash-Befehle öffnen oft ein Menü im Terminal: gleich nachsehen
-        if (v.startsWith("/")) { const id = state.agent; setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }
+        if (v.startsWith("/")) { setTimeout(() => loadFeed(agent), 700); setTimeout(() => loadFeed(agent), 2000); }
       }
-      ta.value = ""; closeSlash(); delete drafts[key]; store.set("drafts", drafts); delete imgs[key]; store.set("imgs", imgs); autoGrow(ta);
+      // Gesendete Anhänge vergessen, inzwischen neu angehängte bleiben
+      const m = imgs[key];
+      if (m) { raw.replace(/\[(?:Bild|Datei) (\d+)\]/g, (_, n) => { delete m[n]; return ""; }); if (!Object.keys(m).length) delete imgs[key]; store.set("imgs", imgs); }
+      raw = null;
       if (optUndo && optUndo.key === key) { optUndo = null; renderMain(); }
     } catch (e) { toast(e.message); }
+    finally {
+      // Nicht gesendet: Text zurück, davor, was inzwischen dazugekommen ist, dahinter
+      if (raw !== null) { const now = readDraft(key); writeDraft(key, now.trim() ? raw.replace(/\s*$/, "") + "\n\n" + now : raw); }
+      sending = false; markSending(false);
+    }
   }
   async function optimizeMsg() {
     const ta = $("#msg"), key = state.agent, a = byId(key);
@@ -2582,7 +2615,16 @@
       else toast("Kontext: " + a.ctx + " % belegt");
       return;
     }
-    if (t.dataset.comment) { state.view = "chat"; renderMain(); const ta = $("#msg"); ta.value = "Zu " + t.dataset.comment + ": "; ta.focus(); return; }
+    if (t.dataset.comment) {
+      // An den Entwurf anhängen statt ihn zu ersetzen
+      const key = state.agent; state.view = "chat"; renderMain();
+      const ta = $("#msg"); if (!ta || !key) return;
+      const pre = I18N.t("Zu {datei}: ", { datei: t.dataset.comment });
+      ta.value = ta.value.trim() ? ta.value.replace(/\s*$/, "") + "\n\n" + pre : pre;
+      drafts[key] = ta.value; store.set("drafts", drafts); autoGrow(ta);
+      ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (_) {}
+      return;
+    }
     if (t.dataset.qnow != null) { act(() => API.post("/api/agents/" + enc(state.agent) + "/queue/" + enc(t.dataset.qnow) + "/send"), "Sofort gesendet"); return; }
     if (t.dataset.qdel != null) { act(() => API.del("/api/agents/" + enc(state.agent) + "/queue/" + enc(t.dataset.qdel))); return; }
     if (t.dataset.key && CAPPED.test(t.dataset.key) && armed !== t.dataset.key) {
