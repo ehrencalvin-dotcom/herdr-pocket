@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Ende-zu-Ende: install.sh richtet herdr-pocket mit Docker Compose ein (lokale Registry statt GHCR), dann
-# Gesundheit, herdr, Neustart der App über ctl ohne Verlust der Sitzungen, Update über ctl, Neustart aller
-# Dienste, zweiter Lauf ohne Änderung, Abwählen wirkt. Ohne sudo.
+# Gesundheit, herdr, Zeitzone, Log-Rotation, Healthchecks, Token für cloudflared, Neustart der App über ctl ohne
+# Verlust der Sitzungen, Update über ctl, Neustart aller Dienste, zweiter Lauf ohne Änderung und ohne Neustart von
+# herdr, Abwählen wirkt (auch ohne jq auf dem Host). Ohne sudo.
 # Umgebung: E2E_PORT (7695), E2E_BROWSER (n), E2E_CLAUDE (j), KEEP=1 lässt alles stehen.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -53,7 +54,7 @@ USAGE=n
 GH=j
 SEARCH=j
 C
-inst() { PATH="$T/bin:$PATH" POCKET_HOME="$H" POCKET_PROJECT="$P" POCKET_IMAGE="$IMG" POCKET_TAG="$TAGV" bash "$REPO/install.sh" --yes; }
+inst() { PATH="${EXTRA_PATH:-}$T/bin:$PATH" POCKET_HOME="$H" POCKET_PROJECT="$P" POCKET_IMAGE="$IMG" POCKET_TAG="$TAGV" bash "$REPO/install.sh" --yes; }
 TAGV="sha-$COMMIT"   # später leer: install.sh behält dann den Tag aus .env (nach einem Update)
 
 inst > "$T/i1.log" 2>&1; c=$?
@@ -64,6 +65,20 @@ check "Health nennt den Commit" bash -c "curl -fsS http://127.0.0.1:$PORT/api/he
 in_herdr() { dc exec -T herdr pocket-entry shell -c "$1" 2>/dev/null; }
 herdr_running() { in_herdr 'herdr status server' | grep -qi running; }
 check "herdr läuft" herdr_running
+check "Zeitzone des Hosts in herdr" test "$(in_herdr 'echo $TZ')" = "$(sed -n 's/^TZ=//p' "$D/.env")"
+logcfg() { docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}}' "$(dc ps -q "$1")"; }
+for svc in herdr app ctl; do check "Log-Rotation für $svc" test "$(logcfg $svc)" = "json-file 10m"; done
+check "Compose-Dateien kommen aus dem Image" grep -q "aus dem Image" "$T/i1.log"
+healthy() { for _ in $(seq 1 "$2"); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q "$1")" 2>/dev/null)" = healthy ] && return 0; sleep 2; done; return 1; }
+check "ctl wird gesund (Healthcheck)" healthy ctl 90
+check "herdr wird gesund (Healthcheck)" healthy herdr 90
+# cloudflared läuft als Benutzer des Hosts und kann das Token (600) lesen; ein ungültiges Token muss als solches scheitern
+u=$(dc --profile cloudflare config --format json 2>/dev/null | jq -r .services.cloudflared.user)
+check "cloudflared als Benutzer des Hosts" test "$u" = "$(id -u):$(id -g)"
+cfimg=$(dc --profile cloudflare config --format json 2>/dev/null | jq -r .services.cloudflared.image)
+printf 'kein-gueltiges-token' > "$T/cf.token"; chmod 600 "$T/cf.token"
+cfout=$(timeout 60 docker run --rm --user "$u" -v "$T/cf.token:/token:ro" "$cfimg" tunnel --no-autoupdate run --token-file /token 2>&1)
+check "cloudflared kann das Token lesen" bash -c '[ -n "$1" ] && ! grep -qi "permission denied" <<< "$1"' _ "$cfout"
 check "Antwortknöpfe-Regel eingerichtet" grep -qF "herdr-pocket:antworten:start" "$H/.claude/CLAUDE.md"
 if [ "${E2E_BROWSER:-n}" = j ]; then
   cdp() { for _ in $(seq 1 120); do curl -fsS -m 3 http://127.0.0.1:9222/json/version 2>/dev/null | grep -q Browser && return 0; sleep 2; done; return 1; }
@@ -126,7 +141,9 @@ check "nach Neustart aller Dienste gesund" wait_health 90
 # Zweiter Lauf ändert nichts an der Konfiguration
 conf_sums() { (cd "$D" && sha256sum .env app.env compose*.yaml ctl.sh 2>/dev/null); }
 before=$(conf_sums)
+h2=$(started herdr)
 inst > "$T/i2.log" 2>&1; c=$?
+check "zweiter Lauf lässt herdr laufen (Sitzungen bleiben)" test "$(started herdr)" = "$h2"
 check "zweiter Lauf endet mit 0" test $c = 0; [ $c = 0 ] || tail -20 "$T/i2.log"
 check "zweiter Lauf ändert .env und Compose nicht" test "$before" = "$(conf_sums)"
 
@@ -134,7 +151,9 @@ check "zweiter Lauf ändert .env und Compose nicht" test "$before" = "$(conf_sum
 # opencode in der App abgeschaltet (features.json): der Assistent übernimmt das als Vorgabe und dreht es nicht zurück
 sed -i 's/^ANSWERS=j/ANSWERS=n/' "$S/install.conf"
 jq '.kinds -= ["opencode"]' "$S/features.json" > "$T/f.json" && cp "$T/f.json" "$S/features.json"
-inst > "$T/i3.log" 2>&1
+# dieser Lauf ohne jq auf dem Host: install.sh nimmt dann das jq im Image
+mkdir -p "$T/nojq"; printf '#!/bin/sh\nexit 127\n' > "$T/nojq/jq"; chmod +x "$T/nojq/jq"
+EXTRA_PATH="$T/nojq:" inst > "$T/i3.log" 2>&1
 check "Antwortknöpfe abgewählt: Regel weg" bash -c "! grep -qF 'herdr-pocket:antworten:start' '$H/.claude/CLAUDE.md'"
 check "App-Schalter bleibt: opencode aus" bash -c "jq -e '.kinds | index(\"opencode\") == null' '$S/features.json' >/dev/null"
 check "App-Schalter in install.conf übernommen" grep -qx 'AG_OPENCODE=n' "$S/install.conf"

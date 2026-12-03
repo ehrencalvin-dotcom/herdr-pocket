@@ -20,7 +20,7 @@ RUN apt-get update -qq \
       ca-certificates curl git jq ripgrep sqlite3 iproute2 openssh-client python3 bubblewrap age tini \
       unzip xz-utils less procps tzdata util-linux bash-completion nano \
  && rm -rf /var/lib/apt/lists/* \
- && userdel -r ubuntu 2>/dev/null || true
+ && { userdel -r ubuntu 2>/dev/null || true; }
 
 # Node (für Codex, opencode und npx), Bun, herdr, gh, uv: feste Versionen
 RUN set -eu; \
@@ -45,8 +45,12 @@ COPY install ./install
 COPY docker/entrypoint.sh /usr/local/bin/pocket-entry
 COPY docker/codex-wrapper.sh /usr/local/bin/codex.wrapper
 COPY docker/pocket-setup.sh /usr/local/bin/pocket-setup
+# Compose-Dateien und ctl.sh: install.sh und ctl holen sie aus dem Image, nicht aus einem Checkout im Heimatordner
+COPY docker/compose.yaml docker/compose.dev.yaml docker/compose.docker.yaml docker/ctl.sh ./docker/
 RUN mv /usr/local/bin/codex /usr/local/bin/codex.real && mv /usr/local/bin/codex.wrapper /usr/local/bin/codex && chmod 755 /usr/local/bin/codex
-RUN chmod 755 /usr/local/bin/pocket-entry /usr/local/bin/pocket-setup /opt/herdr-pocket/bin/* 2>/dev/null || true
+RUN chmod 755 /usr/local/bin/pocket-entry /usr/local/bin/pocket-setup \
+ && find /opt/herdr-pocket/bin -type f -exec chmod 755 {} + \
+ && chmod 644 /opt/herdr-pocket/docker/*
 ENV HERDR_POCKET_COMMIT=${HERDR_POCKET_COMMIT}
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/pocket-entry"]

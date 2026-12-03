@@ -11,15 +11,23 @@ echo "$*" >> "$FAKE_LOG"
 # Neustart der App beendet die App: ihr Ergebnis muss vorher dastehen
 case "$*" in *"up -d"*|*"restart app"*) [ -f "$CTL_DIR/result.json" ] && echo "ergebnis-vorher" >> "$FAKE_LOG" ;; esac
 case "$*" in *"$FAKE_FAIL"*) [ -n "$FAKE_FAIL" ] && exit 1 ;; esac
+# Antworten für Abfragen: Container der App, Image-ID, Zustand, Image-Liste, Dateien im Image
+case "$*" in
+  *" ps -q "*) echo "cid-${*##* }" ;;
+  "inspect -f {{.Image}} "*) echo "sha256:${FAKE_IMG_ID:-0000000000aa}ffff" ;;
+  "inspect -f {{.State.Status}}"*) echo "${FAKE_STATE:-running 0 healthy}" ;;
+  "image ls "*) printf '%s\n' "${FAKE_IMAGES:-}" ;;
+  "run --rm --network none --entrypoint tar "*) [ -n "${FAKE_FILES:-}" ] && tar -cf - -C "$FAKE_FILES" . ;;
+esac
 exit 0
 X
 chmod +x "$T/bin/docker"
 # Rechnerarchitektur fälschen: Chrome gibt es nur auf x86_64
 printf '#!/bin/sh\necho "${FAKE_ARCH:-x86_64}"\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
-export PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FAKE_FAIL="" CTL_DIR="$T/ctl" POCKET_DIR="$T/pocket" COMPOSE_PROJECT_NAME=testpocket
+export PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FAKE_FAIL="" CTL_DIR="$T/ctl" POCKET_DIR="$T/pocket" COMPOSE_PROJECT_NAME=testpocket CTL_HEALTH_WAIT=3
 FAIL=0
 check() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FEHL $name"; FAIL=1; fi; }
-reset() { : > "$T/log"; rm -f "$T/ctl/"*; printf 'POCKET_TAG=sha-1111111\nPORT=7683\nCOMPOSE_PROFILES=cloudflare\nBROWSER_IMAGE=lscr.io/linuxserver/chrome:158.0-ls141\n' > "$T/pocket/.env"; : > "$T/pocket/compose.yaml"; FAKE_FAIL=""; export FAKE_ARCH=x86_64; }
+reset() { : > "$T/log"; rm -f "$T/ctl/"*; printf 'POCKET_IMAGE=ghcr.io/x/herdr-pocket\nPOCKET_TAG=sha-1111111\nPORT=7683\nCOMPOSE_PROFILES=cloudflare\nBROWSER_IMAGE=lscr.io/linuxserver/chrome:158.0-ls141\n' > "$T/pocket/.env"; : > "$T/pocket/compose.yaml"; FAKE_FAIL=""; export FAKE_ARCH=x86_64 FAKE_STATE="running 0 healthy" FAKE_IMAGES="" FAKE_FILES="" FAKE_IMG_ID=0000000000aa; }
 req() { printf '%s' "$1" > "$T/ctl/request.json"; ${CTL_SHELL:-sh} "$CTL" --once >/dev/null 2>&1; }
 res() { cat "$T/ctl/result.json" 2>/dev/null; }
 logged() { grep -qF -- "$1" "$T/log"; }
@@ -127,6 +135,54 @@ check "browser-off: letztes Profil weg" grep -qx 'COMPOSE_PROFILES=' "$T/pocket/
 
 reset; sed -i '/^COMPOSE_PROFILES=/d' "$T/pocket/.env"; req '{"id":"b1b2c3e4","cmd":"browser-on"}'
 check "browser-on ohne Profilzeile legt sie an" grep -qx 'COMPOSE_PROFILES=browser' "$T/pocket/.env"
+
+# Rückweg über die Image-ID: vor dem Pull als previous merken, bei kranker App den alten Tag auf diese ID zurücksetzen
+reset; req '{"id":"c1b2c3d4","cmd":"update-app","tag":"latest"}'
+check "update-app merkt die laufende Image-ID als previous" logged "tag sha256:0000000000aaffff ghcr.io/x/herdr-pocket:previous"
+check "update-app gesund: Tag bleibt neu" grep -qx 'POCKET_TAG=latest' "$T/pocket/.env"
+check "update-app gesund: kein Rückweg" bash -c "! grep -q 'tag sha256:0000000000aaffff ghcr.io/x/herdr-pocket:sha-1111111' '$T/log'"
+
+reset; FAKE_STATE="running 0 unhealthy"; req '{"id":"c1b2c3d5","cmd":"update-app","tag":"latest"}'
+check "unhealthy: alter Tag zurück" grep -qx 'POCKET_TAG=sha-1111111' "$T/pocket/.env"
+check "unhealthy: alter Tag zeigt wieder auf die alte ID" logged "tag sha256:0000000000aaffff ghcr.io/x/herdr-pocket:sha-1111111"
+check "unhealthy: App mit altem Stand gestartet" test "$(grep -c 'up -d --no-deps app' "$T/log")" = 2
+check "unhealthy: Ergebnis false" has '"ok":false'
+
+reset; FAKE_STATE="restarting 3 starting"; req '{"id":"c1b2c3d6","cmd":"update-app","tag":"latest"}'
+check "Neustart in Schleife: alter Tag zurück" grep -qx 'POCKET_TAG=sha-1111111' "$T/pocket/.env"
+
+reset; FAKE_STATE="running 0 starting"; req '{"id":"c1b2c3d7","cmd":"update-app","tag":"latest"}'
+check "Healthcheck noch offen, Container läuft: bleibt neu" grep -qx 'POCKET_TAG=latest' "$T/pocket/.env"
+
+reset; sed -i 's#^POCKET_IMAGE=.*#POCKET_IMAGE=evil;rm#' "$T/pocket/.env"; req '{"id":"c1b2c3d8","cmd":"update-app","tag":"latest"}'
+check "ungültiges App-Image ohne docker" nolog
+check "ungültiges App-Image abgelehnt" has '"ok":false'
+
+# Aufräumen: behalten werden das vorige (laufende App vor dem Update) und das, mit dem app und herdr laufen
+reset; FAKE_IMAGES="$(printf 'ghcr.io/x/herdr-pocket:latest 0000000000aa\nghcr.io/x/herdr-pocket:sha-0ld0000 bbbbbbbbbbbb\nghcr.io/x/herdr-pocket:<none> cccccccccccc')"
+req '{"id":"c1b2c3d9","cmd":"update-app","tag":"latest"}'
+check "Aufräumen löscht altes Image" logged "image rm ghcr.io/x/herdr-pocket:sha-0ld0000"
+check "Aufräumen löscht Image ohne Tag über die ID" logged "image rm cccccccccccc"
+check "Aufräumen behält das laufende" bash -c "! grep -q 'image rm ghcr.io/x/herdr-pocket:latest' '$T/log'"
+
+reset; FAKE_STATE="running 0 unhealthy"; FAKE_IMAGES="ghcr.io/x/herdr-pocket:sha-0ld0000 bbbbbbbbbbbb"; req '{"id":"c1b2c3e6","cmd":"update-app","tag":"latest"}'
+check "kein Aufräumen nach Rückweg" bash -c "! grep -q 'image rm' '$T/log'"
+
+# Compose-Dateien und ctl.sh aus dem neuen Image
+reset; mkdir -p "$T/files"; echo "neu-compose" > "$T/files/compose.yaml"; echo "# neu-ctl" > "$T/files/ctl.sh"; FAKE_FILES="$T/files"
+req '{"id":"c1b2c3e7","cmd":"update-app","tag":"latest"}'
+check "update-app übernimmt compose.yaml aus dem Image" grep -qx 'neu-compose' "$T/pocket/compose.yaml"
+check "update-app übernimmt ctl.sh aus dem Image" grep -qx '# neu-ctl' "$T/pocket/ctl.sh"
+check "keine Reste der Dateien" bash -c "! ls -d '$T'/pocket/.files.* 2>/dev/null"
+reset; mkdir -p "$T/leer"; FAKE_FILES="$T/leer"; req '{"id":"c1b2c3e8","cmd":"update-app","tag":"latest"}'
+check "Image ohne Dateien: compose.yaml bleibt" test -e "$T/pocket/compose.yaml"
+
+# SIGTERM: die Schleife endet ohne SIGKILL
+reset; ${CTL_SHELL:-sh} "$CTL" >/dev/null 2>&1 & pid=$!
+sleep 1; kill -TERM "$pid"; ended=1
+for _ in 1 2 3 4 5 6; do kill -0 "$pid" 2>/dev/null || { ended=0; break; }; sleep 1; done
+check "SIGTERM beendet die Schleife" test $ended = 0
+kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 
 reset; ${CTL_SHELL:-sh} "$CTL" --once >/dev/null 2>&1
 check "alive wird geschrieben" test -f "$T/ctl/alive"

@@ -1,22 +1,39 @@
-# herdr-pocket mit Docker Compose. install.sh legt diese Datei mit .env und app.env in
+# herdr-pocket mit Docker Compose. install.sh legt diese Datei (aus dem Image) mit .env und app.env in
 # ~/.config/herdr-app/docker ab; von Hand ändern nur, wenn man weiß, was man tut (install.sh überschreibt sie).
 #   herdr:   Sitzungsserver mit allen Agents (Werkzeuge aus dem Image, Claude Code im Heimatordner)
-#   app:     Webserver, teilt Netz und Heimatordner mit herdr; ein App-Update lässt die Sitzungen laufen. Prozessraum des
-#            Hosts (pid: host), damit die App die Agent-Prozesse sieht (Vorschau, Neustart), ohne an herdr zu hängen
+#   app:     Webserver, teilt Netz und Heimatordner mit herdr; ein App-Update lässt die Sitzungen laufen
 #   ctl:     einziger Dienst mit dem Docker-Socket, führt nur feste Befehle aus (Update, Neustarts)
 #   browser: Chrome für die Agents (Profil browser), cloudflared: Tunnel (Profil cloudflare)
+#
+# Grenzen: Die Container verpacken die App, sie sind keine Sandbox. herdr und app laufen als der Benutzer des Hosts
+# mit seinem Heimatordner (lesen und schreiben) und dem Netz des Hosts. Ein Agent kann also alles, was dieser
+# Benutzer kann, auch Dateien wie ~/.ssh/authorized_keys oder ~/.bashrc ändern. Schreibgeschützt sind nur die
+# Dateien, die ctl (Docker-Socket) und der Browser (root) ausführen; das verhindert den direkten Weg zu root.
+x-log: &log
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-pocket: &pocket
   image: ${POCKET_IMAGE}:${POCKET_TAG}
   network_mode: host
   restart: unless-stopped
+  logging: *log
   env_file: [app.env]
   environment:
     POCKET_UID: ${POCKET_UID}
     POCKET_GID: ${POCKET_GID}
     POCKET_HOME: ${POCKET_HOME}
+    TZ: ${TZ:-UTC}
+  # Der Einstieg läuft kurz als root (Benutzer anlegen, dann setpriv auf die UID des Hosts); danach hat kein Prozess
+  # mehr Capabilities, und no-new-privileges verhindert, dass ein setuid-Programm sie zurückholt
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+  security_opt: ["no-new-privileges:true"]
   volumes:
     - ${POCKET_HOME}:${POCKET_HOME}
-    # Schreibschutz für alles, was ctl (Docker-Socket) oder der Browser (root) ausführt: sonst hätten Agents Root auf dem Host
+    # Schreibschutz für alles, was ctl (Docker-Socket) oder der Browser (root) ausführt
     - ${POCKET_DIR}:${POCKET_DIR}:ro
     - ${BROWSER_DIR}/custom-services:${BROWSER_DIR}/custom-services:ro
 
@@ -25,10 +42,19 @@ services:
     <<: *pocket
     command: ["herdr"]
     stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "pocket-entry shell -c 'herdr status server' 2>/dev/null | grep -qi running"]
+      interval: 60s
+      timeout: 20s
+      # beim ersten Start lädt die Einrichtung Claude Code herunter
+      start_period: 10m
 
   app:
     <<: *pocket
     command: ["app"]
+    # Prozessraum des Hosts: die App liest /proc/<pid>/cwd der Agent-Prozesse und Dev-Server (Vorschau, Neustart),
+    # ohne an den Lebenszyklus von herdr gebunden zu sein. Sie sieht damit alle Prozesse des Hosts und kann denen
+    # des eigenen Benutzers Signale schicken (das kann der Benutzer ohnehin)
     pid: host
     depends_on: [herdr]
     healthcheck:
@@ -38,9 +64,15 @@ services:
       start_period: 30s
 
   ctl:
-    image: docker:27-cli
+    image: docker:27.5.1-cli
     restart: unless-stopped
+    logging: *log
     user: "${POCKET_UID}:${DOCKER_GID}"
+    # init: Signale kommen an, docker compose stop wartet nicht 10 s auf SIGKILL; ctl.sh beendet den laufenden Auftrag
+    init: true
+    stop_grace_period: 2m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     entrypoint: ["sh", "${POCKET_DIR}/ctl.sh"]
     environment:
       HOME: /tmp
@@ -48,18 +80,25 @@ services:
       POCKET_DIR: ${POCKET_DIR}
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ${POCKET_DIR}:${POCKET_DIR}
       - ${STATE_DIR}/ctl:${STATE_DIR}/ctl
+    healthcheck:
+      # ctl.sh erneuert alive alle 10 s
+      test: ["CMD-SHELL", "find \"$$CTL_DIR\" -maxdepth 1 -name alive -mmin -1 | grep -q ."]
+      interval: 60s
+      timeout: 10s
+      start_period: 30s
 
   browser:
     profiles: [browser]
     image: ${BROWSER_IMAGE}
     restart: unless-stopped
+    logging: *log
     environment:
       PUID: ${POCKET_UID}
       PGID: ${POCKET_GID}
-      TZ: ${TZ:-Europe/Berlin}
+      TZ: ${TZ:-UTC}
       SELKIES_ALLOWED_ORIGINS: ${BROWSER_ORIGIN}
       CHROME_CLI: --remote-debugging-port=9222 --user-data-dir=/config/cdp-profile
     volumes:
@@ -71,6 +110,7 @@ services:
       - "127.0.0.1:${CDP_PORT:-9222}:9223"
     shm_size: "1gb"
     mem_limit: 4g
+    # s6-overlay des Images startet als root und wechselt selbst auf PUID; seccomp aus, weil Chrome seine eigene Sandbox braucht
     security_opt: ["seccomp:unconfined"]
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -m 3 http://127.0.0.1:9223/json/version >/dev/null || exit 1"]
@@ -81,7 +121,12 @@ services:
     profiles: [cloudflare]
     image: cloudflare/cloudflared:${CLOUDFLARED_VERSION:-2026.11.2}
     restart: unless-stopped
+    logging: *log
     network_mode: host
+    # als Benutzer des Hosts: das Token gehört ihm und hat die Rechte 600 (das Image liefe sonst als 65532 und dürfte es nicht lesen)
+    user: "${POCKET_UID}:${POCKET_GID}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/token"]
     volumes:
       - ${POCKET_DIR}/cloudflared.token:/token:ro
