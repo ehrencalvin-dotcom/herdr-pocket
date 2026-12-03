@@ -3,6 +3,7 @@ import { DialogWatch } from "./dialogwatch.ts";
 import { usageView, limitAlerts } from "./usage.ts";
 import { cleanSnippets } from "./snippets.ts";
 import { diagnose } from "./doctor.ts";
+import { ensureAgentToken, agentAuthOk, NotifyLimit } from "./agentapi.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
 import { versionPage } from "./assets.ts";
@@ -1347,6 +1348,11 @@ export const server = Bun.serve({
       const up = await browserHealth(BROWSER);
       return json({ ok: up }, up ? 200 : 503);
     }
+    // Schnittstelle für die Agents (MCP-Server herdr): eigener Token statt Browser-Anmeldung, nur von diesem Rechner
+    if (url.pathname.startsWith("/api/agent/")) {
+      if (!hostOk(req, ALLOWED_HOSTS) || !agentAuthOk(req, AGENT_TOKEN, srv.requestIP(req)?.address)) return fail(401, "Nicht angemeldet");
+      return agentRoute(req, url);
+    }
     // Fremder Host-Header: DNS Rebinding oder falsch eingerichteter Proxy (HERDR_APP_ALLOWED_HOSTS ergänzt die Liste)
     if (!hostOk(req, ALLOWED_HOSTS)) return fail(421, "Unbekannter Host. Zusätzliche Adressen in HERDR_APP_ALLOWED_HOSTS eintragen");
     if (LOCAL) {
@@ -1444,6 +1450,27 @@ function usageAlerts() {
     const at = new Date(al.resetsAt).toLocaleTimeString(L() === "en" ? "en-GB" : "de-DE", { hour: "2-digit", minute: "2-digit", weekday: al.win === "week" ? "short" : undefined });
     pushHub.notifyAll({ title: `${tr("Claude-Abo fast aufgebraucht", L())}: ${al.pct} %`, body: `${tr(al.win === "five" ? "5-Stunden-Fenster" : "Wochenlimit", L())}, ${tr("wird zurückgesetzt um", L())} ${at}`, pane: "" }).catch(e => console.error("Push:", e));
   }
+}
+
+// Agents schicken dem Nutzer selbst eine Mitteilung oder fragen, was die anderen Agents tun
+const AGENT_TOKEN = ensureAgentToken(STATE_DIR);
+const agentNotifyLimit = new NotifyLimit(10, 60_000);
+async function agentRoute(req: Request, url: URL): Promise<Response> {
+  if (req.method === "GET" && url.pathname === "/api/agent/agents")
+    return json({ agents: poller.snapshot.agents.map(a => ({ id: a.id, project: a.project, status: a.status, kind: a.kind || "claude", cwd: a.cwd })) });
+  if (req.method === "POST" && url.pathname === "/api/agent/notify") {
+    const b: any = await req.json().catch(() => ({}));
+    const message = String(b.message || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    if (!message) return fail(400, "message fehlt");
+    if (!agentNotifyLimit.take()) return fail(429, "Zu viele Mitteilungen, bitte später");
+    const cwd = String(b.cwd || "");
+    const a = cwd ? poller.snapshot.agents.find(x => x.cwd === cwd) : undefined;
+    const title = String(b.title || "").replace(/\s+/g, " ").trim().slice(0, 80) || (a ? a.project : settings.name || "herdr");
+    await pushHub.notifyAll({ title, body: message, pane: a?.id || "" });
+    activity.add({ s: "notify", pane: a?.id || "", project: a?.project || "", w: LABEL.notify, d: message });
+    return json({ ok: true, devices: pushHub.count() });
+  }
+  return fail(404, "Nicht gefunden");
 }
 
 // Web Push
