@@ -37,7 +37,7 @@
     const to = [j.telegram ? "Telegram" + (tg ? " (" + tg + ")" : "") : "", j.email ? "Mail an " + j.email : ""].filter(Boolean).join(", ");
     return '<div class="jcard' + (j.enabled ? "" : " off") + '">' +
       '<div class="jtop"><div class="jname"><b>' + esc(j.name) + '</b><small>' + esc(j.when) + (j.enabled && j.next ? " · nächster Lauf " + when(j.next) : j.enabled ? "" : " · pausiert") + '</small></div>' +
-        '<button type="button" class="switch" role="switch" aria-checked="' + j.enabled + '" data-job-toggle="' + esc(j.id) + '" title="' + (j.enabled ? "Pausieren" : "Aktivieren") + '"></button></div>' +
+        '<button type="button" class="switch" role="switch" aria-checked="' + !!j.enabled + '" data-job-toggle="' + esc(j.id) + '" title="' + (j.enabled ? "Pausieren" : "Aktivieren") + '"></button></div>' +
       '<div class="jmeta">' + esc(home(j.cwd)) + ' · ' + esc(engName(j.engine || "claude")) + ' · <span data-noi18n>' + esc(U().engModelName(j.engine || "claude", j.model)) + '</span>' + (j.effort ? ' · ' + esc(j.effort) : "") + (to ? " · " + esc(to) : "") + '</div>' +
       '<div class="jprompt">' + esc(j.prompt.length > 160 ? j.prompt.slice(0, 160) + " …" : j.prompt) + '</div>' +
       '<div class="jfoot">' + state + '</div>' +

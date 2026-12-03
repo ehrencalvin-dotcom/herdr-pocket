@@ -53,9 +53,10 @@ beforeAll(() => {
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
       if (u.pathname.startsWith("/api/auth/") || u.pathname.startsWith("/api/backup/")) calls.push({ m: req.method, p: u.pathname, body });
       if (u.pathname === "/api/auth/security") return SEC.local ? J(SEC.state) : Response.json({ error: "Eigene Anmeldung ist nicht eingeschaltet" }, { status: 404 });
-      if (u.pathname === "/api/auth/totp/start") return J({ secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/herdr?secret=JBSWY3DPEHPK3PXP", svg: '<svg id="qr"></svg>' });
+      if (u.pathname === "/api/auth/totp/start") return J({ secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/herdr?secret=JBSWY3DPEHPK3PXP", svg: totpSvg });
       if (u.pathname === "/api/auth/totp/confirm") { SEC.state = { ...SEC.state, totp: true }; return J(SEC.state); }
       if (u.pathname === "/api/backup/export") return J({ format: "herdr-export", version: 1, created: "2026-12-03T10:00:00.000Z", files: {} });
+      if (u.pathname === "/api/backup/check" && bkCheckOverride) return J(bkCheckOverride);
       if (u.pathname === "/api/backup/check") return body.password ? J({ files: ["jobs.json", "telegram.key"], secret: true, hasSecrets: true, created: "2026-12-03T10:00:00.000Z", jobs: 2 }) : J({ files: ["jobs.json"], secret: false, hasSecrets: true, created: "2026-12-03T10:00:00.000Z", jobs: 2 });
       if (u.pathname === "/api/backup/import") return J({ files: ["jobs.json"], done: ["jobs.json", "telegram.key"] });
       if (u.pathname === "/api/settings/features") {
@@ -136,6 +137,8 @@ const TG_GROUPS = [{ id: "-1", title: "Allgemein" }, { id: "-2", title: "Mails" 
 const JOBS = [{ id: "j1", name: "Morgen-Briefing", cwd: "/home/alex/src/idlegame", prompt: "Mails sichten", cron: "0 7 * * 1-5", model: "sonnet", effort: "medium", telegram: true, email: "", enabled: true, created: 1, when: "werktags 07:00", next: Date.now() + 3600_000, running: null, last: { at: Date.now() - 86400_000, ok: true, ms: 42_000, cost: 0.31, text: "3 neue Mails, nichts Dringendes." } }];
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
+let totpSvg = '<svg id="qr"></svg>';
+let bkCheckOverride: any = null;
 let lastQuery = "";
 const COSTS = { days: 7, from: 0, total: 120.5, prevTotal: 100, msgs: 4200,
   byDay: Array.from({ length: 90 }, (_, i) => ({ day: new Date(Date.UTC(2026, 7, 28 + i)).toISOString().slice(0, 10), cost: i === 89 ? 20 : i === 88 ? 40 : 5, top: i === 88 ? [{ project: "idlegame", cost: 30 }, { project: "web", cost: 10 }] : [] })),
@@ -3092,4 +3095,60 @@ test("Einstellungen im Docker-Betrieb: Schalter Browser lädt und startet Chrome
     for (const k of Object.keys(FEAT)) delete (FEAT as any)[k];
     Object.assign(FEAT, keep);
   }
+});
+
+// ---------- Härtung: Werte vom Server nie roh ins HTML ----------
+test("esc maskiert auch einfache Anführungszeichen", async () => {
+  const w = await boot();
+  expect((w as any).HerdrUI.esc(`a'b"<c>&`)).toBe("a&#39;b&quot;&lt;c&gt;&amp;");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Backup prüfen: Zahlen aus der Datei werden nie als HTML eingesetzt", async () => {
+  bkCheckOverride = { files: { length: '<img id="xss1" src=x>' }, secret: false, hasSecrets: false, created: "2026-12-03T10:00:00.000Z", jobs: '<img id="xss2" src=x>' };
+  try {
+    const w = await openSettings();
+    const d = w.document;
+    (d.querySelector("[data-bk-pick]") as any).click();
+    const inp = d.getElementById("bkFile") as any;
+    Object.defineProperty(inp, "files", { value: [new w.File([JSON.stringify({ format: "herdr-export", version: 1, files: {} })], "x.json")] });
+    inp.onchange();
+    await tick(150);
+    expect(d.getElementById("xss1")).toBeNull();
+    expect(d.getElementById("xss2")).toBeNull();
+    expect(d.getElementById("bkGroup")!.textContent).toContain("0 Dateien");
+    await w.happyDOM.abort(); w.close();
+  } finally { bkCheckOverride = null; }
+});
+
+test("QR-Code der Authenticator-App: SVG mit Skript oder Ereignis-Attribut wird verworfen", async () => {
+  SEC.local = true; SEC.state = { configured: true, totp: false, passkeys: [] };
+  totpSvg = '<svg id="qr" onload="alert(1)"></svg>';
+  try {
+    const w = await openSettings();
+    await tick(150);
+    const d = w.document;
+    (d.querySelector("[data-sec-totp]") as any).click();
+    await tick(100);
+    expect(d.getElementById("qr")).toBeNull();
+    expect(d.querySelector(".secret")!.textContent).toBe("JBSW Y3DP EHPK 3PXP");
+    await w.happyDOM.abort(); w.close();
+  } finally { SEC.local = false; totpSvg = '<svg id="qr"></svg>'; }
+});
+
+test("PR-Link nur mit http(s)-Adresse", async () => {
+  const keep = GIT.pr.url;
+  GIT.pr.url = "javascript:alert(1)";
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    const row = d.querySelector(".prrow")!;
+    expect(row.tagName).toBe("DIV");
+    expect(row.getAttribute("href")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { GIT.pr.url = keep; }
 });

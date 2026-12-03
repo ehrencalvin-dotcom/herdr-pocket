@@ -3,7 +3,11 @@
   const API = window.HerdrApi;
   const $ = s => document.querySelector(s);
   const app = $("#app");
-  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  // Adressen vom Server oder von Agents nur als Link, wenn sie mit http(s) beginnen (kein javascript: und Ähnliches)
+  const webUrl = u => (/^https?:\/\//i.test(String(u || "")) ? String(u) : "");
+  // QR-Code vom Server: nur ein reines SVG ohne Skript und ohne Ereignis-Attribute einsetzen
+  const safeSvg = s => (typeof s === "string" && /^\s*<svg[\s>]/i.test(s) && !/<script|<foreignObject|<iframe|\son[a-z]+\s*=|javascript:/i.test(s) ? s : "");
   // Links (http/https) anklickbar; Satzzeichen am Ende gehören nicht zum Link
   const linkify = h => h.replace(/\bhttps?:\/\/(?:[^\s<>"`*&]|&amp;)+/g, u => { const m = u.match(/^(.*?)([.,;:!?)\]]*)$/); const url = m[1]; return '<a href="' + (IOS_APP ? "x-safari-" : "") + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>' + m[2]; });
   // In der iPhone-App vom Home-Bildschirm öffnet x-safari-https:// den Link im echten Safari (iOS 17+), nicht im eingebetteten Fenster
@@ -273,23 +277,23 @@
       const hh = ' data-hash="' + esc(a.dialog.hash) + '"';
       ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question) + '</code>' + autoBlockHTML(a.dialog) + '<div class="btnrow"><span class="btn primary" data-approve="' + esc(a.id) + '"' + hh + '>Erlauben</span><span class="btn" data-deny="' + esc(a.id) + '"' + hh + '>Ablehnen</span></div></div>';
     }
-    return '<button type="button" class="card' + (a.status === "blocked" ? " is-blocked" : "") + '" data-agent="' + a.id + '"' + cur + '>' +
+    return '<button type="button" class="card' + (a.status === "blocked" ? " is-blocked" : "") + '" data-agent="' + esc(a.id) + '"' + cur + '>' +
       (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
-      '<span class="dot ' + st + '"></span>' +
+      '<span class="dot ' + esc(st) + '"></span>' +
       '<span class="title">' + (a.tip ? '<span class="tipmark" title="Offener Tipp">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
       '<span class="time">' + pinHTML(a) + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span>' +
       '<span class="meta">' + esc(wsLabel(a.ws)) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
       (usesBrowser(a) && S.browser ? '<span class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</span>' : "") +
-      previewsOf(a).slice(0, 1).map(p => '<span class="bmark pmark" data-preview="' + p.port + '" title="Dev-Server ansehen">Vorschau :' + p.port + '</span>').join("") +
+      previewsOf(a).slice(0, 1).map(p => '<span class="bmark pmark" data-preview="' + Number(p.port) + '" title="Dev-Server ansehen">Vorschau :' + Number(p.port) + '</span>').join("") +
       ask + '</button>';
   }
 
   function shellHTML(x) {
     const cur = state.shell === x.id && isDesk() ? ' aria-current="true"' : "";
-    return '<div class="shell"' + cur + '><button type="button" class="shell-main" data-shell="' + x.id + '"><span class="sh-ic">' + TERM_SVG + '</span><span class="sh-t"><b>Shell</b><code>' + esc(home(x.cwd)) + '</code></span></button>' +
-      '<div class="btnrow"><button type="button" class="btn primary" data-agent-here="' + x.id + '">' + esc(hereLabel(true)) + '</button><button type="button" class="btn" data-close-shell="' + x.id + '">Schließen</button></div></div>';
+    return '<div class="shell"' + cur + '><button type="button" class="shell-main" data-shell="' + esc(x.id) + '"><span class="sh-ic">' + TERM_SVG + '</span><span class="sh-t"><b>Shell</b><code>' + esc(home(x.cwd)) + '</code></span></button>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-agent-here="' + esc(x.id) + '">' + esc(hereLabel(true)) + '</button><button type="button" class="btn" data-close-shell="' + esc(x.id) + '">Schließen</button></div></div>';
   }
 
   // Schlafende Agents (beendet, um RAM zu sparen) stehen als Karten zwischen den anderen, sortiert nach letzter Nachricht
@@ -350,9 +354,9 @@
       if (all.length && !g.length) h += '<div class="empty">Kein Agent passt zu „' + esc(state.q) + '“.</div>';
       if (sh.length) h += '<div class="section-h"><span>Shells</span></div><div class="list">' + sh.map(shellHTML).join("") + '</div>';
       if (!all.length && !sh.length) {
-        h += '<div class="emptyspace">' + TERM_SVG + '<b>Hier läuft nichts mehr</b><span>In diesem Space ist kein Fenster offen.</span><div class="btnrow"><button type="button" class="btn primary" data-new>Agent starten</button><button type="button" class="btn" data-close-space="' + w + '">Space schließen</button></div></div>';
+        h += '<div class="emptyspace">' + TERM_SVG + '<b>Hier läuft nichts mehr</b><span>In diesem Space ist kein Fenster offen.</span><div class="btnrow"><button type="button" class="btn primary" data-new>Agent starten</button><button type="button" class="btn" data-close-space="' + esc(w) + '">Space schließen</button></div></div>';
       } else {
-        h += '<div class="space-actions"><button type="button" class="btn ghost danger" data-close-space="' + w + '">Space schließen</button></div>';
+        h += '<div class="space-actions"><button type="button" class="btn ghost danger" data-close-space="' + esc(w) + '">Space schließen</button></div>';
       }
     } else if (state.list === "spaces") {
       const rank = w => { const g = S.agents.filter(a => a.ws === w); return g.length ? Math.min(...g.map(a => RANK[shown(a)])) : (S.shells.some(x => x.ws === w) ? 8 : 9); };
@@ -365,7 +369,7 @@
         g.forEach(a => { const s = shown(a); if (s in c2) c2[s]++; });
         const pills = ["blocked", "working", "done"].filter(s => c2[s]).map(s => '<span class="pill ' + s + '">' + c2[s] + " " + SHORT[s] + '</span>').join("");
         const rest = g.length ? '<span class="pill">alle bereit</span>' : (sh.length ? '<span class="pill">nur Shell</span>' : '<span class="pill">leer</span>');
-        return '<button type="button" class="space' + (c2.blocked ? " has-blocked" : "") + (g.length ? "" : " dim") + '" data-space="' + w + '"><span class="nm">' + esc(wsLabel(w)) + '</span><span class="n">' + countText(g.length, sh.length) + '</span>' +
+        return '<button type="button" class="space' + (c2.blocked ? " has-blocked" : "") + (g.length ? "" : " dim") + '" data-space="' + esc(w) + '"><span class="nm">' + esc(wsLabel(w)) + '</span><span class="n">' + countText(g.length, sh.length) + '</span>' +
           '<span class="pr">' + esc([...new Set(g.map(a => a.project).concat(sh.map(x => x.cwd.split("/").pop())))].join(", ") || "kein Fenster offen") + '</span>' +
           '<span class="st">' + (pills || rest) + '</span></button>';
       }).join("") + '</div>';
@@ -567,7 +571,7 @@
   }
   // MCP-Anmeldung: Link öffnen, bestätigen, danach die Adresse aus der Adresszeile hier einfügen
   function authHTML(au) {
-    const href = (IOS_APP ? "x-safari-" : "") + au.url;
+    const href = webUrl(au.url) ? (IOS_APP ? "x-safari-" : "") + webUrl(au.url) : "#";
     return '<div class="perm authcard"><div class="q">' + esc(au.server) + ' anmelden<small>MCP-Dienst braucht eine Anmeldung im Browser</small></div>' +
       '<div class="opts"><a class="btn primary" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Anmeldung öffnen</a></div>' +
       (au.paste ? '<ol class="authsteps"><li>Oben auf „Anmeldung öffnen“ tippen und den Zugriff bestätigen.</li><li>Danach zeigt der Browser eine Fehlerseite (localhost). Das ist normal.</li><li>Die komplette Adresse aus der Adresszeile kopieren, unten ins Eingabefeld einfügen und senden.</li></ol>' : '<div class="hint">Nach dem Bestätigen im Browser geht es hier von selbst weiter.</div>') +
@@ -748,9 +752,9 @@
       (s.upstream ? (s.ahead ? '<span class="pill working">' + s.ahead + ' zum Pushen</span>' : "") + (s.behind ? '<span class="pill blocked">' + s.behind + ' hinterher</span>' : "") + (!s.ahead && !s.behind ? '<span class="pill done">aktuell</span>' : "")
         : '<span class="pill">ohne Upstream</span>') +
       '<button type="button" class="iconbtn greload" data-git-reload title="Neu laden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>';
-    if (pr) h += '<a class="prrow" href="' + (IOS_APP ? "x-safari-" : "") + esc(pr.url) + '" target="_blank" rel="noopener noreferrer"><span class="prn">#' + pr.number + '</span><span class="prt">' + esc(pr.title) + '</span>' +
+    if (pr) h += (webUrl(pr.url) ? '<a class="prrow" href="' + (IOS_APP ? "x-safari-" : "") + esc(webUrl(pr.url)) + '" target="_blank" rel="noopener noreferrer">' : '<div class="prrow">') + '<span class="prn">#' + esc(pr.number) + '</span><span class="prt">' + esc(pr.title) + '</span>' +
       '<span class="pill' + (pr.state === "OPEN" ? " working" : pr.state === "MERGED" ? " done" : "") + '">' + esc(PR_STATE[pr.state] || pr.state) + (pr.draft ? " · Entwurf" : "") + '</span>' +
-      (ck.length ? '<span class="checks" title="CI-Checks">' + (cnt("fail") ? '<span class="cf">✗ ' + cnt("fail") + '</span>' : "") + (cnt("run") ? '<span class="cr">● ' + cnt("run") + '</span>' : "") + (cnt("ok") ? '<span class="co">✓ ' + cnt("ok") + '</span>' : "") + '</span>' : "") + '</a>';
+      (ck.length ? '<span class="checks" title="CI-Checks">' + (cnt("fail") ? '<span class="cf">✗ ' + cnt("fail") + '</span>' : "") + (cnt("run") ? '<span class="cr">● ' + cnt("run") + '</span>' : "") + (cnt("ok") ? '<span class="co">✓ ' + cnt("ok") + '</span>' : "") + '</span>' : "") + (webUrl(pr.url) ? '</a>' : '</div>');
     const btns = [];
     if (s.files.length) btns.push('<button type="button" class="btn" data-git-commit>Commit lassen</button>');
     if (canPush) btns.push('<button type="button" class="btn primary" data-git-push>Push' + (s.upstream ? " (" + s.ahead + ")" : "") + '</button>');
@@ -773,7 +777,7 @@
   // Vorschau der Dev-Server: Ports, die ein Prozess im Projektordner des Agents öffnet, hinter derselben Anmeldung
   const previewsOf = a => (S.previews || []).filter(p => p.cwd === a.cwd);
   function previewBtns(a) {
-    return previewsOf(a).map(p => '<button type="button" class="cfg prev" data-preview="' + p.port + '" title="Dev-Server ansehen"><span class="k">Vorschau</span>:' + p.port + '</button>').join("");
+    return previewsOf(a).map(p => '<button type="button" class="cfg prev" data-preview="' + Number(p.port) + '" title="Dev-Server ansehen"><span class="k">Vorschau</span>:' + Number(p.port) + '</button>').join("");
   }
   function openPreview(port) {
     const p = (S.previews || []).find(x => x.port === port);
@@ -808,7 +812,7 @@
         const bits = [x.prompts ? x.prompts + (x.prompts === 1 ? " Nachricht" : " Nachrichten") : "", x.steps ? x.steps + " Schritte" : "", x.files.length ? x.files.length + (x.files.length === 1 ? " Datei" : " Dateien") : "", x.commits.length ? x.commits.length + (x.commits.length === 1 ? " Commit" : " Commits") : ""].filter(Boolean).join(" · ");
         const txt = x.summary || plain(x.lastText).slice(0, 220) + (plain(x.lastText).length > 220 ? " …" : "");
         return '<button type="button" class="bitem" ' + (x.pane ? 'data-brief-open="' + esc(x.pane) + '"' : 'data-wake="' + esc(x.sessionId) + '"') + '>' +
-          '<span class="dot ' + (st === "sleep" ? "sleep" : st) + '"></span><span class="bp"><b>' + esc(x.project) + '</b> · ' + esc(x.title) + '</span><span class="bw">' + esc(ago(x.lastAt)) + '</span>' +
+          '<span class="dot ' + esc(st) + '"></span><span class="bp"><b>' + esc(x.project) + '</b> · ' + esc(x.title) + '</span><span class="bw">' + esc(ago(x.lastAt)) + '</span>' +
           '<span class="bm">' + esc(bits) + '</span>' + (txt ? '<span class="bx' + (x.summary ? " ai" : "") + '">' + esc(txt) + '</span>' : "") +
           (x.commits.length ? '<span class="bc">' + x.commits.slice(0, 3).map(c => '<span>' + esc(c) + '</span>').join("") + '</span>' : "") + '</button>';
       }).join("") + '</div><div class="btnrow bbtns">' +
@@ -1070,7 +1074,7 @@
     const mode = MODE[a.mode] || MODE.default;
     keepComposer(() => patchMain(m,
         '<div class="dhead gutter">' + BACK +
-          '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
+          '<span class="dot ' + esc(shown(a)) + '" style="margin-top:0"></span>' +
           '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
           (hasChat(a) && hasAi() ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
           (SPEAK && hasChat(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
@@ -1080,9 +1084,9 @@
         (!isClaude(a) ? '<div class="cfgrow gutter"><span class="cfg kind-' + esc(a.kind) + '">' + esc(KIND_LONG[a.kind] || a.kind) + '</span>' + previewBtns(a) +
           (canCfg(a) ? (MC ? "" : (loadModels(), "")) + '<button type="button" class="cfg" data-cfg><span class="k">Modell</span><span data-noi18n>' + esc(engModelName(a.kind, a.model)) + '</span>' + CHEV + '</button>' +
             ((catOf(a.kind) && (catOf(a.kind).models.find(x => x.id === a.model) || {}).efforts || []).length || (a.effort && a.kind === "codex") ? '<button type="button" class="cfg" data-cfg><span class="k">Effort</span>' + esc(EFF[a.effort] || a.effort || "?") + CHEV + '</button>' : "") : "") + '</div>' : '<div class="cfgrow gutter">' + previewBtns(a) +
-          '<button type="button" class="cfg ctx' + (a.ctx >= 80 ? " hot" : "") + '" data-ctx title="Kontext-Füllstand">' + ringSVG(a.ctx || 0) + (a.ctx || 0) + ' %</button>' +
+          '<button type="button" class="cfg ctx' + (a.ctx >= 80 ? " hot" : "") + '" data-ctx title="Kontext-Füllstand">' + ringSVG(Number(a.ctx) || 0) + (Number(a.ctx) || 0) + ' %</button>' +
           (a.usage && a.usage.msgs ? '<button type="button" class="cfg" data-usage title="Token-Verbrauch und Kosten zu API-Preisen"><span class="k">API</span>' + usd(a.usage.cost) + '</button>' : "") +
-          '<button type="button" class="cfg mode-' + (a.mode === "acceptEdits" ? "edits" : a.mode) + '" data-cfg><span class="k">Modus</span>' + esc(mode.s) + CHEV + '</button>' +
+          '<button type="button" class="cfg mode-' + esc(a.mode === "acceptEdits" ? "edits" : a.mode) + '" data-cfg><span class="k">Modus</span>' + esc(mode.s) + CHEV + '</button>' +
           '<button type="button" class="cfg" data-cfg><span class="k">Modell</span>' + esc(modelName(a.model)) + CHEV + '</button>' +
           '<button type="button" class="cfg" data-cfg><span class="k">Effort</span>' + esc(EFF[a.effort] || a.effort || "?") + CHEV + '</button>' +
         '</div>') +
@@ -1118,18 +1122,18 @@
     return '<div class="dhead gutter">' + BACK +
         '<span class="sh-ic">' + TERM_SVG + '</span>' +
         '<div class="t"><b>Shell</b><small>' + esc(home(x.cwd)) + ' · ' + esc(wsLabel(x.ws)) + '</small></div>' +
-        '<button type="button" class="btn primary" data-agent-here="' + x.id + '" style="padding:7px 12px;font-size:13.5px">' + esc(hereLabel(false)) + '</button>' +
+        '<button type="button" class="btn primary" data-agent-here="' + esc(x.id) + '" style="padding:7px 12px;font-size:13.5px">' + esc(hereLabel(false)) + '</button>' +
       '</div>' +
       '<pre class="term" id="term">' + esc(screens[x.id] || "Lade …") + '</pre>' +
       '<div class="composer gutter">' +
-        '<div class="keys"><button type="button" data-key="Tab">Tab</button><button type="button" data-key="↑">↑</button><button type="button" data-key="↓">↓</button><button type="button" data-key="Esc">Esc</button><button type="button" class="warn" data-key="Strg+C">Strg+C</button><button type="button" data-key="Strg+D">Strg+D</button><button type="button" class="warn" data-close-shell="' + x.id + '">Schließen</button></div>' +
+        '<div class="keys"><button type="button" data-key="Tab">Tab</button><button type="button" data-key="↑">↑</button><button type="button" data-key="↓">↓</button><button type="button" data-key="Esc">Esc</button><button type="button" class="warn" data-key="Strg+C">Strg+C</button><button type="button" data-key="Strg+D">Strg+D</button><button type="button" class="warn" data-close-shell="' + esc(x.id) + '">Schließen</button></div>' +
         '<div class="inrow"><div class="msgwrap"><textarea id="msg" rows="1" placeholder="Befehl an die Shell" style="font-family:var(--font-mono);font-size:14px"></textarea>' + CLEARX + '</div>' + SEND + '</div>' +
       '</div>';
   }
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + esc(e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
@@ -1162,7 +1166,7 @@
       '<span>Ø ' + usd(c.total / n) + ' pro Tag · ' + tok(c.msgs) + ' Antworten' + (delta != null ? ' · ' + (delta >= 0 ? "+" : "−") + Math.abs(delta) + ' % zum Zeitraum davor' : "") + '</span></div>';
     const sel = c.byDay.find(d => d.day === costSel) || c.byDay[n - 1];
     h += '<div class="cchart"><div class="cgrid"><span>' + usd(max) + '</span></div><div class="cbars' + (n > 40 ? " dense" : "") + '" role="img" aria-label="Kosten pro Tag">' +
-      c.byDay.map(d => '<button type="button" class="cbar' + (d.day === sel.day ? " sel" : "") + '" data-cday="' + d.day + '" title="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '" aria-label="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '"><i style="height:' + (d.cost > 0 ? Math.max(1.5, d.cost / max * 100).toFixed(1) : 0) + '%"></i></button>').join("") + '</div>' +
+      c.byDay.map(d => '<button type="button" class="cbar' + (d.day === sel.day ? " sel" : "") + '" data-cday="' + esc(d.day) + '" title="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '" aria-label="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '"><i style="height:' + (d.cost > 0 ? Math.max(1.5, d.cost / max * 100).toFixed(1) : 0) + '%"></i></button>').join("") + '</div>' +
       '<div class="caxis"><span>' + esc(dShort(c.byDay[0].day)) + '</span><span>' + esc(dShort(c.byDay[n - 1].day)) + '</span></div></div>' +
       '<div class="cday"><b>' + esc(dShort(sel.day)) + '</b><span>' + usd(sel.cost) + '</span>' + (sel.top.length ? '<small>' + sel.top.map(t => esc(t.project) + " " + usd(t.cost)).join(" · ") + '</small>' : '<small>nichts gelaufen</small>') + '</div>';
     if (c.byProject.length) {
@@ -1186,7 +1190,7 @@
   // Nur Agents anbieten, die auf dem Rechner eingerichtet sind; die Shell geht immer
   const KIND_CHIP = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI" };
   function kindChips() {
-    return [...feat().kinds, "shell"].map((k, i) => '<button type="button" aria-pressed="' + (i === 0) + '" data-chip data-kind="' + k + '">' + (KIND_CHIP[k] || "Shell") + '</button>').join("");
+    return [...feat().kinds, "shell"].map((k, i) => '<button type="button" aria-pressed="' + (i === 0) + '" data-chip data-kind="' + esc(k) + '">' + esc(KIND_CHIP[k] || (k === "shell" ? "Shell" : k)) + '</button>').join("");
   }
   function kindHint(k) {
     const m = feat().localModel;
@@ -1308,7 +1312,7 @@
     if (u.docker === "dev") h += '<div class="row"><div class="lbl">Entwicklungsmodus<small>Die App läuft aus dem eingehängten Quellordner, aktualisiert wird dort über git.</small></div></div>';
     else if (u.available) {
       h += '<div class="row col"><div class="lbl">' + u.behind + (u.behind === 1 ? " neuer Commit" : " neue Commits") + '<small>' +
-        (u.ciUrl ? '<a href="' + esc(u.ciUrl) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
+        (webUrl(u.ciUrl) ? '<a href="' + esc(webUrl(u.ciUrl)) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
         '<ul class="updlist">' + (u.commits || []).slice(0, 8).map(c => '<li><code>' + esc(c.sha.slice(0, 7)) + '</code> ' + esc(c.subject) + '</li>').join("") + ((u.commits || []).length > 8 ? '<li>…</li>' : "") + '</ul>' +
         (u.blocker ? '<div class="hint">' + esc(u.blocker) + '</div>' : "") +
         '<button type="button" class="btn primary" data-upd-apply' + (u.blocker || u.busy || updApplying ? " disabled" : "") + '>' + (u.busy || updApplying ? "Aktualisiere …" : "Jetzt aktualisieren") + '</button></div>';
@@ -1505,7 +1509,7 @@
       (s.totp
         ? pwField("sPwT", "Passwort zum Entfernen", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-sec-totp-off>Entfernen</button></div>'
         : st
-          ? '<div class="qrbox">' + st.svg + '</div><div class="hint">Mit der App scannen. Auf dem Handy selbst: <a href="' + esc(st.uri) + '">in der Authenticator-App öffnen</a>, oder den Schlüssel abtippen:</div><div class="secret">' + esc(st.secret.replace(/(.{4})/g, "$1 ").trim()) + '</div>' +
+          ? '<div class="qrbox">' + safeSvg(st.svg) + '</div><div class="hint">Mit der App scannen. Auf dem Handy selbst: <a href="' + esc(st.uri) + '">in der Authenticator-App öffnen</a>, oder den Schlüssel abtippen:</div><div class="secret">' + esc(st.secret.replace(/(.{4})/g, "$1 ").trim()) + '</div>' +
             '<div class="field"><label for="sCode">Code aus der App</label><input id="sCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div><div class="btnrow"><button type="button" class="btn primary" data-sec-totp-ok>Bestätigen</button><button type="button" class="btn" data-sec-totp-cancel>Abbrechen</button></div>'
           : '<div class="btnrow"><button type="button" class="btn primary" data-sec-totp>Einrichten</button></div>') +
       '</div>' +
@@ -1552,7 +1556,7 @@
       '<div class="btnrow"><button type="button" class="btn primary" data-bk-export>Exportieren</button></div></div>' +
       '<div class="row col"><div class="lbl">Importieren<small>Ersetzt die enthaltenen Einstellungen, danach startet die App neu.</small></div>' +
       '<input type="file" id="bkFile" accept="application/json,.json" hidden><div class="btnrow"><button type="button" class="btn" data-bk-pick>' + (bk.name ? esc(bk.name) : "Datei wählen") + '</button></div>' +
-      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString(I18N.locale())) + ': ' + c.files.length + ' Dateien' + (c.jobs ? ", " + c.jobs + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
+      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString(I18N.locale())) + ': ' + (Array.isArray(c.files) ? c.files.length : 0) + ' Dateien' + (Number(c.jobs) > 0 ? ", " + (Number(c.jobs) || 0) + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
       (bk.needPw ? pwField("bkInPw", "Passwort der Datei (leer: ohne Geheimnisse)", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-bk-check>Prüfen</button></div>' : "") +
       (c ? '<div class="btnrow"><button type="button" class="btn primary" data-bk-import>Importieren und neu starten</button></div>' : "") + '</div>';
   }
@@ -1842,7 +1846,7 @@
       const idea = report.kind === "idea";
       const r = await API.post(send ? "/api/report" : "/api/report/preview", { title: report.title, text: report.text, diag: report.diag, ...(idea ? { kind: "idea" } : {}) });
       if (send && r.created) { report = newReport(report.kind); closeSheet(); toast((idea ? "Vorgeschlagen, danke: " : "Gemeldet, danke: ") + r.url); return; }
-      if (send && r.url) { window.open(r.url, "_blank", "noopener"); report = newReport(report.kind); closeSheet(); return; }
+      if (send && webUrl(r.url)) { window.open(webUrl(r.url), "_blank", "noopener"); report = newReport(report.kind); closeSheet(); return; }
       report.prev = r;
     } catch (e) { toast(e.message); }
     report.busy = false; paintReport();
@@ -2840,7 +2844,7 @@
     const n = shared.files.length, what = [shared.text || shared.url ? "Text" : "", n ? n + (n === 1 ? " Anhang" : " Anhänge") : ""].filter(Boolean).join(" und ") || "Inhalt";
     const list = S.agents;
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Teilen"><div class="grab"></div><h2>An welchen Agent?</h2><div class="hint">' + esc(what) + ' landet im Eingabefeld, du kannst vor dem Senden noch etwas dazuschreiben.</div>' +
-      '<div class="sharelist">' + (list.length ? list.map(a => '<button type="button" class="sharepick" data-share-to="' + esc(a.id) + '"><span class="dot ' + shown(a) + '"></span><b>' + esc(a.project) + '</b><small>' + esc(a.title || "") + '</small></button>').join("") : '<div class="hint">Gerade läuft kein Claude-Agent. Starte erst einen, dann noch einmal teilen.</div>') + '</div>' +
+      '<div class="sharelist">' + (list.length ? list.map(a => '<button type="button" class="sharepick" data-share-to="' + esc(a.id) + '"><span class="dot ' + esc(shown(a)) + '"></span><b>' + esc(a.project) + '</b><small>' + esc(a.title || "") + '</small></button>').join("") : '<div class="hint">Gerade läuft kein Claude-Agent. Starte erst einen, dann noch einmal teilen.</div>') + '</div>' +
       '<div class="btnrow"><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
   }
   function shareTo(id) {
