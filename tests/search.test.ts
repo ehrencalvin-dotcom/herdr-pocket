@@ -2,7 +2,7 @@ import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { snippet, lineText, collect, searchTranscripts } from "../server/search.ts";
+import { snippet, lineText, collect, searchTranscripts, SearchError } from "../server/search.ts";
 
 const L = (o: any) => JSON.stringify(o);
 
@@ -60,4 +60,11 @@ test("searchTranscripts mit echtem rg: Umlaute, ohne Subagents, kurze Suche abge
   expect(r.sessions[0].hits[0].snippet).toContain("Grünkohl-Problem");
   expect((await searchTranscripts(root, "gibtsnicht")).sessions).toEqual([]);
   await expect(searchTranscripts(root, "ab")).rejects.toThrow("Mindestens 3");
+});
+
+test("fehlt ripgrep, gibt es 503 mit verständlicher Meldung statt 500", async () => {
+  const e: any = await searchTranscripts("/tmp", "hallo welt", "rg-gibt-es-nicht-xyz").catch(x => x);
+  expect(e).toBeInstanceOf(SearchError);
+  expect(e.status).toBe(503);
+  expect(e.message).toContain("ripgrep");
 });

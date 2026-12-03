@@ -9,6 +9,7 @@ import { statSync, readdirSync, readFileSync, openSync, readSync, closeSync } fr
 import { splitAnswers, readTail, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
 import { snippet, type SessionHits } from "./search.ts";
 import type { Usage, Window } from "./usage.ts";
+import { runCmd } from "./proc.ts";
 
 const MAX_DIFF_LINES = 300;
 const MAX_FEED = 600;
@@ -250,10 +251,8 @@ function hitsOf(info: SessionInfo, q: string, at: number): SessionHits["hits"] {
 export async function searchCodex(q: string, home = codexHome(), rg = "rg"): Promise<SessionHits[]> {
   const root = join(home, "sessions");
   try { statSync(root); } catch { return []; }
-  const p = Bun.spawn([rg, "-i", "-F", "-l", "-g", "rollout-*.jsonl", "--", q, root], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
-  const kill = setTimeout(() => p.kill(), 20_000);
-  const files = (await new Response(p.stdout).text()).split("\n").filter(Boolean);
-  clearTimeout(kill);
+  const r = await runCmd([rg, "-i", "-F", "-l", "-g", "rollout-*.jsonl", "--", q, root], { timeoutMs: 20_000 });
+  const files = r.out.split("\n").filter(Boolean);
   const newest = files.map(f => { try { return { f, t: statSync(f).mtimeMs }; } catch { return null; } }).filter((x): x is { f: string; t: number } => !!x)
     .sort((a, b) => b.t - a.t).slice(0, SEARCH_FILES);
   const out: SessionHits[] = [];

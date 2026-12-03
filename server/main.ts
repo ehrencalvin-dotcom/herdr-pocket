@@ -45,6 +45,7 @@ import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.t
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
+import { runCmd } from "./proc.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
@@ -168,24 +169,14 @@ async function browserView() {
 }
 const featureView = () => ({ docker: DOCKER, browserJob: power?.job() ?? null, browserX64: process.arch === "x64", features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
-  try {
-    const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const t = setTimeout(() => p.kill(), timeoutMs);
-    const [o, e] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    const code = await p.exited; clearTimeout(t);
-    return { code, out: o + e };
-  } catch (e: any) { return { code: 127, out: String(e?.message || e) }; }
+  const r = await runCmd(cmd, { env: TOOL_ENV, timeoutMs });
+  return { code: r.code, out: r.out + r.err };
 };
 const MCP_OUT = join(homedir(), ".cache/playwright-mcp");
 // Wie run, aber stdout und stderr getrennt, mit Arbeitsordner und zusätzlichen Umgebungsvariablen (git, gh, claude -p)
 const exec: Exec = async (cmd, o = {}) => {
-  try {
-    const p = Bun.spawn(cmd, { cwd: o.cwd, env: { ...TOOL_ENV, ...(o.env || {}) }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const t = setTimeout(() => p.kill(), o.timeoutMs ?? 30_000);
-    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    const code = await p.exited; clearTimeout(t);
-    return { code, out, err };
-  } catch (e: any) { return { code: 127, out: "", err: String(e?.message || e) }; }
+  const r = await runCmd(cmd, { cwd: o.cwd, env: { ...TOOL_ENV, ...(o.env || {}) }, timeoutMs: o.timeoutMs ?? 30_000 });
+  return { code: r.code, out: r.out, err: r.err };
 };
 const PROJECTS_DIR = join(homedir(), ".claude/projects");
 // Kostenübersicht: alle Verläufe einmal im Hintergrund einlesen (ein paar Sekunden), danach nur Neues

@@ -1,6 +1,7 @@
 // Volltextsuche über alle Claude-Verläufe (~/.claude/projects/<ordner>/<sitzung>.jsonl), auch beendete und schlafende.
 // ripgrep findet die Zeilen, gezählt wird nur, was du geschrieben hast und was Claude geantwortet hat.
 import { basename } from "path";
+import { spawnGroup, armTimeout, killGroup } from "./proc.ts";
 
 export type Hit = { role: "du" | "claude"; at: number; snippet: string };
 export type SessionHits = { sessionId: string; kind?: string; cwd: string; project: string; last: number; hits: Hit[] };
@@ -66,9 +67,10 @@ export async function searchTranscripts(root: string, q: string, rg = "rg"): Pro
   if (q.length < 3) throw new SearchError(400, "Mindestens 3 Zeichen");
   if (q.length > 200) throw new SearchError(400, "Suchtext zu lang");
   // Nur Sitzungsdateien direkt im Projektordner, keine Subagents; -F: Text wörtlich, keine Regex
-  const p = Bun.spawn([rg, "-i", "-F", "--no-heading", "--with-filename", "--no-line-number", "--max-depth", "2", "-g", "*.jsonl", "-m", "200", "--max-columns", "30000", "--", q, root],
-    { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
-  const kill = setTimeout(() => p.kill(), 20_000);
+  let p: ReturnType<typeof spawnGroup>;
+  try { p = spawnGroup([rg, "-i", "-F", "--no-heading", "--with-filename", "--no-line-number", "--max-depth", "2", "-g", "*.jsonl", "-m", "200", "--max-columns", "30000", "--", q, root], { stderr: "ignore" }); }
+  catch { throw new SearchError(503, "Suche braucht ripgrep (rg), das ist nicht installiert"); }
+  const disarm = armTimeout(p, 20_000);
   const lines: string[] = [];
   let truncated = false, bytes = 0, rest = "";
   const dec = new TextDecoder();
@@ -79,10 +81,10 @@ export async function searchTranscripts(root: string, q: string, rg = "rg"): Pro
       const parts = t.split("\n");
       rest = parts.pop() || "";
       lines.push(...parts);
-      if (bytes > MAX_BYTES) { truncated = true; p.kill(); break; }
+      if (bytes > MAX_BYTES) { truncated = true; killGroup(p); break; }
     }
     if (rest && !truncated) lines.push(rest);
-  } finally { clearTimeout(kill); }
+  } finally { disarm(); }
   const code = await p.exited;
   // 1 heißt bei rg: nichts gefunden
   if (!truncated && code > 1 && !lines.length) throw new SearchError(500, "Suche ging nicht (rg " + code + ")");

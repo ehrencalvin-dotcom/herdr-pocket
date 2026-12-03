@@ -4,6 +4,7 @@
 // Die App reicht Adresse und Code an die Oberfläche weiter und gibt nur geprüfte Codes an die CLI.
 import { readFileSync } from "fs";
 import { join } from "path";
+import { runCmd, spawnGroup, killGroup } from "./proc.ts";
 
 export const ACCOUNT_PROVIDERS = ["claude", "codex", "gh"] as const;
 export type AccountProvider = typeof ACCOUNT_PROVIDERS[number];
@@ -85,13 +86,8 @@ export class Accounts {
   installed(p: AccountProvider): boolean { return !!Bun.which(BIN[p], { PATH: this.env.PATH }); }
 
   private async run(cmd: string[], ms = 15_000): Promise<{ code: number; out: string }> {
-    try {
-      const proc = Bun.spawn(cmd, { env: this.env, cwd: this.home, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-      const t = setTimeout(() => proc.kill(), ms);
-      const [o, e] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-      const code = await proc.exited; clearTimeout(t);
-      return { code, out: o + e };
-    } catch { return { code: 127, out: "" }; }
+    const r = await runCmd(cmd, { env: this.env, cwd: this.home, timeoutMs: ms });
+    return { code: r.code, out: r.out + r.err };
   }
 
   async status(p: AccountProvider): Promise<Account> {
@@ -122,7 +118,9 @@ export class Accounts {
     this.cancel(p, false);
     const s: Session = { view: { provider: p, state: "starting", url: null, code: null, needsCode: p === "claude", error: null, account: null, startedAt: Date.now() }, proc: null, out: "", timer: null };
     this.sessions.set(p, s);
-    const proc = Bun.spawn(LOGIN[p], { env: this.env, cwd: this.home, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    let proc: ReturnType<typeof spawnGroup>;
+    try { proc = spawnGroup(LOGIN[p], { env: this.env, cwd: this.home, stdin: "pipe" }); }
+    catch { this.sessions.delete(p); throw new AccountError(503, BIN[p] + " lässt sich nicht starten"); }
     s.proc = proc;
     const feed = async (stream: ReadableStream<Uint8Array>) => {
       const dec = new TextDecoder();
@@ -139,7 +137,7 @@ export class Accounts {
     s.timer = setTimeout(() => {
       if (this.sessions.get(p) !== s || !["starting", "waiting", "verifying"].includes(s.view.state)) return;
       s.view.state = "failed"; s.view.error = "Anmeldung abgelaufen, bitte neu starten";
-      try { proc.kill(); } catch {}
+      killGroup(proc);
     }, this.timeoutMs);
     void proc.exited.then(async code => {
       if (s.timer) clearTimeout(s.timer);
@@ -174,7 +172,7 @@ export class Accounts {
     if (s.timer) clearTimeout(s.timer);
     if (mark && ["starting", "waiting", "verifying"].includes(s.view.state)) s.view.state = "cancelled";
     if (!mark) this.sessions.delete(p);
-    try { s.proc?.kill(); } catch {}
+    if (s.proc) killGroup(s.proc);
   }
 
   cancelAll(): void { for (const p of ACCOUNT_PROVIDERS) this.cancel(p, false); }
