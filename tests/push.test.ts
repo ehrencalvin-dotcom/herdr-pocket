@@ -1,10 +1,11 @@
 import { test, expect } from "bun:test";
 import { shouldNotify, PushHub } from "../server/push.ts";
+import { DEFAULT_SETTINGS, type Settings } from "../server/store.ts";
 import { tmpdir } from "os";
 import { join } from "path";
 
 const at = (h: number, m = 0) => new Date(2026, 10, 19, h, m);
-const S = (o: any = {}) => ({ notify: { blocked: true, done: true, working: false, ...o.notify }, quiet: o.quiet ?? true });
+const S = (o: any = {}): Settings => ({ ...DEFAULT_SETTINGS, notify: { blocked: true, done: true, working: false, ...o.notify }, quiet: o.quiet ?? true });
 
 test("Freigaben kommen auch in der Ruhezeit", () => {
   expect(shouldNotify("blocked", S(), at(23, 30))).toBe(true);

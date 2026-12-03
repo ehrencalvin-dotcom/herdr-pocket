@@ -17,7 +17,7 @@ function fake(screen: () => string, extra: Record<string, (p: any) => any> = {})
 }
 const snap = (status: string): Snapshot => ({
   ok: true, spaces: [], shells: [],
-  agents: [{ id: "w1:p1", ws: "w1", tab: "w1:t1", project: "x", cwd: "/home/alex/src/x", title: "t", status: status as any, sessionId: "sid-1", since: 0 }],
+  agents: [{ id: "w1:p1", ws: "w1", tab: "w1:t1", project: "x", cwd: "/home/alex/src/x", title: "t", status: status as any, sessionId: "sid-1", since: 0, kind: "claude" }],
 });
 
 test("answer mit passendem Hash sendet die Option", async () => {
