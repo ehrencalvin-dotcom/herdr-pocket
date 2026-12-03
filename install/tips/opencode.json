@@ -1,0 +1,13 @@
+[
+ {"id": "oc-init", "line": "`/init` legt eine AGENTS.md mit Anweisungen für opencode an.", "explanation": "opencode liest AGENTS.md im Projekt bei jedem Start.\n- Dort stehen Befehle zum Bauen und Testen und die Eigenheiten des Projekts.\n- Globale Regeln stehen in ~/.config/opencode/AGENTS.md."},
+ {"id": "oc-tab", "line": "Mit der Tab-Taste wechselst du zwischen den Agents „build“ und „plan“.", "explanation": "„plan“ liest und plant nur, ohne Dateien zu ändern. „build“ setzt um. Erst planen, dann bauen spart Fehlversuche."},
+ {"id": "oc-undo", "line": "`/undo` nimmt die letzte Nachricht samt Dateiänderungen zurück, `/redo` stellt sie wieder her.", "explanation": "opencode merkt sich vor jedem Schritt den Stand der Dateien. Ideal, wenn ein Versuch danebenging."},
+ {"id": "oc-at", "line": "Mit `@` verweist du auf eine Datei, opencode liest sie dann gezielt.", "explanation": "Tippe @ und den Anfang des Dateinamens, opencode schlägt passende Dateien vor."},
+ {"id": "oc-bang", "line": "Eine Nachricht mit `!` am Anfang führt einen Shell-Befehl aus.", "explanation": "Zum Beispiel `!git status`. Die Ausgabe landet im Verlauf und opencode kann darauf eingehen."},
+ {"id": "oc-models", "line": "`/models` wählt das Modell.", "explanation": "Für Kleinkram reicht ein kleines lokales Modell, für schwierige Aufgaben lohnt ein stärkeres."},
+ {"id": "oc-compact", "line": "`/compact` fasst die Unterhaltung zusammen, damit der Kontext nicht vollläuft.", "explanation": "Gerade bei lokalen Modellen mit kleinem Kontextfenster wichtig."},
+ {"id": "oc-sessions", "line": "`/sessions` zeigt frühere Unterhaltungen zum Fortsetzen.", "explanation": "Mit `/new` beginnst du stattdessen eine frische Unterhaltung."},
+ {"id": "oc-editor", "line": "`/editor` öffnet deinen Editor für lange Nachrichten.", "explanation": "Nimmt den Editor aus der Umgebungsvariable EDITOR."},
+ {"id": "oc-share", "line": "`/share` erzeugt einen Link zur Unterhaltung, `/unshare` nimmt ihn zurück.", "explanation": "Achtung: geteilte Unterhaltungen liegen auf den Servern von opencode und sind über den Link lesbar."},
+ {"id": "oc-export", "line": "`/export` speichert die Unterhaltung als Markdown.", "explanation": "Zum Nachlesen oder Weitergeben einer Lösung."}
+]

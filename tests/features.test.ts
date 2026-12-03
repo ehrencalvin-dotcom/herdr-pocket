@@ -10,13 +10,13 @@ test("ohne features.json: erkennt Programme und Gmail-MCP", () => {
   const { s, h } = dirs();
   writeFileSync(join(h, ".claude.json"), JSON.stringify({ mcpServers: { "google-workspace": {}, browser: {} } }));
   const f = loadFeatures(s, h, c => (["claude", "opencode", "rg"].includes(c) ? "/bin/" + c : null));
-  expect(f).toEqual({ kinds: ["claude", "opencode"], localModel: "", telegram: true, mail: true, search: true, gh: false, browser: true });
+  expect(f).toEqual({ kinds: ["claude", "opencode"], localModel: "", telegram: true, mail: true, search: true, gh: false, browser: true, agentTips: true });
 });
 
 test("features.json hat Vorrang, unbekannte Agents fallen weg, ohne Agent bleibt Claude", () => {
   const { s, h } = dirs();
   writeFileSync(join(s, "features.json"), JSON.stringify({ kinds: ["codex", "foo"], localModel: " Qwen 3.5 9B ", telegram: false, mail: false, search: true }));
-  expect(loadFeatures(s, h, () => null)).toEqual({ kinds: ["codex"], localModel: "Qwen 3.5 9B", telegram: false, mail: false, search: true, gh: false, browser: true });
+  expect(loadFeatures(s, h, () => null)).toEqual({ kinds: ["codex"], localModel: "Qwen 3.5 9B", telegram: false, mail: false, search: true, gh: false, browser: true, agentTips: true });
   writeFileSync(join(s, "features.json"), JSON.stringify({ kinds: [] }));
   expect(loadFeatures(s, h, () => null).kinds).toEqual(["claude"]);
   writeFileSync(join(s, "features.json"), "kaputt");

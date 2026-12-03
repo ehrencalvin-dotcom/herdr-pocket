@@ -85,7 +85,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
       if (u.pathname.endsWith("/commands") && manyCmds) return J({ commands: Array.from({ length: 20 }, (_, i) => ({ name: "cmd" + i, desc: "" })) });
       if (u.pathname.endsWith("/commands")) return J({ commands: [{ name: "clear", desc: "Leeren" }, { name: "compact", desc: "Zusammenfassen" }, { name: "commit-commands:commit", desc: "Commit" }, { name: "mcp", desc: "MCP" }] });
-      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null });
+      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null, tip: quickTip });
       if (u.pathname.endsWith("/feed") && withBash) return J({ feed: [{ t: "text", v: "Bitte so:\n```\n! ping -c 1 gw\n```" }, { t: "bash", cmd: "ping -c 1 gw", at: Date.parse("2026-12-02T22:47:17Z"), out: "PING gw\n1 received", err: "warn <x>" }, { t: "bash", cmd: "sleep 9", at: Date.parse("2026-12-02T22:50:00Z") }, { t: "text", v: "Ok" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/feed") && withHist) return J({ feed: [{ t: "user", v: "erste" }, { t: "text", v: "Antwort" }, { t: "user", v: "zweite\nmit Zeile" }, { t: "user", v: "dritte" }], screen: null, dialog: null, tip: null, auth: null, panel: null });
       if (u.pathname.endsWith("/feed") && withSpinner) return J({ feed: [{ t: "user", v: "a" }, { t: "tool", k: "Bash", a: "x", s: "ok" }, { t: "tool", k: "Bash", a: "y", s: "ok" }, { t: "user", v: "b" }, { t: "tool", k: "Bash", a: "z", s: "ok" }, { t: "tool", k: "Read", a: "q", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: { secs: 647, tokens: "11.2k", note: "thinking" }, pending: ["Und das <hier> bitte auch"] });
@@ -142,6 +142,7 @@ let withSpinner = false;
 let withHist = false;
 let withBash = false;
 let quickFeed: any[] | null = null;
+let quickTip: any = null;
 let manyCmds = false;
 let blockSend = false;
 let tipNow: any = null;
@@ -2329,4 +2330,27 @@ test("Fehler melden: Formular, Vorschau mit dem gesendeten Text, dann melden", a
   expect(calls.some(c => c.p === "/api/report" && c.m === "POST")).toBe(true);
   expect(d.querySelector(".report")).toBeNull();
   await w.happyDOM.abort(); w.close();
+});
+
+test("Eigene Tipps (Codex, opencode): Karte, Wusste ich schon merkt auf dem Server, Besprechen zitiert", async () => {
+  quickFeed = [{ t: "user", v: "Hallo" }, { t: "text", v: "OK" }];
+  quickTip = { tag: "opencode-Tipp", line: "`/undo` nimmt zurück.", explanation: "Mehr dazu.", id: "oc-undo", own: true, options: [{ key: "known", label: "Knew this already" }, { key: "later", label: "Dismiss" }] };
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(d.querySelector(".tipcard .tiph")!.textContent).toContain("opencode-Tipp");
+    calls.length = 0;
+    (d.querySelector('.tipcard [data-tipkey="known"]') as any).click();
+    await new Promise(r => setTimeout(r, 50));
+    expect(calls.find(c => c.p.endsWith("/tip"))!.body).toEqual({ key: "known", own: true, id: "oc-undo" });
+    await new Promise(r => setTimeout(r, 800));
+    calls.length = 0;
+    (d.querySelector(".tipcard [data-tipchat]") as any).click();
+    await new Promise(r => setTimeout(r, 50));
+    expect((d.getElementById("msg") as any).value).toContain("> opencode-Tipp · `/undo` nimmt zurück.");
+    expect(calls.find(c => c.p.endsWith("/tip"))!.body).toEqual({ key: "known", own: true, id: "oc-undo" });
+    await w.happyDOM.abort(); w.close();
+  } finally { quickFeed = null; quickTip = null; }
 });

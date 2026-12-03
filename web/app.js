@@ -1163,6 +1163,7 @@
       row("gh", "Pull Requests und CI", a.gh ? "über die GitHub CLI" : "GitHub CLI fehlt", f.gh, a.gh || f.gh) +
       row("answers", "Antwortknöpfe", answersSub(v.answers), v.answers.state !== "aus", Object.values(v.answers.agents).some(x => x !== "eigen")) +
       (a.claude && f.kinds.includes("claude") ? row("tips", "Tipps in Claude Code", "Plugin „You should know“ mit „Wusste ich schon“", v.tips, true) : "") +
+      (f.kinds.some(k => k === "codex" || k === "opencode") ? row("agentTips", "Tipps für Codex und opencode", "Karte über dem Eingabefeld, gemerkt auf dem Server", f.agentTips !== false, true) : "") +
       row("usage", "Abo-Anzeige im Kopf", v.usage === "fremd" ? "es gibt schon eine andere Statuszeile in ~/.claude/settings.json" : "Statuszeile in ~/.claude/settings.json", v.usage === "an", v.usage !== "fremd");
   }
   // Update aus GitHub: Stand, neue Commits, Testergebnis, ein Knopf. Punkt am Tab Einstellungen, wenn es losgehen kann.
@@ -2242,13 +2243,14 @@
           drafts[id] = ta.value; store.set("drafts", drafts); autoGrow(ta);
           ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
         }
-        const done = opts.find(o => /^Understood$/i.test(o.label)) || opts.find(o => /^Dismiss$/i.test(o.label)) || opts.find(o => o.key === "0");
+        const done = tip.own ? { key: "known" } : opts.find(o => /^Understood$/i.test(o.label)) || opts.find(o => /^Dismiss$/i.test(o.label)) || opts.find(o => o.key === "0");
         if (!done) return;
         key = done.key;
         toast("Im Eingabefeld, ergänze und sende selbst");
       }
       if (key === "1" && !(opt && /^Chat/i.test(opt.label))) tipOpen[id] = true;
-      act(() => API.post("/api/agents/" + enc(id) + "/tip", { key })).then(() => { setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }).catch(() => {});
+      if (tip && tip.own) { feeds[id].tip = null; renderMain(); }
+      act(() => API.post("/api/agents/" + enc(id) + "/tip", tip && tip.own ? { key, own: true, id: tip.id } : { key })).then(() => { setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }).catch(() => {});
       return;
     }
     if (t.dataset.quick) {

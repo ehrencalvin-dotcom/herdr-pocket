@@ -130,7 +130,7 @@ if [ -f "$CONF" ] && [ -s "$STATE/features.json" ] && command -v jq >/dev/null; 
   fi
   [ "$(fj '.localModel | type')" = string ] && LOCAL_MODEL=$(fj .localModel)
   TELEGRAM=$(yn "$(fj .telegram)" "${TELEGRAM:-}"); MAIL=$(yn "$(fj .mail)" "${MAIL:-}")
-  SEARCH=$(yn "$(fj .search)" "${SEARCH:-}"); GH=$(yn "$(fj .gh)" "${GH:-}")
+  SEARCH=$(yn "$(fj .search)" "${SEARCH:-}"); GH=$(yn "$(fj .gh)" "${GH:-}"); AGENT_TIPS=$(yn "$(fj .agentTips)" "${AGENT_TIPS:-}")
   grep -qs '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md" "$HOME/.config/opencode/AGENTS.md" && ANSWERS=j || { [ "${ANSWERS:-}" = j ] && ANSWERS=n; }
   [ -s "$HOME/.claude/settings.json" ] && { [ "$(jq -r '.enabledPlugins["cc-plugin-you-should-know@builtin"] // false' "$HOME/.claude/settings.json")" = true ] && TIPS=j || { [ "${TIPS:-}" = j ] && TIPS=n; }; }
   [ -s "$HOME/.claude/settings.json" ] && { jq -r '.statusLine.command // ""' "$HOME/.claude/settings.json" | grep -q usage-statusline.sh && USAGE=j || { [ "${USAGE:-}" = j ] && USAGE=n; }; }
@@ -179,6 +179,7 @@ on VOICE && secret GROQ_NEW "Groq-API-Key"
 yesno TELEGRAM "Telegram für Ergebnisse von Aufträgen (Bot-Token und Chat in den Einstellungen der App)" n
 yesno MAIL "E-Mail für Aufträge (braucht einen Gmail-MCP-Server in Claude Code)" n
 yesno ANSWERS "Antwortknöpfe: Regel in die globale Anweisungsdatei jedes gewählten Agents eintragen" j
+{ on AG_CODEX || on AG_OPENCODE; } && yesno AGENT_TIPS "Tipps für Codex und opencode in der App (Karte mit „Wusste ich schon“)" j || AGENT_TIPS=${AGENT_TIPS:-n}
 on AG_CLAUDE && yesno TIPS "Tipps in Claude Code (Plugin „You should know“ mit „Wusste ich schon“)" j || TIPS=${TIPS:-n}
 on AG_CLAUDE && yesno USAGE "Abo-Anzeige im Kopf der App (Statuszeile in ~/.claude/settings.json)" j || USAGE=${USAGE:-n}
 yesno GH "GitHub CLI für Pull Requests und CI" j
@@ -190,8 +191,8 @@ else FIREWALL=n; fi
 
 # Antworten speichern (ohne Schlüssel)
 {
-  echo "# herdr-pocket install.sh, $(date -Iseconds)"
-  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS USAGE GH SEARCH FIREWALL FW_FROM; do
+  echo "# herdr-pocket install.sh: Antworten des Assistenten (bash install.sh liest sie als Vorgabe)"
+  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM; do
     printf '%s=%q\n' "$v" "${!v:-}"
   done
 } | write_if_changed "$CONF" 600 && ok "Antworten gespeichert: $CONF" || true
@@ -545,8 +546,8 @@ kinds=(); on AG_CLAUDE && kinds+=('"claude"'); on AG_CODEX && kinds+=('"codex"')
 jb() { on "$1" && echo true || echo false; }
 jq -n --argjson k "[$(IFS=,; echo "${kinds[*]}")]" --arg m "$LOCAL_MODEL" \
   --argjson tg "$(jb TELEGRAM)" --argjson mail "$(jb MAIL)" --argjson s "$(jb SEARCH)" --argjson gh "$(jb GH)" \
-  --argjson br "$(jb BROWSER)" \
-  '{kinds: $k, localModel: $m, telegram: $tg, mail: $mail, search: $s, gh: $gh, browser: $br}' 2>/dev/null \
+  --argjson br "$(jb BROWSER)" --argjson at "$(jb AGENT_TIPS)" \
+  '{kinds: $k, localModel: $m, telegram: $tg, mail: $mail, search: $s, gh: $gh, browser: $br, agentTips: $at}' 2>/dev/null \
   | write_if_changed "$STATE/features.json" 600 && ok "Bausteine für die App: $STATE/features.json" || true
 [ -s "$STATE/features.json" ] || die "features.json fehlt (jq installiert?)"
 

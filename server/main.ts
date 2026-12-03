@@ -13,6 +13,7 @@ import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
 import { readAgentLog, agentLogMtime } from "./agentlogs.ts";
+import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
@@ -475,7 +476,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     // MCP-Anmeldung im Terminal: als Karte mit sauberem Link und Feld für die Adresse aus dem Browser
     const auth = a.status === "working" || a.status === "blocked" ? parseAuth(visible) : null;
     // Maßgeblich ist das Terminal: steht dort kein Tipp mehr (z. B. nach "Dismiss"), gibt es keine Karte, auch wenn die Plugin-Datei noch hinterherhinkt
-    return json({ feed: i?.feed.slice(-300) ?? [], screen, dialog, runsent: runSentOf(a), tip: tipInfoNow && tipScreen ? { ...tipInfoNow, options: tipScreen.options } : null, auth,
+    // Codex und opencode haben kein Tipp-Plugin: eigene Tipps aus dem Katalog, nur wenn der Agent gerade nicht arbeitet
+    const ownTip = (a.kind === "codex" || a.kind === "opencode") && FEATURES.agentTips && i && a.status !== "working" && a.status !== "blocked" ? nextTip(APP_ROOT, STATE_DIR, a.kind) : null;
+    return json({ feed: i?.feed.slice(-300) ?? [], screen, dialog, runsent: runSentOf(a), tip: ownTip || (tipInfoNow && tipScreen ? { ...tipInfoNow, options: tipScreen.options } : null), auth,
       // Sonstiges offenes Menü im Terminal (z. B. /mcp): im Chat zeigen, sonst sieht man es nur im Terminal
       panel: !auth && !tipScreen && !dialog ? parsePanel(visible, a.kind === "claude") : null,
       // Statuszeile beim Arbeiten (Dauer, Tokens), damit man sieht, dass wirklich noch etwas passiert
@@ -501,6 +504,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/tip$/))) {
     const b = await body();
+    if (b.own) { try { answerTip(STATE_DIR, String(b.id || ""), String(b.key || "")); } catch (e: any) { return fail(400, e.message); } return json({ ok: true }); }
     await actions.tipKey(r[1], String(b.key ?? ""));
     setTimeout(() => broadcast({ type: "feed", pane: r![1] }), 600);
     return json({ ok: true });

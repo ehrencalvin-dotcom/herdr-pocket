@@ -62,6 +62,7 @@ TELEGRAM=j
 MAIL=j
 ANSWERS=j
 TIPS=j
+AGENT_TIPS=j
 USAGE=j
 GH=j
 SEARCH=j
@@ -88,7 +89,7 @@ section "Prüfen: Bausteine"
 F="$STATE/features.json"
 check "features.json: alle Agents" jq -e '.kinds == ["claude","codex","opencode"]' "$F"
 check "features.json: Modellname" jq -e '.localModel == "Testmodell 1B"' "$F"
-check "features.json: Telegram, Mail, Suche, gh, Browser an" jq -e '.telegram and .mail and .search and .gh and .browser' "$F"
+check "features.json: Telegram, Mail, Suche, gh, Browser, Tipps an" jq -e '.telegram and .mail and .search and .gh and .browser and .agentTips' "$F"
 check "features.json Rechte 600" sh -c "[ \$(stat -c %a '$F') = 600 ]"
 check "Zustand per API: Bausteine" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.features.kinds | length == 3'"
 check "Antwortknöpfe-Regel in CLAUDE.md" grep -q '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md"

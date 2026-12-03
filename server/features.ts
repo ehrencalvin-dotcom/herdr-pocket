@@ -12,6 +12,7 @@ export type Features = {
   search: boolean;        // Suche über alle Verläufe (ripgrep)
   gh: boolean;            // Pull Requests und CI im Tab Änderungen (GitHub CLI)
   browser: boolean;       // Browser-Tab (nur, wenn HERDR_APP_BROWSER_UPSTREAM gesetzt ist)
+  agentTips: boolean;     // eigene Tipps für Codex und opencode (Claude hat dafür sein Plugin)
 };
 export type Avail = { claude: boolean; codex: boolean; opencode: boolean; rg: boolean; gh: boolean; browser: boolean; mailMcp: boolean };
 
@@ -41,6 +42,7 @@ export function loadFeatures(stateDir: string, home: string, which: Which): Feat
     search: bool("search", () => !!which("rg")),
     gh: bool("gh", () => !!which("gh")),
     browser: bool("browser", () => true),
+    agentTips: bool("agentTips", () => true),
   };
 }
 
@@ -53,7 +55,7 @@ export function availability(home: string, which: Which, browserConfigured: bool
 export function saveFeatures(stateDir: string, patch: Record<string, unknown>): void {
   const path = join(stateDir, "features.json");
   const f = readObj(path);
-  for (const k of ["telegram", "mail", "search", "gh", "browser"]) if (typeof patch[k] === "boolean") f[k] = patch[k];
+  for (const k of ["telegram", "mail", "search", "gh", "browser", "agentTips"]) if (typeof patch[k] === "boolean") f[k] = patch[k];
   if (Array.isArray(patch.kinds)) {
     const kinds = KINDS.filter(k => (patch.kinds as unknown[]).includes(k));
     if (!kinds.length) throw new Error("Mindestens ein Agent muss an bleiben");
