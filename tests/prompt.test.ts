@@ -248,3 +248,11 @@ test("parseWelcome: Version, Modell, Effort, Abo und Ordner aus dem Startbildsch
   expect(parseWelcome(s.replace("Haiku 5.5 with low effort · Claude Ultra", "Opus 5.5 · API Usage Billing"))).toMatchObject({ model: "Opus 5.5", modelId: "claude-opus-5-5", effort: null, plan: "API Usage Billing" });
   expect(parseWelcome("Normaler Bildschirm ohne Logo")).toBeNull();
 });
+
+test("Codex beim Start: Frage zum Vertrauen in Hooks wird als Frage mit drei Optionen erkannt", async () => {
+  const { parseDialog } = await import("../server/prompt.ts");
+  const d = parseDialog(await Bun.file(import.meta.dir + "/fixtures/screens/screen-codex-hooks.txt").text())!;
+  expect(d.question).toBe("Hooks need review");
+  expect(d.options).toEqual(["Review hooks", "Trust all and continue", "Continue without trusting (hooks won't run)"]);
+  expect(d.cursor).toBe(1);
+});
