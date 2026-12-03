@@ -1,0 +1,35 @@
+# Security
+
+herdr-pocket remote-controls coding agents that run with your user's rights on your server. Whoever can use the app can, in effect, run commands on that server. This page explains how the app protects that access, where its limits are, and how to report a vulnerability.
+
+## Reporting a vulnerability
+
+Please do not open a public issue for security problems. Use GitHub's private vulnerability reporting ("Security" tab of the repository, "Report a vulnerability"). You will get an answer within a few days. Please include the version (commit shown in Settings, About) and steps to reproduce.
+
+## Threat model
+
+| Who | What the app does about it |
+|---|---|
+| Someone on the internet who finds your URL | Every request needs a login: Cloudflare Access (JWT checked against your team and the allowed e-mail addresses) or the built-in login (password with argon2id plus TOTP, or a passkey). Without a login only `/api/health` and the login page answer. |
+| A malicious web page you visit while logged in | Writing requests need the app's own `Origin` and the header `X-Herdr-App`, which a foreign page cannot set. WebSockets check the `Origin` too. The `Host` header must be one the app knows (`HERDR_APP_ALLOWED_HOSTS` adds more), which blocks DNS rebinding, also in local mode without a login. A Content Security Policy only allows the app's own scripts, and the app cannot be framed by other sites. |
+| Brute force on the built-in login | Failed attempts are counted per client address (20 per 15 minutes), so an attacker cannot lock you out. Session tokens are 256-bit random values, stored only as SHA-256 hashes, cookies are `HttpOnly`, `SameSite=Lax` and `Secure` over https. Changing the password ends all other sessions. |
+| A malicious repository an agent opens | Claude Code asks "Do you trust this folder?" before it runs hooks or MCP servers from a repo. The app shows that question as a card and does not answer it on its own unless you turn on "Ordner-Vertrauen selbst bestätigen". The app's own `git status` and `git log` calls run with `core.fsmonitor` and hooks disabled. |
+| A dev server in the preview | The preview proxy never forwards the app's session cookie or Cloudflare cookies to the dev server. Note: the preview runs under the app's origin, so scripts of the page you preview can use the app like you can. Only preview your own projects. |
+
+## Limits you should know
+
+- **Agents are not sandboxed by the app.** They run as your user and can do what your user can do, including reading your files and, if your user is in the `docker` group, controlling Docker (which is equivalent to root on the host). The Docker packaging makes installation reproducible; it is not a security boundary. Run herdr-pocket under a dedicated user if you want to limit what agents can reach.
+- **The browser for the agents** (optional Chrome container) keeps the sessions you log in to. Its control port listens on `127.0.0.1` only, so any local user of the server can reach it. Use it on single-user servers.
+- **Mode "VPN" without login** (`HERDR_APP_AUTH=none`) is only safe inside a network that only you can reach.
+- **Backups with secrets** are encrypted with your password (PBKDF2, 600 000 rounds, AES-256-GCM). Importing a backup means fully trusting it: scheduled jobs from it run with your rights.
+
+## What the app stores and sends
+
+See [PRIVACY.md](PRIVACY.md).
+
+## Hardening checklist
+
+- Use https (Cloudflare Tunnel or Tailscale). Push notifications and passkeys need it anyway.
+- Prefer Cloudflare Access with a single allowed e-mail, or the built-in login with a passkey.
+- Keep "Ordner-Vertrauen selbst bestätigen" off.
+- Keep the app updated (Settings, Update). The Settings page "Systemzustand" shows what needs attention.
