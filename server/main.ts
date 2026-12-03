@@ -45,7 +45,7 @@ import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Setti
 import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
-import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.ts";
+import { gitInfo, fileDiff, push as gitPush, commit as gitCommit, GitError, type Exec } from "./git.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
@@ -1211,6 +1211,14 @@ async function route(req: Request, url: URL): Promise<Response> {
     const out = await gitPush(exec, a.cwd);
     activity.add({ s: "push", pane: a.id, project: a.project, w: LABEL.push, d: out.split("\n")[0] || a.title });
     return json({ ok: true, out });
+  }
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/git\/commit$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const b = await req.json().catch(() => ({}));
+    const paths = Array.isArray(b.paths) ? b.paths.filter((x: unknown) => typeof x === "string").slice(0, 500) : undefined;
+    const subject = await gitCommit(exec, a.cwd, String(b.message || ""), paths);
+    activity.add({ s: "commit", pane: a.id, project: a.project, w: LABEL.commit, d: subject.slice(0, 200) });
+    return json({ ok: true, subject });
   }
   // Vorschau schließen: Cookie für absolute Pfade des Dev-Servers löschen
   if (req.method === "DELETE" && p === "/api/preview") return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": previewCookie(null, ORIGIN.startsWith("https:")) } });

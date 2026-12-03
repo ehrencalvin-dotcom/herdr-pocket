@@ -2,7 +2,7 @@ import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseStatus, parseLog, parsePr, gitInfo, fileDiff, push, GitError, type Exec } from "../server/git.ts";
+import { parseStatus, parseLog, parsePr, gitInfo, fileDiff, push, commit, GitError, type Exec } from "../server/git.ts";
 
 test("parseStatus: Branch, Upstream, Ahead/Behind und Dateiarten", () => {
   const out = [
@@ -138,4 +138,28 @@ test("push behält die Hooks des Repositories (pre-push ist gewollt)", async () 
   await push(exec, "/r");
   expect(calls.find(c => c.includes("status"))).toContain("core.hooksPath=/dev/null");
   expect(calls.find(c => c.includes("push"))!.join(" ")).not.toContain("hooksPath");
+});
+
+test("commit: alle Änderungen oder nur gewählte Dateien, Nachricht als eigenes Argument", async () => {
+  const d = mkdtempSync(join(tmpdir(), "herdr-commit-"));
+  try {
+    const g = (...a: string[]) => realExec(["git", "-C", d, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+    await g("init", "-q", "-b", "main");
+    writeFileSync(join(d, "a.txt"), "eins\n"); await g("add", "a.txt"); await g("commit", "-q", "-m", "Start");
+    await g("config", "user.name", "T"); await g("config", "user.email", "t@x");
+    writeFileSync(join(d, "a.txt"), "zwei\n"); writeFileSync(join(d, "b.txt"), "neu\n"); writeFileSync(join(d, "c.txt"), "bleibt\n");
+    const out = await commit(realExec, d, "--amend ist nur Text", ["a.txt", "b.txt"]);
+    expect(out).toContain("--amend ist nur Text");
+    const log = await g("log", "--format=%s");
+    expect(log.out.trim().split("\n")).toEqual(["--amend ist nur Text", "Start"]);
+    const info = await gitInfo(realExec, d, false);
+    expect(info.repo && info.status.files.map(f => f.path)).toEqual(["c.txt"]);
+    await commit(realExec, d, "Rest");
+    const info2 = await gitInfo(realExec, d, false);
+    expect(info2.repo && info2.status.files.length).toBe(0);
+    await expect(commit(realExec, d, "nichts")).rejects.toThrow("Nichts zu committen");
+    await expect(commit(realExec, d, "   ")).rejects.toThrow("Nachricht");
+    writeFileSync(join(d, "a.txt"), "drei\n");
+    await expect(commit(realExec, d, "x", ["../../etc/passwd"])).rejects.toThrow("nicht geändert");
+  } finally { rmSync(d, { recursive: true, force: true }); }
 });
