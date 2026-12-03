@@ -253,13 +253,29 @@ test("JobStore mit anderem Anbieter: Lauf über runner statt claude -p, ohne run
   const spawned: string[][] = [];
   const s = new JobStore(d, async cmd => { spawned.push(cmd); return { code: 0, out: '{"result":"von Claude"}', err: "" }; }, async () => []);
   const prompts: string[] = [];
-  s.runner = async (_j, prompt) => { prompts.push(prompt); return { code: 0, text: "von Codex", cost: 0, ok: true, err: "" }; };
-  const j = s.upsert({ name: "Prüfen", prompt: "Schau nach", cwd: d, cron: "0 7 * * *", model: "sonnet", effort: "medium" });
+  const seen: string[] = [];
+  s.runner = async (j, prompt) => { prompts.push(prompt); seen.push(j.engine + ":" + j.model + ":" + j.effort); return { code: 0, text: "von Codex", cost: 0, ok: true, err: "" }; };
+  s.check = (engine, model, effort) => engine === "codex" ? { model: model || "gpt-6-luna", effort: effort || "medium" } : engine === "claude" ? { model, effort } : "Unbekannter Agent";
+  const j = s.upsert({ name: "Prüfen", prompt: "Schau nach", cwd: d, cron: "0 7 * * *", engine: "codex" });
+  expect(j).toMatchObject({ engine: "codex", model: "gpt-6-luna", effort: "medium" });
   expect(await s.run(j.id, true)).toMatchObject({ ok: true, text: "von Codex", cost: 0 });
   expect(spawned).toEqual([]);
   expect(prompts[0]).toStartWith("Schau nach");
+  expect(seen).toEqual(["codex:gpt-6-luna:medium"]);
+  // Codex-Auftrag fällt nie still auf Claude zurück
   s.runner = async () => null;
-  expect((await s.run(j.id, true)).text).toBe("von Claude");
+  expect((await s.run(j.id, true)).ok).toBe(false);
+  expect(spawned).toEqual([]);
+  // Claude-Auftrag läuft über claude -p, nicht über den runner
+  const c = s.upsert({ name: "Claude", prompt: "x", cwd: d, cron: "0 7 * * *", engine: "claude", model: "sonnet", effort: "medium" });
+  expect((await s.run(c.id, true)).text).toBe("von Claude");
+  // Modell verschwindet aus der Liste: Pausieren geht trotzdem, neues Setzen wird geprüft
+  s.check = (engine, model, effort) => engine === "codex" ? (model && model !== "gpt-7" ? "Unbekanntes Modell für Codex" : { model: "gpt-7", effort: effort || "medium" }) : engine === "claude" ? { model, effort } : "Unbekannter Agent";
+  expect(s.upsert({ enabled: false }, j.id)).toMatchObject({ enabled: false, model: "gpt-6-luna" });
+  expect(() => s.upsert({ model: "gpt-6-luna" }, j.id)).toThrow("Unbekanntes Modell für Codex");
+  // Agent gewechselt: altes Modell gilt nicht mehr
+  expect(s.upsert({ engine: "codex" }, c.id)).toMatchObject({ engine: "codex", model: "gpt-7" });
+  expect(() => s.upsert({ name: "y", prompt: "x", cwd: d, cron: "0 7 * * *", engine: "opencode" })).toThrow("Unbekannter Agent");
   rmSync(d, { recursive: true, force: true });
 });
 

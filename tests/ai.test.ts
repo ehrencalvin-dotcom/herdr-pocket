@@ -10,12 +10,14 @@ const api = { provider: "auto" as const, baseUrl: "http://llm:4000/v1", model: "
 test("Anbieter: automatisch Claude, dann Codex, dann eigene API; Gewähltes nur, wenn nutzbar", () => {
   expect(pickProvider(DEFAULT_AI, ["claude", "codex"])).toBe("claude");
   expect(pickProvider(DEFAULT_AI, ["codex", "opencode"])).toBe("codex");
-  expect(pickProvider(DEFAULT_AI, ["opencode"])).toBeNull();
+  expect(pickProvider(DEFAULT_AI, ["opencode"])).toBe("opencode");
+  expect(pickProvider(DEFAULT_AI, [])).toBeNull();
   expect(pickProvider(api, ["opencode"])).toBe("openai");
   expect(pickProvider({ ...api, provider: "codex" }, ["claude"])).toBeNull();
   expect(pickProvider({ ...api, provider: "openai" }, ["claude"])).toBe("openai");
-  expect(canRunJobs("openai")).toBe(false);
-  expect(canRunJobs("codex")).toBe(true);
+  expect(canRunJobs([])).toBe(false);
+  expect(canRunJobs(["codex"])).toBe(true);
+  expect(canRunJobs(["opencode"])).toBe(true);
 });
 
 test("Einstellungen: Adresse geprüft, Schlüssel getrennt und nur für den Dienst lesbar", () => {
@@ -84,4 +86,30 @@ test("Gespräch über eigene API: Antwort kommt gestreamt, Auftrag an den Agent 
   expect(bodies[1].messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "user"]);
   expect(bodies[1].stream).toBe(true);
   t.close();
+});
+
+test("opencode als Hintergrund-KI und für Aufträge: opencode run mit Modell, Text der letzten Runde, Kosten", async () => {
+  const { parseOpencodeRun, opencodeRunArgs, runOpencodeJob } = await import("../server/ai.ts");
+  expect(opencodeRunArgs("hallo", "litellm/qwen")).toEqual(["opencode", "run", "--format", "json", "-m", "litellm/qwen", "--", "hallo"]);
+  expect(opencodeRunArgs("hallo")).toEqual(["opencode", "run", "--format", "json", "--", "hallo"]);
+  const out = [
+    { type: "step_start" }, { type: "text", part: { text: "Zwischenstand" } }, { type: "step_finish", part: { cost: 0.01 } },
+    { type: "step_start" }, { type: "text", part: { text: "Fertig." } }, { type: "step_finish", part: { cost: 0.02 } },
+  ].map(x => JSON.stringify(x)).join("\n") + "\nkaputt";
+  expect(parseOpencodeRun(out)).toEqual({ text: "Fertig.", cost: 0.03 });
+  const seen: any[] = [];
+  const spawn = async (cmd: string[], cwd: string) => { seen.push({ cmd, cwd }); return { code: 0, out, err: "" }; };
+  const c: Ctx = { provider: "opencode", settings: DEFAULT_AI, key: "", spawn };
+  expect(await complete(c, { system: "S", user: "U", model: "litellm/qwen" })).toBe("Fertig.");
+  expect(seen[0].cmd.slice(0, 6)).toEqual(["opencode", "run", "--format", "json", "-m", "litellm/qwen"]);
+  expect(await runOpencodeJob(spawn, "P", "/w", 1000, "ollama/llama")).toMatchObject({ ok: true, text: "Fertig.", cost: 0.03 });
+  expect(seen[1]).toEqual({ cmd: ["opencode", "run", "--format", "json", "-m", "ollama/llama", "--", "P"], cwd: "/w" });
+});
+
+test("Codex mit gewähltem Modell: exec bekommt -m und Effort, Aufträge ebenso", async () => {
+  expect(codexExecArgs("p", "/o", { model: "gpt-6-luna", effort: "low" }).slice(0, 9)).toEqual(["codex", "exec", "--skip-git-repo-check", "--color", "never", "-m", "gpt-6-luna", "-c", 'model_reasoning_effort="low"']);
+  const seen: string[][] = [];
+  await runCodexJob(async cmd => { seen.push(cmd); return { code: 0, out: "", err: "" }; }, "P", "/w", 1000, { model: "gpt-6.2-sol", effort: "high" });
+  expect(seen[0]).toContain("gpt-6.2-sol");
+  expect(seen[0]).toContain('model_reasoning_effort="high"');
 });

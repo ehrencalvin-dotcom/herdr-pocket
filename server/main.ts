@@ -13,7 +13,8 @@ import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
 import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback, codexUsage } from "./agentlogs.ts";
-import { codexModels, checkCodex } from "./codexmodels.ts";
+import { codexModels } from "./codexmodels.ts";
+import { catalogs, catalogOf, pick, CLAUDE_MODELS } from "./models.ts";
 import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
@@ -27,7 +28,7 @@ import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
 import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
 import { loadSmtp, saveSmtp, smtpPass, sendMail, MailError } from "./mail.ts";
-import { loadAi, saveAi, aiKey, pickProvider, canRunJobs, complete as aiComplete, talkStarter, runCodexJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
+import { loadAi, saveAi, aiKey, pickProvider, canRunJobs, JOB_ENGINES, complete as aiComplete, talkStarter, runCodexJob, runOpencodeJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
@@ -159,13 +160,16 @@ const poller = new Poller();
 // Codex mit Hintergrunddienst meldet seine Sitzung ans falsche Fenster: dann selbst zuordnen (agentlogs.ts)
 poller.sessionFallback = (a, all) => (a.kind === "codex" && (FEATURES.kinds || []).includes("codex") ? codexSessionFallback(a, all) : null);
 const actions = new Actions(undefined as any, () => poller.snapshot);
+// Ein Modellkatalog für alle Stellen, an denen ein Modell gewählt wird (models.ts)
+const modelCatalogs = () => catalogs({ kinds: FEATURES.kinds || [], home: homedir(), localModel: FEATURES.localModel, apiModel: aiSettings.baseUrl ? aiSettings.model : "" });
+actions.catalogs = modelCatalogs;
 
 // Aufräumen: angehängte Dateien und Bilder nach einer Frist (Vorgabe 30 Tage, 0 = nie), stündlich geprüft
 const cleanupDays = () => { const d = Number(readJson<{ days?: number }>("storage.json", {}).days); return Number.isFinite(d) ? d : 30; };
 const runCleanup = () => { try { const n = cleanOld(UPLOAD_DIR, IMG_DIR, cleanupDays()); if (n) console.log("Aufgeräumt: " + n + " alte Anhänge"); } catch (e) { console.error("Aufräumen:", e); } };
 setTimeout(runCleanup, 60_000); setInterval(runCleanup, 3600_000);
 
-// Geplante Aufträge: claude -p im Ordner des Auftrags, Ergebnis per Telegram und Push
+// Geplante Aufträge: der Agent des Auftrags (Claude, Codex, opencode) im Ordner des Auftrags, Ergebnis per Telegram und Push
 const jobSpawn: Spawn = (cmd, cwd, timeoutMs, env) => exec(cmd, { cwd, timeoutMs, env });
 // Gruppe des Auftrags, sonst die Standardgruppe
 const jobChat = (j: { tgChat?: string }) => j.tgChat || telegramOf(STATE_DIR)?.chat || "";
@@ -200,8 +204,37 @@ const aiProvider = () => pickProvider(aiSettings, FEATURES.kinds || ["claude"]);
 const aiCtx = (): AiCtx | null => { const provider = aiProvider(); return provider ? { provider, settings: aiSettings, key: aiKey(STATE_DIR), spawn: jobSpawn } : null; };
 // Für Claude bleibt alles wie bisher (eigene Aufrufe); ask nur bei Codex und eigener API
 const aiAsk = () => { const c = aiCtx(); return c && c.provider !== "claude" ? (a: Ask) => aiComplete(c, a) : undefined; };
-jobs.runner = (j, prompt, timeoutMs) => aiProvider() === "codex" ? runCodexJob(jobSpawn, prompt, j.cwd, timeoutMs) : Promise.resolve(null);
-const aiView = () => { const p = aiProvider(); return { ...aiSettings, hasKey: !!aiKey(STATE_DIR), effective: p, jobs: canRunJobs(p) }; };
+// Aufträge: jeder Auftrag hat seinen Agent (engine) mit Modell und Effort aus dem Katalog
+const jobEngines = () => (FEATURES.kinds || []).filter(k => JOB_ENGINES.includes(k));
+jobs.check = (engine, model, effort) => {
+  if (!jobEngines().includes(engine)) return "Dieser Agent ist hier nicht eingerichtet";
+  const cat = catalogOf(modelCatalogs(), engine);
+  if (!cat) return "Unbekannter Agent";
+  const r = pick(cat, { model, effort }, true);
+  return typeof r === "string" ? r : { model: r.model || "", effort: r.effort || "" };
+};
+jobs.defaultEngine = () => { const p = aiProvider(); return p && jobEngines().includes(p) ? p : jobEngines()[0] || "claude"; };
+jobs.runner = (j, prompt, timeoutMs) => {
+  const env: Record<string, string> = jobChat(j) ? { HERDR_TELEGRAM_CHAT: jobChat(j) } : {};
+  const sp: Spawn = (cmd, cwd, t) => jobSpawn(cmd, cwd, t, env);
+  // Modell inzwischen nicht mehr in der Liste (z. B. von Codex abgekündigt): Vorgabe statt Fehlschlag
+  const cat = catalogOf(modelCatalogs(), j.engine);
+  const r = cat ? pick(cat, { model: j.model || undefined, effort: j.effort || undefined }, false) : { model: j.model || undefined, effort: j.effort || undefined };
+  const mo = typeof r === "string" ? {} : r;
+  if (j.engine === "codex") return runCodexJob(sp, prompt, j.cwd, timeoutMs, mo);
+  if (j.engine === "opencode") return runOpencodeJob(sp, prompt, j.cwd, timeoutMs, mo.model);
+  return Promise.resolve(null);
+};
+// Ältere Aufträge liefen über die Hintergrund-KI (Claude oder Codex): einmal so festschreiben
+jobs.migrate(() => (aiProvider() === "codex" && jobEngines().includes("codex") ? "codex" : "claude"));
+// Modell der Hintergrund-KI aus ihrem Katalog: strict für Auswahlen der Oberfläche, sonst Vorgabe statt Unbekanntem
+function aiModel(want: unknown, strict: boolean): { model?: string; effort?: string } | string {
+  const p = aiProvider(); if (!p) return "Kein KI-Anbieter eingerichtet";
+  const cat = catalogOf(modelCatalogs(), p);
+  if (!cat) return {};
+  return pick(cat, { model: want ? String(want) : undefined }, strict);
+}
+const aiView = () => { const p = aiProvider(); return { ...aiSettings, hasKey: !!aiKey(STATE_DIR), effective: p, jobs: canRunJobs(FEATURES.kinds || []) }; };
 function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
 
 // Gespräche je Agent; nach 10 Minuten ohne Nachricht beendet
@@ -341,7 +374,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(aiProvider()) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
 
 // WebSocket-Verteilung
@@ -638,7 +671,6 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
     if ((b.model || b.effort) && !(await session(a))) return fail(409, "Modell und Effort gehen erst, wenn die Sitzung eine Nachricht hat");
-    if (a.kind === "codex") { const bad = checkCodex(codexModels().models, b.model ? String(b.model) : undefined, b.effort ? String(b.effort) : undefined); if (bad) return fail(400, bad); }
     await actions.setConfig(a.id, { mode: b.mode, model: b.model, effort: b.effort });
     if (a.sessionId && (b.model || b.effort)) cfgSet.set(a.sessionId, { model: b.model || null, effort: b.effort || null, at: Date.now() });
     sessions.delete(a.id); scheduleState(); return json({ ok: true });
@@ -727,11 +759,11 @@ async function route(req: Request, url: URL): Promise<Response> {
     return new Response(Bun.file(f), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name), "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
   }
   // ---------- Gespräch ----------
-  // Diese Funktionen brauchen einen KI-Anbieter (Aufträge: Claude oder Codex); ohne klar ablehnen statt mit einem Prozessfehler
+  // Diese Funktionen brauchen einen KI-Anbieter (Aufträge: einen Agent mit Werkzeugen); ohne klar ablehnen statt mit einem Prozessfehler
   if (req.method === "POST" && (/^\/api\/talk\//.test(p) || ["/api/optimize", "/api/jobs/optimize", "/api/brief/summarize"].includes(p)) && !aiProvider())
-    return fail(409, "Kein KI-Anbieter eingerichtet: unter Einstellungen, Hintergrund-KI Claude, Codex oder eine eigene API wählen");
-  if (req.method === "POST" && (p === "/api/jobs" || /^\/api\/jobs\/[^/]+\/run$/.test(p)) && !canRunJobs(aiProvider()))
-    return fail(409, "Aufträge brauchen Claude Code oder Codex als Hintergrund-KI");
+    return fail(409, "Kein KI-Anbieter eingerichtet: unter Einstellungen, Hintergrund-KI Claude, Codex, opencode oder eine eigene API wählen");
+  if (req.method === "POST" && (p === "/api/jobs" || /^\/api\/jobs\/[^/]+\/run$/.test(p)) && !canRunJobs(FEATURES.kinds || []))
+    return fail(409, "Aufträge brauchen Claude Code, Codex oder opencode");
   if (req.method === "POST" && (r = m(/^\/api\/talk\/([^/]+)$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
@@ -743,7 +775,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     let t = talks.get(a.id);
     if (!t || t.closed || b.reset) {
       t?.close();
-      t = new Talk(talkStarter(aiCtx()!, startClaude("/tmp", TOOL_ENV)), talkModel(STATE_DIR), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
+      t = new Talk(talkStarter(aiCtx()!, startClaude("/tmp", TOOL_ENV)), (() => { const mo = aiModel(talkModel(STATE_DIR, aiProvider() || "claude"), false); return typeof mo === "string" ? "" : mo.model || ""; })(), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
       talks.set(a.id, t);
     } else {
       const news = feedSince(info?.feed || [], t.seen);
@@ -785,7 +817,16 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "GET" && p === "/api/settings/tts") return json(ttsView(STATE_DIR));
   if (req.method === "PUT" && p === "/api/settings/tts") {
-    try { saveTts(STATE_DIR, await body()); } catch (e) { if (e instanceof IntegError) return fail(400, e.message); throw e; }
+    try {
+      const b = await body();
+      // Gesprächsmodelle gegen den Katalog der jeweiligen KI prüfen
+      for (const [e, v] of Object.entries(b.talkModels && typeof b.talkModels === "object" ? b.talkModels : {})) {
+        const cat = catalogOf(modelCatalogs(), e);
+        if (!cat || e === "openai") return fail(400, "Diese KI ist hier nicht eingerichtet");
+        if (v) { const r = pick(cat, { model: String(v) }, true); if (typeof r === "string") return fail(400, r); }
+      }
+      saveTts(STATE_DIR, b);
+    } catch (e) { if (e instanceof IntegError) return fail(400, e.message); throw e; }
     for (const t of talks.values()) t.close(); talks.clear();
     return json(ttsView(STATE_DIR));
   }
@@ -822,11 +863,13 @@ async function route(req: Request, url: URL): Promise<Response> {
     try { return json(jobs.upsert(await body())); } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
   }
   if (req.method === "POST" && p === "/api/optimize") {
-    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, b.model || "opus", "agent", aiAsk()) }); }
+    try { const b = await body(); const mo = aiModel(b.model, true); if (typeof mo === "string") return fail(400, mo);
+      return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, mo.model || "opus", "agent", aiAsk()) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if (req.method === "POST" && p === "/api/jobs/optimize") {
-    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, b, b.optModel || "opus", "job", aiAsk()) }); }
+    try { const b = await body(); const mo = aiModel(b.optModel, true); if (typeof mo === "string") return fail(400, mo);
+      return json({ prompt: await optimizePrompt(jobSpawn, b, mo.model || "opus", "job", aiAsk()) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if ((r = m(/^\/api\/jobs\/([\w-]+)(\/run|\/runs)?$/))) {
@@ -1005,6 +1048,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   // Modelle und Effort-Stufen von Codex (aus dem Cache, den Codex selbst pflegt) für den Dialog "Neuer Agent"
   if (req.method === "GET" && p === "/api/codex/models") return json(codexModels());
+  if (req.method === "GET" && p === "/api/models") return json({ engines: modelCatalogs(), ai: aiProvider() });
   if (req.method === "GET" && p === "/api/projects") {
     const root = PROJECTS_ROOT;
     try { mkdirSync(root, { recursive: true }); } catch {}
@@ -1023,11 +1067,12 @@ async function route(req: Request, url: URL): Promise<Response> {
     const cwd = join(PROJECTS_ROOT, name);
     try { if (!statSync(cwd).isDirectory()) throw 0; } catch { return fail(404, "Projektordner fehlt"); }
     const agent = b.agent ? String(b.agent) : "claude";
-    // Codex: eigene Felder, damit alte Oberflächen (schicken immer Claudes Modell mit) Codex nicht mit "opus" starten
-    let model = b.model, effort = b.effort;
-    if (agent === "codex") {
-      model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined;
-      const bad = checkCodex(codexModels().models, model, effort); if (bad) return fail(400, bad);
+    // Modell und Effort gelten für den gewählten Agent und werden gegen seinen Katalog geprüft (Actions.startAgent).
+    // Ältere Oberflächen schicken immer Claudes Modell mit und Codex in eigenen Feldern: das hier abfangen.
+    let model = b.model ? String(b.model) : undefined, effort = b.effort ? String(b.effort) : undefined;
+    if (agent !== "claude") {
+      if (b.codexModel || b.codexEffort) { model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined; }
+      else if (model && CLAUDE_MODELS.some(x => x.id === model) && !catalogOf(modelCatalogs(), agent)?.models.some(x => x.id === model)) { model = undefined; effort = undefined; }
     }
     const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent });
     return json({ pane });

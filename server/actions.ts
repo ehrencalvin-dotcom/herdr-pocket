@@ -4,7 +4,7 @@ import { call as herdrCall, HerdrError } from "./herdr.ts";
 import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, markOpencodeCursor, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
 import { readFileSync, readdirSync } from "fs";
-import { codexArgs, checkCodex } from "./codexmodels.ts";
+import { catalogOf, engineArgs, pick, ENGINE_NAME, CLAUDE_MODELS, CLAUDE_EFFORTS, type Catalog, type Engine } from "./models.ts";
 
 type CallFn = (method: string, params: object, opts?: object) => Promise<any>;
 export type KillFn = (pane: string, signal: "SIGTERM" | "SIGKILL") => number;
@@ -33,8 +33,9 @@ export class ActionError extends Error {
 // Ziffern fehlen bewusst: Freigaben laufen nur über answer() mit Hash-Prüfung
 export const KEYS = new Set(["enter", "esc", "tab", "shift+tab", "up", "down", "left", "right", "ctrl+c", "ctrl+d"]);
 export const AGENT_KINDS = new Set(["claude", "codex", "opencode"]);
-export const MODELS = new Set(["opus", "sonnet", "haiku", "fable"]);
-export const EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+// Claude: aus dem zentralen Katalog (models.ts)
+export const MODELS = new Set(CLAUDE_MODELS.map(m => m.id));
+export const EFFORTS = new Set(CLAUDE_EFFORTS);
 export const MODES: Mode[] = ["default", "acceptEdits", "plan", "auto"];
 
 export function footerMode(screen: string): Mode | null {
@@ -50,6 +51,25 @@ export function footerMode(screen: string): Mode | null {
 
 export class Actions {
   constructor(private callFn: CallFn = herdrCall, private snapshot: () => Snapshot, private waitMs = 400, private killFn: KillFn = killPaneClaude) {}
+  // Modellkataloge der eingerichteten Agents (models.ts), setzt main.ts
+  catalogs: () => Catalog[] = () => [];
+
+  // Modell und Effort für Codex und opencode aus dem Katalog. strict: Unbekanntes ist ein Fehler (400), Lücken füllt die Vorgabe.
+  // Sonst (Fortsetzen, Neustart) bleibt nur, was gültig ist; Fehlendes übernimmt der Agent aus seiner Sitzung.
+  private engineCfg(kind: string, want: { model?: string | null; effort?: string | null }, strict: boolean): string[] {
+    const cat = catalogOf(this.catalogs(), kind) ?? { engine: kind as Engine, name: ENGINE_NAME[kind as Engine] || kind, models: [], model: null, hint: "" };
+    const w = { model: want.model || undefined, effort: want.effort || undefined };
+    if (strict) {
+      const r = pick(cat, w, true);
+      if (typeof r === "string") throw new ActionError(400, r);
+      return engineArgs(kind, r);
+    }
+    const m = w.model && cat.models.find(x => x.id === w.model);
+    const model = cat.models.length ? (m ? m.id : undefined) : w.model;
+    const effort = m ? (m.efforts.includes(w.effort || "") ? w.effort : undefined) : cat.models.length ? undefined : w.effort;
+    const r = pick({ ...cat, models: [] }, { model, effort }, true);
+    return typeof r === "string" ? [] : engineArgs(kind, r);
+  }
 
   private agent(pane: string): Agent {
     const a = this.snapshot().agents.find(x => x.id === pane);
@@ -226,8 +246,8 @@ export class Actions {
 
   async setConfig(pane: string, cfg: Cfg) {
     const a = this.agent(pane);
-    if (a.kind === "codex") return this.setCodexConfig(a, cfg);
-    if (a.kind && a.kind !== "claude") throw new ActionError(400, "Modus, Modell und Effort gibt es nur bei Claude");
+    if (a.kind === "codex" || a.kind === "opencode") return this.setEngineConfig(a, a.kind, cfg);
+    if (a.kind && a.kind !== "claude") throw new ActionError(400, "Bei diesem Agent lässt sich kein Modell wählen");
     if (a.status === "working" || a.status === "blocked") throw new ActionError(409, "Geht nur, wenn der Agent nicht arbeitet");
     if (cfg.model && !MODELS.has(cfg.model)) throw new ActionError(400, "Unbekanntes Modell");
     if (cfg.effort && !EFFORTS.has(cfg.effort)) throw new ActionError(400, "Unbekannter Effort");
@@ -252,17 +272,18 @@ export class Actions {
     })());
   }
 
-  // Codex: Modell und Effort wechseln heißt beenden und "codex resume <sitzung> -m … -c model_reasoning_effort=…".
-  // /model in Codex würde die Vorgabe in config.toml für alle künftigen Sitzungen ändern.
-  private setCodexConfig(a: { id: string; cwd: string; sessionId?: string | null; status: string }, cfg: { mode?: string; model?: string; effort?: string }) {
-    if (cfg.mode) throw new ActionError(400, "Einen Modus gibt es bei Codex nicht");
+  // Codex und opencode: Modell und Effort wechseln heißt beenden und dieselbe Sitzung mit den neuen Werten fortsetzen
+  // ("codex resume <sitzung> -m … -c model_reasoning_effort=…", "opencode --session <sitzung> -m anbieter/modell").
+  // /model im Agent würde die Vorgabe für alle künftigen Sitzungen ändern.
+  private setEngineConfig(a: { id: string; cwd: string; sessionId?: string | null; status: string }, kind: string, cfg: { mode?: string; model?: string; effort?: string }) {
+    if (cfg.mode) throw new ActionError(400, "Einen Modus gibt es bei " + (ENGINE_NAME[kind as Engine] || kind) + " nicht");
     if (!cfg.model && !cfg.effort) throw new ActionError(400, "Modell oder Effort fehlt");
-    const bad = checkCodex([], cfg.model, cfg.effort); if (bad) throw new ActionError(400, bad);
+    const args = this.engineCfg(kind, cfg, true);
     if (a.status === "working" || a.status === "blocked") throw new ActionError(409, "Geht nur, wenn der Agent nicht arbeitet");
     if (!a.sessionId) throw new ActionError(409, "Sitzung unbekannt");
     return this.wrap((async () => {
       await this.exitAgent(a.id);
-      await this.startIn(a.id, a.cwd, [...Actions.resumeArgs("codex", a.sessionId!), ...codexArgs(cfg)], "codex");
+      await this.startIn(a.id, a.cwd, [...Actions.resumeArgs(kind, a.sessionId!), ...args], kind);
     })());
   }
 
@@ -314,7 +335,7 @@ export class Actions {
     const kind = o.agent || "claude";
     if (!o.shell && !AGENT_KINDS.has(kind)) throw new ActionError(400, "Unbekannter Agent");
     if (!o.shell && kind === "claude" && (!MODELS.has(o.model!) || !EFFORTS.has(o.effort!) || !MODES.includes(o.mode!))) throw new ActionError(400, "Ungültige Einstellungen");
-    if (!o.shell && kind === "codex" && checkCodex([], o.model, o.effort)) throw new ActionError(400, "Ungültige Einstellungen");
+    const extra = !o.shell && (kind === "codex" || kind === "opencode") ? this.engineCfg(kind, o, true) : [];
     return this.wrap((async () => {
       let ws = o.ws;
       let tabId: string | undefined;
@@ -330,7 +351,7 @@ export class Actions {
       const pane = panes.panes.find((p: any) => p.tab_id === tabId)?.pane_id;
       if (!pane) throw new ActionError(500, "Neues Fenster nicht gefunden");
       if (o.shell) return pane;
-      await this.startIn(pane, o.cwd, kind === "claude" ? this.args(o) : kind === "codex" ? codexArgs(o) : [], kind);
+      await this.startIn(pane, o.cwd, kind === "claude" ? this.args(o) : extra, kind);
       if (o.prompt?.trim()) {
         for (let i = 0; i < 40; i++) {
           await this.sleep(500);
@@ -361,7 +382,7 @@ export class Actions {
     if (!info.sessionId) throw new ActionError(409, "Sitzung unbekannt");
     const model = [...MODELS].find(m => cfg.model && (cfg.model === m || cfg.model.includes("-" + m)));
     const kind = info.kind || "claude";
-    const args = [...Actions.resumeArgs(kind, info.sessionId), ...(kind === "codex" ? codexArgs({ model: cfg.model ?? undefined, effort: cfg.effort ?? undefined }) : kind !== "claude" ? [] : this.args({
+    const args = [...Actions.resumeArgs(kind, info.sessionId), ...(kind !== "claude" ? this.engineCfg(kind, cfg, false) : this.args({
       mode: MODES.includes(cfg.mode as Mode) ? cfg.mode as Mode : undefined, model, effort: cfg.effort && EFFORTS.has(cfg.effort) ? cfg.effort : undefined,
     }))];
     if (info.pane) return this.wrap(this.startIn(info.pane, info.cwd, args, kind).then(() => info.pane!));
@@ -395,7 +416,7 @@ export class Actions {
       const model = [...MODELS].find(m => cfg.model && (cfg.model === m || cfg.model.includes("-" + m)));
       const effort = cfg.effort && EFFORTS.has(cfg.effort) ? cfg.effort : undefined;
       await this.stopHard(pane, a.status === "idle" || a.status === "done");
-      const args = kind === "claude" ? this.args({ mode, model, effort }) : kind === "codex" ? codexArgs({ model: cfg.model ?? undefined, effort: cfg.effort ?? undefined }) : [];
+      const args = kind === "claude" ? this.args({ mode, model, effort }) : this.engineCfg(kind, cfg, false);
       await this.startIn(pane, a.cwd, fresh ? args : [...Actions.resumeArgs(kind, a.sessionId!), ...args], kind);
       return pane;
     })());
@@ -425,8 +446,8 @@ export class Actions {
     if (kind === "claude" && ((cfg.mode && !MODES.includes(cfg.mode)) || (cfg.model && !MODELS.has(cfg.model)) || (cfg.effort && !EFFORTS.has(cfg.effort)))) {
       return Promise.reject(new ActionError(400, "Ungültige Einstellungen"));
     }
-    if (kind === "codex" && checkCodex([], cfg.model, cfg.effort)) return Promise.reject(new ActionError(400, "Ungültige Einstellungen"));
-    const args = kind === "claude" ? this.args(cfg) : kind === "codex" ? codexArgs({ model: cfg.model, effort: cfg.effort }) : [];
+    let args: string[];
+    try { args = kind === "claude" ? this.args(cfg) : this.engineCfg(kind, cfg, true); } catch (e) { return Promise.reject(e); }
     return this.wrap(this.startIn(pane, "", args, kind));
   }
   claudeHere(pane: string, cfg: Cfg) { return this.agentHere(pane, "claude", cfg); }

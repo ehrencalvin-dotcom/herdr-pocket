@@ -1,3 +1,4 @@
+import { claudeCatalog } from "../server/models.ts";
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { Window } from "happy-dom";
 import { join } from "path";
@@ -41,6 +42,9 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname === "/api/update") return J(UPD);
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
+      if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
+        { engine: "codex", name: "Codex", hint: "", model: CODEX_MODELS.model, models: CODEX_MODELS.models.map(m => ({ id: m.slug, name: m.name, desc: m.desc, efforts: m.efforts, effort: m.effort })) },
+        { engine: "opencode", name: "opencode", hint: "", model: "litellm/qwen", models: [{ id: "litellm/qwen", name: "Qwen lokal", desc: "litellm", efforts: [], effort: null }, { id: "ollama/llama", name: "Llama", desc: "ollama", efforts: [], effort: null }] }] });
       if (u.pathname === "/api/agents" && req.method === "POST") return J({ pane: "w1:p9" });
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
@@ -253,7 +257,8 @@ test("Eingabefeld optimieren: Opus vorausgewählt, Modell gemerkt, Text ersetzt,
   expect(calls.find(c => c.p === "/api/optimize")!.body).toEqual({ prompt: "mach login [Bild 1]", model: "haiku", cwd: "/home/alex/src/idlegame" });
   expect((d.getElementById("msg") as any).value).toBe("Klarer: mach login [Bild 1]");
   expect(d.querySelector("[data-optmodel] option[selected]")!.getAttribute("value")).toBe("haiku");
-  expect(w.localStorage.getItem("herdr:optModel")).toBe('"haiku"');
+  // je Hintergrund-KI gemerkt
+  expect(w.localStorage.getItem("herdr:optModel:claude")).toBe('"haiku"');
   (d.querySelector("[data-optimize-undo]") as any).click();
   expect((d.getElementById("msg") as any).value).toBe("mach login [Bild 1]");
   expect(d.querySelector("[data-optimize-undo]")).toBeNull();
@@ -1898,7 +1903,10 @@ test("Aufträge: eigener Tab mit Karte, Editor baut den Zeitplan, Speichern schi
   (d.querySelector('[data-jkind="weekly"]') as any).click();
   (d.getElementById("jTime") as any).value = "06:30";
   (d.querySelector('[data-jday="3"]') as any).click();
-  (d.querySelector('[data-jmodel="haiku"]') as any).click();
+  // Agent je Auftrag wählbar, vorgewählt die Hintergrund-KI (Claude); Modelle aus dem Katalog als Liste
+  expect([...d.querySelectorAll("[data-jengine]")].map((x: any) => x.dataset.jengine)).toEqual(["claude", "codex", "opencode"]);
+  expect(d.querySelector('[data-jengine][aria-pressed="true"]')!.getAttribute("data-jengine")).toBe("claude");
+  (d.querySelector('[data-pick="job"][data-k="model"][data-val="haiku"]') as any).click();
   (d.getElementById("jEmail") as any).value = "ich@example.org";
   // Gruppe: Standard steht mit Namen da, die andere Gruppe ist wählbar
   const sel = d.getElementById("jTgChat") as any;
@@ -1909,7 +1917,7 @@ test("Aufträge: eigener Tab mit Karte, Editor baut den Zeitplan, Speichern schi
   (d.querySelector("[data-jsave]") as any).click();
   await new Promise(r => setTimeout(r, 40));
   const post = calls.find(c => c.m === "POST" && c.p === "/api/jobs")!;
-  expect(post.body).toMatchObject({ name: "Wochenputz", prompt: "Räum auf", cwd: "/home/alex/src/idlegame", cron: "30 6 * * 1,3", model: "haiku", effort: "medium", email: "ich@example.org", telegram: true, tgChat: "-2" });
+  expect(post.body).toMatchObject({ name: "Wochenputz", prompt: "Räum auf", cwd: "/home/alex/src/idlegame", cron: "30 6 * * 1,3", engine: "claude", model: "haiku", effort: "medium", email: "ich@example.org", telegram: true, tgChat: "-2" });
   await w.happyDOM.abort(); w.close();
 });
 
@@ -2042,7 +2050,8 @@ test("Einstellungen: Stimme, Telegram und Anhänge", async () => {
   calls.length = 0;
   (d.querySelector('[data-tts-model="haiku"]') as any).click();
   await new Promise(r => setTimeout(r, 30));
-  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkModel: "haiku", voice: "marin" });
+  // Gesprächsmodell je Hintergrund-KI (hier Claude), Liste aus dem Katalog
+  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkModels: { claude: "haiku" }, voice: "marin" });
   (d.getElementById("gToken") as any).value = "123:abc";
   (d.querySelector("[data-gsave]") as any).click();
   await new Promise(r => setTimeout(r, 30));
@@ -2263,38 +2272,39 @@ test("Nicht eingerichtete Bausteine sind ausgeblendet: Agents, Telegram, Browser
   } finally { st.features = was; st.browser = wb; }
 });
 
-test("Neuer Agent mit Codex: Modell und Effort aus der Liste von Codex, beim Start als codexModel/codexEffort", async () => {
+test("Neuer Agent mit Codex: Modell und Effort aus der Liste von Codex, beim Start als model/effort", async () => {
   const st = STATE as any, was = st.features;
   st.features = { kinds: ["codex", "claude"], localModel: "", telegram: false, mail: false, search: false, gh: false };
   try {
     const w = await boot(); const d = w.document;
     (d.querySelector("[data-new]") as any).click();
     await new Promise(r => setTimeout(r, 150));
-    // Codex ist die erste Art: Claude-Felder aus, Codex-Felder an, Vorgabe aus config.toml vorgewählt
+    // Codex ist die erste Art: Claude-Felder aus, Felder der Engine an, Vorgabe aus config.toml vorgewählt, als Liste wie bei Claude
+    const P = '#engCfg [data-pick="new"][data-eng="codex"]';
     expect((d.getElementById("draftCfg") as any).hidden).toBe(true);
-    expect((d.getElementById("codexCfg") as any).hidden).toBe(false);
-    const sel = d.getElementById("cxModel") as any;
-    expect([...sel.options].map((o: any) => o.value)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
-    expect(sel.value).toBe("gpt-6-luna");
-    expect(d.getElementById("codexCfg")!.textContent).toContain("Schnell und günstig");
-    expect(d.querySelector('[data-set="cx-effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("medium");
-    // Anderes Modell: Effort-Stufen wechseln mit, "ultra" gibt es nur dort
-    sel.value = "gpt-6.2-sol"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
-    expect([...d.querySelectorAll('[data-set="cx-effort"]')].map((b: any) => b.dataset.val)).toContain("ultra");
-    (d.querySelector('[data-set="cx-effort"][data-val="xhigh"]') as any).click();
-    expect(d.querySelector('[data-set="cx-effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("xhigh");
-    // Wechsel auf Claude zeigt dessen Felder, zurück auf Codex wieder die eigenen
+    expect((d.getElementById("engCfg") as any).hidden).toBe(false);
+    expect([...d.querySelectorAll(P + '[data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
+    expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("gpt-6-luna");
+    expect(d.getElementById("engCfg")!.textContent).toContain("Schnell und günstig");
+    expect(d.querySelector(P + '[data-k="effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("medium");
+    // Anderes Modell: Effort-Stufen wechseln mit, "ultra" gibt es nur dort; bisheriger Effort bleibt, wenn es ihn gibt
+    (d.querySelector(P + '[data-k="model"][data-val="gpt-6.2-sol"]') as any).click();
+    expect([...d.querySelectorAll(P + '[data-k="effort"]')].map((b: any) => b.dataset.val)).toContain("ultra");
+    expect(d.querySelector(P + '[data-k="effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("medium");
+    (d.querySelector(P + '[data-k="effort"][data-val="xhigh"]') as any).click();
+    expect(d.querySelector(P + '[data-k="effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("xhigh");
+    // Wechsel auf Claude zeigt dessen Felder, zurück auf Codex wieder die eigenen samt Wahl
     (d.querySelector('#kindChips [data-kind="claude"]') as any).click();
     expect((d.getElementById("draftCfg") as any).hidden).toBe(false);
-    expect((d.getElementById("codexCfg") as any).hidden).toBe(true);
+    expect((d.getElementById("engCfg") as any).hidden).toBe(true);
     (d.querySelector('#kindChips [data-kind="codex"]') as any).click();
+    expect(d.querySelector(P + '[data-k="effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("xhigh");
     calls.length = 0;
     (d.querySelector("[data-start]") as any).click();
     await new Promise(r => setTimeout(r, 100));
     const post = calls.find(c => c.m === "POST" && c.p === "/api/agents")!;
-    expect(post.body.agent).toBe("codex");
-    expect(post.body.codexModel).toBe("gpt-6.2-sol");
-    expect(post.body.codexEffort).toBe("xhigh");
+    expect(post.body).toMatchObject({ agent: "codex", model: "gpt-6.2-sol", effort: "xhigh" });
+    expect(post.body.mode).toBeUndefined();
     await w.happyDOM.abort(); w.close();
   } finally { st.features = was; }
 });
@@ -2312,13 +2322,13 @@ test("Laufender Codex-Agent: Modell und Effort im Kopf, Wechsel schickt beides z
     expect(head).toContain("Effortmittel");
     (d.querySelector(".cfgrow [data-cfg]") as any).click();
     await new Promise(r => setTimeout(r, 100));
-    const models = [...d.querySelectorAll('#sheetHost [data-set="model"]')].map((b: any) => b.dataset.val);
+    const models = [...d.querySelectorAll('#sheetHost [data-pick="cfg"][data-k="model"]')].map((b: any) => b.dataset.val);
     expect(models).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
-    expect(d.querySelector('#sheetHost [data-set="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("gpt-6-luna");
+    expect(d.querySelector('#sheetHost [data-pick="cfg"][data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("gpt-6-luna");
     // Effort-Stufen des aktuellen Modells, "ultra" gibt es bei Luna nicht
-    expect([...d.querySelectorAll('#sheetHost [data-set="effort"]')].map((b: any) => b.dataset.val)).toEqual(["low", "medium", "high"]);
+    expect([...d.querySelectorAll('#sheetHost [data-pick="cfg"][data-k="effort"]')].map((b: any) => b.dataset.val)).toEqual(["low", "medium", "high"]);
     calls.length = 0;
-    (d.querySelector('#sheetHost [data-set="model"][data-val="gpt-6.2-sol"]') as any).click();
+    (d.querySelector('#sheetHost [data-pick="cfg"][data-k="model"][data-val="gpt-6.2-sol"]') as any).click();
     await new Promise(r => setTimeout(r, 100));
     const post = calls.find(c => c.m === "POST" && c.p === "/api/agents/w1:p2/config")!;
     expect(post.body).toEqual({ model: "gpt-6.2-sol", effort: "medium" });
@@ -2326,7 +2336,7 @@ test("Laufender Codex-Agent: Modell und Effort im Kopf, Wechsel schickt beides z
     (d.querySelector(".cfgrow [data-cfg]") as any).click();
     await new Promise(r => setTimeout(r, 100));
     calls.length = 0;
-    (d.querySelector('#sheetHost [data-set="effort"][data-val="high"]') as any).click();
+    (d.querySelector('#sheetHost [data-pick="cfg"][data-k="effort"][data-val="high"]') as any).click();
     await new Promise(r => setTimeout(r, 100));
     expect(calls.find(c => c.m === "POST" && c.p === "/api/agents/w1:p2/config")!.body).toEqual({ model: "gpt-6-luna", effort: "high" });
     await w.happyDOM.abort(); w.close();
@@ -2694,6 +2704,91 @@ test("Shell: Agent hier starten fragt nach der Art, Codex geht an /agent; nur ei
   calls.length = 0;
   b2.click();
   await new Promise(r => setTimeout(r, 50));
-  expect(calls.find(c => c.p === "/api/shells/w1:p5/agent")!.body).toEqual({ agent: "codex" });
+  // Modell und Effort aus dem Katalog (Vorgabe von Codex), nie Claudes Modell
+  expect(calls.find(c => c.p === "/api/shells/w1:p5/agent")!.body).toEqual({ agent: "codex", model: "gpt-6-luna", effort: "medium" });
   await w.happyDOM.abort(); w.close();
+});
+
+test("Auftrag mit Codex oder opencode: Agent wählbar, Modelle und Effort aus deren Katalog, Speichern schickt engine", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  (d.querySelector("[data-job-new]") as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  (d.getElementById("jName") as any).value = "Codex-Lauf";
+  (d.getElementById("jPrompt") as any).value = "Prüf was";
+  (d.querySelector('[data-jengine="codex"]') as any).click();
+  const P = '[data-pick="job"][data-eng="codex"]';
+  expect([...d.querySelectorAll(P + '[data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
+  expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("gpt-6-luna");
+  (d.querySelector(P + '[data-k="effort"][data-val="high"]') as any).click();
+  expect((d.getElementById("jName") as any).value).toBe("Codex-Lauf");
+  calls.length = 0;
+  (d.querySelector("[data-jsave]") as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/jobs")!.body).toMatchObject({ name: "Codex-Lauf", engine: "codex", model: "gpt-6-luna", effort: "high" });
+  // opencode: Modelle des Anbieters, kein Effort
+  (d.querySelector("[data-job-new]") as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  (d.getElementById("jName") as any).value = "Lokal";
+  (d.getElementById("jPrompt") as any).value = "x";
+  (d.querySelector('[data-jengine="opencode"]') as any).click();
+  expect(d.querySelector('[data-pick="job"][data-k="effort"]')).toBeNull();
+  (d.querySelector('[data-pick="job"][data-eng="opencode"][data-val="ollama/llama"]') as any).click();
+  calls.length = 0;
+  (d.querySelector("[data-jsave]") as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/jobs")!.body).toMatchObject({ engine: "opencode", model: "ollama/llama", effort: "" });
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Laufender opencode-Agent: Modell im Kopf mit Namen aus dem Katalog, Wechsel schickt das Modell", async () => {
+  const st = STATE as any, ag = st.agents[1], was = { ...ag };
+  Object.assign(ag, { kind: "opencode", model: "litellm/qwen", effort: null, status: "idle", mode: null, sessionId: ag.sessionId || "ses_1" });
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 150));
+    const head = [...d.querySelectorAll(".cfgrow .cfg")].map((b: any) => b.textContent).join("|");
+    expect(head).toContain("Qwen lokal");
+    expect(head).not.toContain("Effort");
+    (d.querySelector(".cfgrow [data-cfg]") as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect([...d.querySelectorAll('#sheetHost [data-pick="cfg"][data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["litellm/qwen", "ollama/llama"]);
+    calls.length = 0;
+    (d.querySelector('#sheetHost [data-pick="cfg"][data-val="ollama/llama"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(calls.find(c => c.m === "POST" && c.p === "/api/agents/w1:p2/config")!.body).toEqual({ model: "ollama/llama" });
+    await w.happyDOM.abort(); w.close();
+  } finally { for (const k of Object.keys(ag)) delete ag[k]; Object.assign(ag, was); }
+});
+
+test("Hintergrund-KI Codex: Verbessern und Gespräch bieten Codex-Modelle, gemerkt je KI", async () => {
+  const st = STATE as any, was = st.ai;
+  st.ai = { provider: "codex", jobs: true };
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 150));
+    const sel = d.querySelector("[data-optmodel]") as any;
+    expect([...sel.options].map((o: any) => o.value)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
+    expect(sel.value).toBe("gpt-6-luna");
+    sel.value = "gpt-6.2-sol"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+    expect(w.localStorage.getItem("herdr:optModel:codex")).toBe('"gpt-6.2-sol"');
+    const ta = d.getElementById("msg") as any;
+    ta.value = "mach was"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
+    calls.length = 0;
+    (d.querySelector("[data-optimize]") as any).click();
+    await new Promise(r => setTimeout(r, 60));
+    expect(calls.find(c => c.p === "/api/optimize")!.body.model).toBe("gpt-6.2-sol");
+    (d.querySelector('.tabbar [data-tab="settings"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(d.getElementById("ttsGroup")!.textContent).toContain("Modell im Gespräch");
+    calls.length = 0;
+    (d.querySelector('[data-tts-model="gpt-6-luna"]') as any).click();
+    await new Promise(r => setTimeout(r, 30));
+    expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkModels: { codex: "gpt-6-luna" } });
+    await w.happyDOM.abort(); w.close();
+  } finally { st.ai = was; }
 });

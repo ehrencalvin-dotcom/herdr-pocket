@@ -1,13 +1,16 @@
-// Aufträge: geplante Läufe der Hintergrund-KI (Claude oder Codex, Cron) anlegen, ansehen, sofort starten. Nutzt window.HerdrUI aus app.js.
+// Aufträge: geplante Läufe (Cron) anlegen, ansehen, sofort starten. Jeder Auftrag wählt seinen Agent (Claude, Codex, opencode)
+// mit Modell und Effort aus dem gemeinsamen Modellkatalog. Nutzt window.HerdrUI aus app.js.
 (function () {
   const U = () => window.HerdrUI;
   const F = () => (U() && U().features ? U().features() : { telegram: true, mail: true });
   const $ = s => document.querySelector(s);
   let data = null, loading = false;
   const DAYS = [[1, "Mo"], [2, "Di"], [3, "Mi"], [4, "Do"], [5, "Fr"], [6, "Sa"], [0, "So"]];
-  const MODELS = [["haiku", "Haiku"], ["sonnet", "Sonnet"], ["opus", "Opus"], ["fable", "Fable"]];
-  const OPT_MODELS = [["opus", "Opus (Standard)"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]];
-  const EFFORTS = [["low", "Niedrig"], ["medium", "Mittel"], ["high", "Hoch"], ["xhigh", "Sehr hoch"], ["max", "Max"]];
+  // Agents, die Aufträge ausführen können (wie JOB_ENGINES im Server), soweit eingerichtet
+  const ENGINES = ["claude", "codex", "opencode"];
+  const engines = () => ENGINES.filter(k => (F().kinds || ["claude"]).includes(k));
+  const defEngine = () => { const p = U().aiProv(); return engines().includes(p) ? p : engines()[0] || "claude"; };
+  const engName = k => (U().KIND_CHIP || {})[k] || k;
 
   function load() {
     if (loading) return; loading = true;
@@ -35,7 +38,7 @@
     return '<div class="jcard' + (j.enabled ? "" : " off") + '">' +
       '<div class="jtop"><div class="jname"><b>' + esc(j.name) + '</b><small>' + esc(j.when) + (j.enabled && j.next ? " · nächster Lauf " + when(j.next) : j.enabled ? "" : " · pausiert") + '</small></div>' +
         '<button type="button" class="switch" role="switch" aria-checked="' + j.enabled + '" data-job-toggle="' + esc(j.id) + '" title="' + (j.enabled ? "Pausieren" : "Aktivieren") + '"></button></div>' +
-      '<div class="jmeta">' + esc(home(j.cwd)) + ' · ' + esc(j.model) + ' · ' + esc(j.effort) + (to ? " · " + esc(to) : "") + '</div>' +
+      '<div class="jmeta">' + esc(home(j.cwd)) + ' · ' + esc(engName(j.engine || "claude")) + ' · <span data-noi18n>' + esc(U().engModelName(j.engine || "claude", j.model)) + '</span>' + (j.effort ? ' · ' + esc(j.effort) : "") + (to ? " · " + esc(to) : "") + '</div>' +
       '<div class="jprompt">' + esc(j.prompt.length > 160 ? j.prompt.slice(0, 160) + " …" : j.prompt) + '</div>' +
       '<div class="jfoot">' + state + '</div>' +
       (last && last.text && !j.running ? '<button type="button" class="jlast" data-job-runs="' + esc(j.id) + '">' + esc((last.silent ? "Nichts zugestellt: " : "") + last.text.replace(/\s+/g, " ").slice(0, 200)) + '</button>' : "") +
@@ -49,9 +52,9 @@
     const head = '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aufträge</b><span>geplant</span></div><button type="button" class="btn primary" data-job-new>+ Neu</button></div>';
     if (!data) return head + '<div class="scroll gutter"><div class="empty">Lade …</div></div>';
     const list = data.jobs.length ? data.jobs.map(card).join("") :
-      '<div class="jempty"><b>Noch keine Aufträge</b><p>Ein Auftrag lässt ' + esc(U().aiName()) + ' zu festen Zeiten etwas erledigen, zum Beispiel jeden Morgen die Mails sichten und dir per Telegram eine Zusammenfassung schicken, oder jeden Sonntag ein Projekt aufräumen.</p><button type="button" class="btn primary" data-job-new>Ersten Auftrag anlegen</button></div>';
+      '<div class="jempty"><b>Noch keine Aufträge</b><p>Ein Auftrag lässt einen Agent zu festen Zeiten etwas erledigen, zum Beispiel jeden Morgen die Mails sichten und dir per Telegram eine Zusammenfassung schicken, oder jeden Sonntag ein Projekt aufräumen.</p><button type="button" class="btn primary" data-job-new>Ersten Auftrag anlegen</button></div>';
     return head + '<div class="scroll gutter"><div class="jobs">' + list + '</div>' +
-      '<p class="hint jhint">Aufträge laufen ohne Rückfragen mit vollen Rechten in ihrem Ordner, über ' + esc(U().aiPlan()) + '. Die Zeiten gelten für den Server (herdr). Nach einem Lauf kommt eine Push-Nachricht.</p></div>';
+      '<p class="hint jhint">Aufträge laufen ohne Rückfragen mit vollen Rechten in ihrem Ordner, mit dem Agent und Modell, die du beim Auftrag wählst. Die Zeiten gelten für den Server (herdr). Nach einem Lauf kommt eine Push-Nachricht.</p></div>';
   }
 
   // ---------- Bearbeiten ----------
@@ -81,15 +84,18 @@
     const j = id && data ? data.jobs.find(x => x.id === id) : null;
     let pr = { root: "", projects: [] };
     try { pr = await U().API.get("/api/projects"); } catch (_) {}
-    ed = j ? { id: copy ? null : j.id, copy: !!copy, name: copy ? j.name + " (Kopie)" : j.name, cwd: j.cwd, prompt: j.prompt, model: j.model, effort: j.effort, telegram: j.telegram, tgChat: j.tgChat || "", email: j.email, enabled: j.enabled, ...fromCron(j.cron) }
-      : { id: null, name: "", cwd: "", prompt: "", model: "sonnet", effort: "medium", telegram: !!(data && data.telegram), tgChat: "", email: "", enabled: true, kind: "daily", time: "07:00", days: [1], minute: 0, cron: "0 7 * * *" };
-    ed.projects = pr.projects; ed.root = pr.root; ed.optModel = "opus"; ed.optBusy = false; ed.promptBefore = null;
+    await U().loadModels(true);
+    ed = j ? { id: copy ? null : j.id, copy: !!copy, name: copy ? j.name + " (Kopie)" : j.name, cwd: j.cwd, prompt: j.prompt, engine: j.engine || "claude", model: j.model, effort: j.effort, telegram: j.telegram, tgChat: j.tgChat || "", email: j.email, enabled: j.enabled, ...fromCron(j.cron) }
+      : { id: null, name: "", cwd: "", prompt: "", engine: defEngine(), model: "", effort: "", telegram: !!(data && data.telegram), tgChat: "", email: "", enabled: true, kind: "daily", time: "07:00", days: [1], minute: 0, cron: "0 7 * * *" };
+    if (!j && ed.engine === "claude") Object.assign(ed, { model: "sonnet", effort: "medium" });
+    Object.assign(ed, U().normPick(ed.engine, ed));
+    ed.projects = pr.projects; ed.root = pr.root; ed.optBusy = false; ed.promptBefore = null;
     paintEditor();
   }
   function readForm() {
     const v = id => { const e = $("#" + id); return e ? e.value : undefined; };
     if (!ed) return;
-    for (const [k, id] of [["name", "jName"], ["prompt", "jPrompt"], ["email", "jEmail"], ["time", "jTime"], ["cron", "jCron"], ["optModel", "jOptModel"], ["tgChat", "jTgChat"]]) { const x = v(id); if (x !== undefined) ed[k] = x; }
+    for (const [k, id] of [["name", "jName"], ["prompt", "jPrompt"], ["email", "jEmail"], ["time", "jTime"], ["cron", "jCron"], ["tgChat", "jTgChat"]]) { const x = v(id); if (x !== undefined) ed[k] = x; }
     const p = v("jProj"), c = v("jCwd");
     if (p !== undefined) ed.cwd = p === "__other__" ? (c || "") : p;
     const mi = v("jMin"); if (mi !== undefined) ed.minute = Math.max(0, Math.min(59, Number(mi) || 0));
@@ -119,8 +125,8 @@
         (e.kind === "weekly" ? '<div class="chips">' + DAYS.map(([d, l]) => chip("data-jday", d, l, e.days.includes(d))).join("") + '</div>' : "");
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter jedit" role="dialog" aria-label="Auftrag"><div class="grab"></div><h2>' + (e.id ? "Auftrag bearbeiten" : e.copy ? "Auftrag kopieren" : "Neuer Auftrag") + '</h2>' +
       '<div class="field"><label for="jName">Name</label><input id="jName" value="' + esc(e.name) + '" placeholder="z. B. Morgen-Briefing"></div>' +
-      '<div class="field"><label for="jPrompt">Aufgabe</label><textarea id="jPrompt" rows="5"' + (e.optBusy ? " readonly" : "") + ' placeholder="Was soll ' + esc(U().aiName()) + ' tun? Zum Beispiel: Sieh meine ungelesenen Mails von heute durch und fasse das Wichtige zusammen.">' + esc(e.prompt) + '</textarea>' +
-        '<div class="jopt"><select id="jOptModel" aria-label="Modell zum Verbessern"' + (e.optBusy ? " disabled" : "") + '>' + OPT_MODELS.map(([k, l]) => '<option value="' + k + '"' + (e.optModel === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select>' +
+      '<div class="field"><label for="jPrompt">Aufgabe</label><textarea id="jPrompt" rows="5"' + (e.optBusy ? " readonly" : "") + ' placeholder="Was soll ' + esc(engName(e.engine)) + ' tun? Zum Beispiel: Sieh meine ungelesenen Mails von heute durch und fasse das Wichtige zusammen.">' + esc(e.prompt) + '</textarea>' +
+        '<div class="jopt">' + U().optSelect("jOptModel", e.optBusy) +
         '<button type="button" class="btn" data-jopt' + (e.optBusy ? " disabled" : "") + '>' + (e.optBusy ? "Verbessere …" : "✨ Mit KI verbessern") + '</button>' +
         (e.promptBefore !== null && !e.optBusy ? '<button type="button" class="btn ghost" data-jopt-undo>Rückgängig</button>' : "") + '</div></div>' +
       '<div class="field"><label for="jProj">Ordner</label><select id="jProj">' + e.projects.map(p => { const full = root + "/" + p; return '<option value="' + esc(full) + '"' + (e.cwd === full ? " selected" : "") + '>' + esc(p) + '</option>'; }).join("") +
@@ -128,8 +134,8 @@
         '<input id="jCwd" class="jcwd" value="' + esc(inList ? "" : e.cwd) + '" placeholder="/home/…" autocapitalize="off" spellcheck="false"' + (e.cwd && !inList ? "" : " hidden") + '></div>' +
       '<div class="field"><label>Wann</label><div class="chips">' + [["daily", "Täglich"], ["weekdays", "Werktags"], ["weekly", "Wöchentlich"], ["hourly", "Stündlich"], ["custom", "Eigener Zeitplan"]].map(([k, l]) => chip("data-jkind", k, l, e.kind === k)).join("") + '</div></div>' +
       sched +
-      '<div class="field"><label>Modell</label><div class="chips">' + MODELS.map(([k, l]) => chip("data-jmodel", k, l, e.model === k)).join("") + '</div></div>' +
-      '<div class="field"><label>Effort</label><div class="chips">' + EFFORTS.map(([k, l]) => chip("data-jeffort", k, l, e.effort === k)).join("") + '</div></div>' +
+      (engines().length > 1 ? '<div class="field"><label>Agent</label><div class="chips">' + engines().map(k => chip("data-jengine", k, esc(engName(k)), e.engine === k)).join("") + '</div></div>' : "") +
+      U().pickFields("job", e.engine, e) +
       '<div class="field"><label>Ergebnis schicken an</label>' +
         // Telegram und Mail nur, wenn eingerichtet (features vom Server); Push geht immer
         (F().telegram ? '<div class="row jrow"><div class="lbl">Telegram<small>' + (data && data.telegram ? "Kurzfassung als Nachricht" : "Erst in den Einstellungen einrichten") + '</small></div><button type="button" class="switch" role="switch" aria-checked="' + !!e.telegram + '" data-jtg></button></div>' +
@@ -138,14 +144,14 @@
         (!F().telegram && !F().mail ? '<div class="hint">Das Ergebnis kommt als Push-Nachricht.</div>' : "") + '</div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-jsave style="flex:1">Speichern</button>' + (e.id ? '<button type="button" class="btn danger" data-jdel>Löschen</button>' : "") + '<button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
   }
-  // Aufgabe von Claude überarbeiten lassen; das Ergebnis ersetzt den Text, "Rückgängig" holt den alten zurück
+  // Aufgabe von der Hintergrund-KI überarbeiten lassen; das Ergebnis ersetzt den Text, "Rückgängig" holt den alten zurück
   function optimize() {
     readForm();
     const e = ed;
     if (!e || e.optBusy) return;
     if (!e.prompt.trim()) { U().toast("Erst eine Aufgabe eintragen"); return; }
     e.optBusy = true; paintEditor();
-    U().API.post("/api/jobs/optimize", { name: e.name, prompt: e.prompt, cwd: e.cwd, email: e.email, telegram: e.telegram, optModel: e.optModel })
+    U().API.post("/api/jobs/optimize", { name: e.name, prompt: e.prompt, cwd: e.cwd, email: e.email, telegram: e.telegram, optModel: U().optModel() })
       .then(r => { if (ed !== e) return; readForm(); e.promptBefore = e.prompt; e.prompt = r.prompt; }, err => U().toast(err.message))
       .finally(() => { if (ed !== e) return; e.optBusy = false; paintEditor(); });
   }
@@ -157,7 +163,7 @@
   }
   function save() {
     readForm();
-    const e = ed, body = { name: e.name, cwd: e.cwd, prompt: e.prompt, model: e.model, effort: e.effort, telegram: e.telegram, tgChat: e.tgChat || "", email: e.email, enabled: e.enabled, cron: cronOf(e) };
+    const e = ed, p = U().normPick(e.engine, e), body = { name: e.name, cwd: e.cwd, prompt: e.prompt, engine: e.engine, model: p.model || "", effort: p.effort || "", telegram: e.telegram, tgChat: e.tgChat || "", email: e.email, enabled: e.enabled, cron: cronOf(e) };
     const req = e.id ? U().API.put("/api/jobs/" + encodeURIComponent(e.id), body) : U().API.post("/api/jobs", body);
     req.then(() => { $("#sheetHost").innerHTML = ""; ed = null; U().toast("Gespeichert"); load(); }, err => U().toast(err.message));
   }
@@ -188,8 +194,8 @@
     if (!ed) return false;
     if (d.jkind) { readForm(); ed.kind = d.jkind; paintEditor(); return true; }
     if (d.jday) { readForm(); const n = Number(d.jday); ed.days = ed.days.includes(n) ? ed.days.filter(x => x !== n) : [...ed.days, n]; paintEditor(); return true; }
-    if (d.jmodel) { readForm(); ed.model = d.jmodel; paintEditor(); return true; }
-    if (d.jeffort) { readForm(); ed.effort = d.jeffort; paintEditor(); return true; }
+    if (d.jengine) { readForm(); if (ed.engine !== d.jengine) Object.assign(ed, { engine: d.jengine }, U().normPick(d.jengine, {})); paintEditor(); return true; }
+    if (d.pick === "job") { readForm(); Object.assign(ed, U().normPick(ed.engine, Object.assign({ model: ed.model, effort: ed.effort }, { [d.k]: d.val }))); paintEditor(); return true; }
     if (t.hasAttribute("data-jtg")) { readForm(); ed.telegram = !ed.telegram; paintEditor(); return true; }
     if (t.hasAttribute("data-jsave")) { save(); return true; }
     if (t.hasAttribute("data-jopt")) { optimize(); return true; }
