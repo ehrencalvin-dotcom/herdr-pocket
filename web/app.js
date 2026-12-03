@@ -1148,8 +1148,9 @@
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
       '<div id="secWrap"' + (integ.sec ? "" : " hidden") + '><div class="gh">Anmeldung</div><div class="group" id="secGroup">' + secSetHTML() + '</div></div>' +
       '<div class="gh">Sichern und umziehen</div><div class="group" id="bkGroup">' + bkSetHTML() + '</div>' +
-      '<div class="gh">Fehler melden</div>' +
-      '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report>Melden</button></div></div>' +
+      '<div class="gh">Rückmeldung</div>' +
+      '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report="bug">Melden</button></div>' +
+        '<div class="row"><div class="lbl">Idee oder Wunsch?<small>Schlag eine neue Funktion oder Verbesserung vor. Landet ebenfalls öffentlich als Issue auf GitHub.</small></div><button type="button" class="btn" data-report="idea">Vorschlagen</button></div></div>' +
       '<div class="gh">Update</div>' +
       '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
       '<div class="gh">E-Mail</div>' +
@@ -1728,18 +1729,20 @@
   }
   const closeSheet = () => { $("#sheetHost").innerHTML = ""; };
 
-  // Fehler melden: Formular, dann Vorschau des geschwärzten Texts, dann senden (gh) oder GitHub-Seite öffnen
-  let report = { title: "", text: "", diag: true, prev: null, busy: false };
+  // Fehler melden oder Idee vorschlagen: Formular, dann Vorschau des geschwärzten Texts, dann senden (gh) oder GitHub-Seite öffnen
+  const newReport = kind => ({ kind, title: "", text: "", diag: kind !== "idea", prev: null, busy: false });
+  let report = newReport("bug");
   function reportHTML() {
-    const r = report, p = r.prev;
-    return '<div class="sheet-wrap" data-close><div class="sheet gutter report" role="dialog" aria-label="Fehler melden"><div class="grab"></div><h2>Fehler melden</h2>' +
+    const r = report, p = r.prev, idea = r.kind === "idea";
+    const head = idea ? "Idee vorschlagen" : "Fehler melden";
+    return '<div class="sheet-wrap" data-close><div class="sheet gutter report" role="dialog" aria-label="' + head + '"><div class="grab"></div><h2>' + head + '</h2>' +
       (p ? '<div class="hint">' + (p.via === "gh" ? "Wird mit deinem GitHub-Konto als Issue in " + esc(p.repo) + " angelegt." : "Öffnet GitHub mit dieser Meldung, dort nur noch auf „Create“ tippen (" + esc(p.why || "") + ").") + ' Öffentlich sichtbar.</div>' +
           '<div class="field"><label>Titel</label><div class="rp-title">' + esc(p.title) + '</div></div>' +
           '<div class="field"><label>Text, wie er gesendet wird</label><pre class="rp-body">' + esc(p.body) + '</pre></div>' +
-          '<div class="stack"><button type="button" class="btn primary" data-report-send' + (r.busy ? " disabled" : "") + '>' + (r.busy ? "Sende …" : p.via === "gh" ? "Jetzt melden" : "Auf GitHub öffnen") + '</button>' +
+          '<div class="stack"><button type="button" class="btn primary" data-report-send' + (r.busy ? " disabled" : "") + '>' + (r.busy ? "Sende …" : p.via === "gh" ? (idea ? "Jetzt vorschlagen" : "Jetzt melden") : "Auf GitHub öffnen") + '</button>' +
           '<button type="button" class="btn" data-report-edit>Zurück und ändern</button></div>'
-        : '<div class="field"><label for="rpTitle">Titel</label><input id="rpTitle" maxlength="200" placeholder="Kurz: was geht nicht?" value="' + esc(r.title) + '"></div>' +
-          '<div class="field"><label for="rpText">Was ist passiert?</label><textarea id="rpText" rows="6" placeholder="Was hast du gemacht, was hast du erwartet, was kam stattdessen?">' + esc(r.text) + '</textarea></div>' +
+        : '<div class="field"><label for="rpTitle">Titel</label><input id="rpTitle" maxlength="200" placeholder="' + (idea ? "Kurz: was soll die App können?" : "Kurz: was geht nicht?") + '" value="' + esc(r.title) + '"></div>' +
+          '<div class="field"><label for="rpText">' + (idea ? "Was wünschst du dir?" : "Was ist passiert?") + '</label><textarea id="rpText" rows="6" placeholder="' + (idea ? "Was möchtest du tun können, und wofür brauchst du es?" : "Was hast du gemacht, was hast du erwartet, was kam stattdessen?") + '">' + esc(r.text) + '</textarea></div>' +
           '<label class="rp-diag"><input type="checkbox" id="rpDiag"' + (r.diag ? " checked" : "") + '> Diagnosedaten anhängen (App-Stand, System, Versionen, eingeschaltete Funktionen, letzte Serverfehler)</label>' +
           '<div class="stack"><button type="button" class="btn primary" data-report-preview' + (r.busy ? " disabled" : "") + '>' + (r.busy ? "Bereite vor …" : "Vorschau") + '</button></div>') +
       '</div></div>';
@@ -1749,9 +1752,10 @@
   async function reportStep(send) {
     readReport(); report.busy = true; paintReport();
     try {
-      const r = await API.post(send ? "/api/report" : "/api/report/preview", { title: report.title, text: report.text, diag: report.diag });
-      if (send && r.created) { report = { title: "", text: "", diag: true, prev: null, busy: false }; closeSheet(); toast("Gemeldet, danke: " + r.url); return; }
-      if (send && r.url) { window.open(r.url, "_blank", "noopener"); report = { title: "", text: "", diag: true, prev: null, busy: false }; closeSheet(); return; }
+      const idea = report.kind === "idea";
+      const r = await API.post(send ? "/api/report" : "/api/report/preview", { title: report.title, text: report.text, diag: report.diag, ...(idea ? { kind: "idea" } : {}) });
+      if (send && r.created) { report = newReport(report.kind); closeSheet(); toast((idea ? "Vorgeschlagen, danke: " : "Gemeldet, danke: ") + r.url); return; }
+      if (send && r.url) { window.open(r.url, "_blank", "noopener"); report = newReport(report.kind); closeSheet(); return; }
       report.prev = r;
     } catch (e) { toast(e.message); }
     report.busy = false; paintReport();
@@ -2563,7 +2567,7 @@
       if (ta && u && u.key === state.agent) { ta.value = u.text; autoGrow(ta); drafts[u.key] = u.text; store.set("drafts", drafts); }
       renderMain(); return;
     }
-    if (t.hasAttribute("data-report")) { report.prev = null; paintReport(); return; }
+    if (t.hasAttribute("data-report")) { const k = t.dataset.report === "idea" ? "idea" : "bug"; if (report.kind !== k) report = newReport(k); report.prev = null; paintReport(); return; }
     if (t.hasAttribute("data-report-preview") && !t.disabled) { reportStep(false); return; }
     if (t.hasAttribute("data-report-send") && !t.disabled) { reportStep(true); return; }
     if (t.hasAttribute("data-report-edit")) { report.prev = null; paintReport(); return; }

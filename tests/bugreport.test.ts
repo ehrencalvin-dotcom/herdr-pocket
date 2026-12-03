@@ -48,3 +48,21 @@ test("gh: angemeldet prüfen und Issue anlegen", async () => {
   expect(url).toBe("https://github.com/o/r/issues/7");
   expect(calls.at(-1)).toEqual(["/usr/bin/gh", "issue", "create", "-R", "o/r", "--title", "T", "--body", "B"]);
 });
+
+test("Idee: Label enhancement, eigener Hinweis im Text, eigene Meldung bei zu kurzem Text", () => {
+  expect(() => prepare({ title: "Dunkles Design", text: "kurz", kind: "idea" }, "o/r", ctx, null)).toThrow("wünschst");
+  const p = prepare({ title: "Dunkles Design", text: "Bitte ein dunkles Design", kind: "idea" }, "o/r", ctx, null);
+  expect(p.label).toBe("enhancement");
+  expect(p.body).toContain("_Wunsch aus der App._");
+  const f = prepare({ title: "Geht nicht", text: "Beschreibung hier" }, "o/r", ctx, null);
+  expect([f.label, f.body.includes("_Gemeldet aus der App._")]).toEqual(["bug", true]);
+  expect(newIssueUrl("o/r", "T", "B", 7000, "enhancement")).toBe("https://github.com/o/r/issues/new?title=T&labels=enhancement&body=B");
+});
+
+test("gh: Label mitgeben, ohne Rechte dafür ohne Label erneut anlegen", async () => {
+  const calls: string[][] = [];
+  const exec = async (cmd: string[]) => { calls.push(cmd); return cmd.includes("--label") ? { code: 1, out: "", err: "could not add label: 'enhancement' not found" } : { code: 0, out: "https://github.com/o/r/issues/8\n", err: "" }; };
+  const url = await submit(exec as any, "gh", { repo: "o/r", title: "T", body: "B", via: "gh", label: "enhancement" });
+  expect(url).toBe("https://github.com/o/r/issues/8");
+  expect(calls.map(c => c.includes("--label"))).toEqual([true, false]);
+});

@@ -48,7 +48,7 @@ import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
-import { redact, prepare, submit, ghReady, newIssueUrl, ReportError } from "./bugreport.ts";
+import { redact, prepare, submit, ghReady, newIssueUrl, ReportError, kindOf } from "./bugreport.ts";
 import { hostname, userInfo } from "os";
 import { LocalAuth, AuthError } from "./localauth.ts";
 import { tr, setAppLang } from "./i18n.ts";
@@ -848,8 +848,8 @@ async function route(req: Request, url: URL): Promise<Response> {
     try {
       const diag = b.diag ? await diagnostics(String(req.headers.get("user-agent") || "")) : undefined;
       const gh = FEATURES.gh ? whichTool("gh") : null;
-      const prep = prepare({ title: String(b.title || ""), text: String(b.text || ""), diag }, await reportRepo(), REDACT_CTX, await ghReady(exec, gh));
-      if (p === "/api/report/preview" || prep.via === "web") return json({ ...prep, url: prep.via === "web" ? newIssueUrl(prep.repo, prep.title, prep.body) : undefined });
+      const prep = prepare({ title: String(b.title || ""), text: String(b.text || ""), diag, kind: kindOf(b.kind) }, await reportRepo(), REDACT_CTX, await ghReady(exec, gh));
+      if (p === "/api/report/preview" || prep.via === "web") return json({ ...prep, url: prep.via === "web" ? newIssueUrl(prep.repo, prep.title, prep.body, undefined, prep.label) : undefined });
       const issue = await submit(exec, gh!, prep);
       return json({ ...prep, created: true, url: issue });
     } catch (e: any) { if (e instanceof ReportError) return fail(e.status, e.message); return fail(500, e?.message || String(e)); }

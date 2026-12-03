@@ -2636,6 +2636,24 @@ test("Name der App: vom Server oben links und im Titel, in den Einstellungen än
   await w.happyDOM.abort(); w.close();
 });
 
+test("Idee vorschlagen: eigener Dialog, ohne Diagnose vorausgewählt, schickt kind idea", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  const b = d.querySelector('[data-report="idea"]') as any;
+  expect(b).not.toBeNull();
+  b.click();
+  expect(d.querySelector(".report h2")!.textContent).toBe("Idee vorschlagen");
+  expect((d.querySelector("#rpDiag") as any).checked).toBe(false);
+  (d.querySelector("#rpTitle") as any).value = "Dunkles Design";
+  (d.querySelector("#rpText") as any).value = "Bitte ein dunkles Design";
+  calls.length = 0;
+  (d.querySelector("[data-report-preview]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/report/preview")!.body).toEqual({ title: "Dunkles Design", text: "Bitte ein dunkles Design", diag: false, kind: "idea" });
+  expect(d.querySelector("[data-report-send]")!.textContent).toBe("Jetzt vorschlagen");
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Neuer Agent ohne Projekte: Namensfeld für das neue Projekt ist sofort sichtbar", async () => {
   noProjects = true;
   try {
