@@ -3,7 +3,14 @@
   const API = window.HerdrApi;
   const $ = s => document.querySelector(s);
   const app = $("#app");
-  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  // Texte der Oberfläche mit Platzhaltern (i18n.js): T("{n} Dateien", { n }), PL(n, "{n} Datei", "{n} Dateien")
+  const T = (s, v) => I18N.t(s, v);
+  const PL = (n, one, other, v) => I18N.pl(n, one, other, v);
+  // Adressen vom Server oder von Agents nur als Link, wenn sie mit http(s) beginnen (kein javascript: und Ähnliches)
+  const webUrl = u => (/^https?:\/\//i.test(String(u || "")) ? String(u) : "");
+  // QR-Code vom Server: nur ein reines SVG ohne Skript und ohne Ereignis-Attribute einsetzen
+  const safeSvg = s => (typeof s === "string" && /^\s*<svg[\s>]/i.test(s) && !/<script|<foreignObject|<iframe|\son[a-z]+\s*=|javascript:/i.test(s) ? s : "");
   // Links (http/https) anklickbar; Satzzeichen am Ende gehören nicht zum Link
   const linkify = h => h.replace(/\bhttps?:\/\/(?:[^\s<>"`*&]|&amp;)+/g, u => { const m = u.match(/^(.*?)([.,;:!?)\]]*)$/); const url = m[1]; return '<a href="' + (IOS_APP ? "x-safari-" : "") + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>' + m[2]; });
   // In der iPhone-App vom Home-Bildschirm öffnet x-safari-https:// den Link im echten Safari (iOS 17+), nicht im eingebetteten Fenster
@@ -36,12 +43,12 @@
   function markRunSent(line) { const f = feeds[state.agent]; if (f) (f.runsent = f.runsent || {})[line] = Date.now(); }
   function sentLabel(ts) {
     const d = new Date(ts), hm = d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
-    return "✓ Gesendet " + (new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit" }) + " " + hm);
+    return T("✓ Gesendet {zeit}", { zeit: new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit" }) + " " + hm });
   }
   function runBtnHTML(line) {
     const ts = runSentAt(line);
     return ts
-      ? '<button type="button" class="btn sent" data-runline="' + esc(line) + '" data-sent="1" title="Gesendet am ' + esc(new Date(ts).toLocaleString(I18N.locale())) + ', nochmal senden mit zweitem Tippen">' + sentLabel(ts) + '</button>'
+      ? '<button type="button" class="btn sent" data-runline="' + esc(line) + '" data-sent="1" title="' + esc(T("Gesendet am {zeit}, nochmal senden mit zweitem Tippen", { zeit: new Date(ts).toLocaleString(I18N.locale()) })) + '">' + esc(sentLabel(ts)) + '</button>'
       : '<button type="button" class="btn primary" data-runline="' + esc(line) + '">Senden</button>';
   }
   // Antworttext mit Codeblöcken (```): eigener Kasten mit Kopieren; eine einzelne "!"-Zeile bekommt einen Senden-Knopf
@@ -54,7 +61,7 @@
       const ind = m[1].length;
       const code = m[2].split("\n").map(l => l.slice(Math.min(ind, l.length - l.trimStart().length))).join("\n");
       const one = code.trim(), run = !one.includes("\n") && /^!\s*\S/.test(one);
-      out += '<div class="codewrap"><pre class="codeblock"><code>' + esc(code) + '</code></pre><div class="cbtns">' +
+      out += '<div class="codewrap"><pre class="codeblock"><code>' + esc(code) + '</code></pre><div class="cbtns" data-i18n>' +
         (run ? runBtnHTML(one) : "") +
         '<button type="button" class="btn" data-copy="' + esc(code) + '">Kopieren</button></div></div>';
       last = FENCE.lastIndex;
@@ -98,7 +105,7 @@
   const SEND = '<button type="button" class="round send" data-send title="Senden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>';
   const GLOBE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
   const TERM_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>';
-  const countText = (a, sh) => (a ? a + (a === 1 ? " Agent" : " Agents") : "keine Agents") + (sh ? " · " + sh + (sh === 1 ? " Shell" : " Shells") : "");
+  const countText = (a, sh) => (a ? PL(a, "{n} Agent", "{n} Agents") : T("keine Agents")) + (sh ? " · " + PL(sh, "{n} Shell", "{n} Shells") : "");
   const modelName = id => { if (!id) return "unbekannt"; const m = MODELS.find(x => id.includes(x.v)); return m ? m.n : id.replace(/^claude-/, ""); };
   const modelKey = id => { const m = MODELS.find(x => (id || "").includes(x.v)); return m ? m.v : "opus"; };
   // Agent-Arten: Claude, Codex (ChatGPT-Abo), opencode mit lokalem Modell
@@ -188,8 +195,9 @@
     if (!c || !c.models.length) return '<div class="hint">' + esc(c ? c.hint : "Für diese KI sind keine Modelle bekannt. Es gilt ihre Vorgabe.") + '</div>';
     const p = normPick(e, sel), m = c.models.find(x => x.id === p.model);
     const btn = (k, v, on, inner) => '<button type="button" data-pick="' + ctx + '" data-eng="' + esc(e) + '" data-k="' + k + '" data-val="' + esc(v) + '" aria-pressed="' + on + '">' + inner + '</button>';
-    return '<div class="field"><label>Modell</label><div class="radios">' + c.models.map(x => btn("model", x.id, x.id === p.model, '<span class="r"></span><span><b data-noi18n>' + esc(x.name) + '</b>' + (x.id === c.model && c.models.length > 1 ? ' <small class="muted">Vorgabe</small>' : "") + (x.desc ? '<small' + (e === "claude" ? "" : " data-noi18n") + '>' + esc(x.desc) + '</small>' : "") + '</span>')).join("") + '</div></div>' +
-      (m.efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + m.efforts.map(x => btn("effort", x, x === p.effort, esc(EFF[x] || x))).join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
+    const gid = "pk-" + ctx;
+    return '<div class="field" role="group" aria-labelledby="' + gid + 'm"><label id="' + gid + 'm">Modell</label><div class="radios">' + c.models.map(x => btn("model", x.id, x.id === p.model, '<span class="r"></span><span><b data-noi18n>' + esc(x.name) + '</b>' + (x.id === c.model && c.models.length > 1 ? ' <small class="muted">Vorgabe</small>' : "") + (x.desc ? '<small' + (e === "claude" ? "" : " data-noi18n") + '>' + esc(x.desc) + '</small>' : "") + '</span>')).join("") + '</div></div>' +
+      (m.efforts.length ? '<div class="field" role="group" aria-labelledby="' + gid + 'e"><label id="' + gid + 'e">Effort</label><div class="segw">' + m.efforts.map(x => btn("effort", x, x === p.effort, esc(EFF[x] || x))).join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
   }
   // KI und Modell für einen Aufruf (Verbessern, Gespräch): jede eingerichtete KI mit jedem ihrer Modelle wählbar.
   // Gültige Wahl {engine, model}; Unbekanntes wird zur Hintergrund-KI mit ihrer Vorgabe.
@@ -229,17 +237,17 @@
   function ago(ms, status) {
     if (!ms) return "";
     const m = Math.round((Date.now() - ms) / 60000);
-    const pre = status === "working" ? "seit " : "vor ";
-    if (m < 1) return "gerade";
-    if (m < 60) return pre + m + " Min";
+    const since = status === "working";
+    if (m < 1) return T("gerade");
+    if (m < 60) return T(since ? "seit {n} Min" : "vor {n} Min", { n: m });
     const h = Math.round(m / 60);
-    if (h < 24) return pre + h + " Std";
+    if (h < 24) return T(since ? "seit {n} Std" : "vor {n} Std", { n: h });
     const d = new Date(ms);
-    if (h < 48) return "gestern";
+    if (h < 48) return T("gestern");
     return d.toLocaleDateString(I18N.locale(), { weekday: "short" }).replace(".", "");
   }
 
-  function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove("show"), Math.min(8000, Math.max(2200, String(t).length * 65))); }
+  function toast(t) { const el = $("#toast"); t = T(String(t)); el.textContent = t; el.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove("show"), Math.min(8000, Math.max(2200, String(t).length * 65))); }
   async function act(fn, okText) {
     try { const r = await fn(); if (okText) toast(okText); return r; }
     catch (e) { toast(e.message || "Fehler"); throw e; }
@@ -248,48 +256,57 @@
   // Karten und Listen
   // Nadel zum An- und Abheften, direkt auf der Karte
   function pinHTML(a) {
-    return '<span class="pintg" role="button" tabindex="0" ' + (a.sleeping ? 'data-pin-session="' + esc(a.sessionId) + '"' : 'data-pin-agent="' + esc(a.id) + '"') +
-      ' aria-pressed="' + !!a.pinned + '" title="' + (a.pinned ? "Nicht mehr anheften" : "Anheften") + '">' + PIN_SVG + '</span>';
+    return '<button type="button" class="pintg" ' + (a.sleeping ? 'data-pin-session="' + esc(a.sessionId) + '"' : 'data-pin-agent="' + esc(a.id) + '"') +
+      ' aria-pressed="' + !!a.pinned + '" title="' + (a.pinned ? "Nicht mehr anheften" : "Anheften") + '" aria-label="' + (a.pinned ? "Nicht mehr anheften" : "Anheften") + '">' + PIN_SVG + '</button>';
   }
+  // Karten: ein div mit einem Knopf über die ganze Fläche (öffnen bzw. aufwecken) und daneben eigenen Knöpfen
+  // (Nadel, Erlauben, Ablehnen ...), statt Knöpfen im Knopf. Beschriftet über Titel und Zeile darunter.
+  const cardId = id => "c" + hashStr(String(id));
   // Schlafender Agent: gestrichelt und ausgegraut, Tippen weckt ihn auf und öffnet den Chat
   function sleepCardHTML(a, inGroup) {
     const cfg = [a.model ? modelName(a.model).split(" ")[0] : "", a.effort ? EFF[a.effort] || a.effort : ""].filter(Boolean).join(" · ");
-    return '<button type="button" class="card sleeping" data-wake="' + esc(a.sessionId) + '" title="Schläft, tippen zum Aufwecken">' +
-      (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
+    const cid = cardId(a.id);
+    return '<div class="card sleeping" data-card="' + esc(a.id) + '">' +
+      '<button type="button" class="cardhit" data-wake="' + esc(a.sessionId) + '" title="Schläft, tippen zum Aufwecken" aria-labelledby="' + cid + 't ' + cid + 'm"></button>' +
+      (inGroup ? "" : '<span class="proj" data-noi18n>' + esc(a.project) + '</span>') +
       '<span class="dot sleep"></span>' +
-      '<span class="title">' + esc(a.title || a.project) + '</span>' +
+      '<span class="title" id="' + cid + 't">' + esc(a.title || a.project) + '</span>' +
       '<span class="time">' + pinHTML(a) + esc(ago(a.lastActive || a.sleptAt)) + '</span>' +
-      '<span class="meta"><b class="zz">Schläft</b> · ' + esc(S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span>' +
-      '<span class="cfgmini forget" data-forget="' + esc(a.sessionId) + '" title="Aus der Liste entfernen">Entfernen</span></button>';
+      '<span class="meta" id="' + cid + 'm"><b class="zz">Schläft</b> · <span data-noi18n>' + esc(S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span></span>' +
+      '<button type="button" class="cfgmini forget" data-forget="' + esc(a.sessionId) + '" title="Aus der Liste entfernen">Entfernen</button></div>';
   }
   function cardHTML(a, inGroup) {
     if (a.sleeping) return sleepCardHTML(a, inGroup);
-    const st = shown(a);
-    const cur = state.agent === a.id && isDesk() ? ' aria-current="true"' : "";
+    const st = shown(a), cid = cardId(a.id);
+    const cur = state.agent === a.id && isDesk();
     let ask = "";
     if (a.status === "blocked" && a.dialog && a.dialog.kind === "question") {
-      ask = '<div class="ask"><code>' + esc(a.dialog.question) + '</code><div class="btnrow"><span class="btn primary">Beantworten</span></div></div>';
+      ask = '<div class="ask"><code>' + esc(a.dialog.question) + '</code><div class="btnrow"><button type="button" class="btn primary" data-agent="' + esc(a.id) + '">' + esc(I18N.t("Beantworten")) + '</button></div></div>';
+    } else if (a.status === "blocked" && a.dialog && a.dialog.kind === "trust") {
+      // Ordner vertrauen: im Chat entscheiden, dort steht, was es bedeutet
+      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question || "") + '</code><div class="btnrow"><button type="button" class="btn primary" data-agent="' + esc(a.id) + '">' + esc(I18N.t("Diesem Ordner vertrauen?")) + '</button></div></div>';
     } else if (a.status === "blocked" && a.dialog) {
       const hh = ' data-hash="' + esc(a.dialog.hash) + '"';
-      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question) + '</code>' + autoBlockHTML(a.dialog) + '<div class="btnrow"><span class="btn primary" data-approve="' + esc(a.id) + '"' + hh + '>Erlauben</span><span class="btn" data-deny="' + esc(a.id) + '"' + hh + '>Ablehnen</span></div></div>';
+      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question) + '</code>' + autoBlockHTML(a.dialog) + '<div class="btnrow"><button type="button" class="btn primary" data-approve="' + esc(a.id) + '"' + hh + '>' + esc(I18N.t("Erlauben")) + '</button><button type="button" class="btn" data-deny="' + esc(a.id) + '"' + hh + '>' + esc(I18N.t("Ablehnen")) + '</button></div></div>';
     }
-    return '<button type="button" class="card' + (a.status === "blocked" ? " is-blocked" : "") + '" data-agent="' + a.id + '"' + cur + '>' +
-      (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
-      '<span class="dot ' + st + '"></span>' +
-      '<span class="title">' + (a.tip ? '<span class="tipmark" title="Offener Tipp">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
-      '<span class="time">' + pinHTML(a) + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span>' +
-      '<span class="meta">' + esc(wsLabel(a.ws)) + '</span>' +
+    return '<div class="card' + (a.status === "blocked" ? " is-blocked" : "") + (cur ? " cur" : "") + '" data-card="' + esc(a.id) + '">' +
+      '<button type="button" class="cardhit" data-agent="' + esc(a.id) + '"' + (cur ? ' aria-current="true"' : "") + ' aria-labelledby="' + cid + 't ' + cid + 's"></button>' +
+      (inGroup ? "" : '<span class="proj" data-noi18n>' + esc(a.project) + '</span>') +
+      '<span class="dot ' + esc(st) + '"></span>' +
+      '<span class="title" id="' + cid + 't">' + (a.tip ? '<span class="tipmark" title="' + esc(I18N.t("Offener Tipp")) + '">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
+      '<span class="time">' + pinHTML(a) + '<span id="' + cid + 's">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span></span>' +
+      '<span class="meta" data-noi18n>' + esc(wsLabel(a.ws)) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
-      (usesBrowser(a) && S.browser ? '<span class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</span>' : "") +
-      previewsOf(a).slice(0, 1).map(p => '<span class="bmark pmark" data-preview="' + p.port + '" title="Dev-Server ansehen">Vorschau :' + p.port + '</span>').join("") +
-      ask + '</button>';
+      (usesBrowser(a) && S.browser ? '<button type="button" class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</button>' : "") +
+      previewsOf(a).slice(0, 1).map(p => '<button type="button" class="bmark pmark" data-preview="' + Number(p.port) + '" title="Dev-Server ansehen">Vorschau :' + Number(p.port) + '</button>').join("") +
+      ask + '</div>';
   }
 
   function shellHTML(x) {
     const cur = state.shell === x.id && isDesk() ? ' aria-current="true"' : "";
-    return '<div class="shell"' + cur + '><button type="button" class="shell-main" data-shell="' + x.id + '"><span class="sh-ic">' + TERM_SVG + '</span><span class="sh-t"><b>Shell</b><code>' + esc(home(x.cwd)) + '</code></span></button>' +
-      '<div class="btnrow"><button type="button" class="btn primary" data-agent-here="' + x.id + '">' + esc(hereLabel(true)) + '</button><button type="button" class="btn" data-close-shell="' + x.id + '">Schließen</button></div></div>';
+    return '<div class="shell"' + cur + '><button type="button" class="shell-main" data-shell="' + esc(x.id) + '"><span class="sh-ic">' + TERM_SVG + '</span><span class="sh-t"><b>Shell</b><code>' + esc(home(x.cwd)) + '</code></span></button>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-agent-here="' + esc(x.id) + '">' + esc(hereLabel(true)) + '</button><button type="button" class="btn" data-close-shell="' + esc(x.id) + '">Schließen</button></div></div>';
   }
 
   // Schlafende Agents (beendet, um RAM zu sparen) stehen als Karten zwischen den anderen, sortiert nach letzter Nachricht
@@ -316,8 +333,9 @@
   function renderList() {
     const c = { blocked: 0, working: 0, done: 0, idle: 0 };
     S.agents.forEach(a => c[shown(a)]++);
-    $("#counts").innerHTML = ["blocked", "working", "done", "idle"].map(s =>
+    const countsHTML = ["blocked", "working", "done", "idle"].map(s =>
       '<button type="button" class="count" data-filter="' + s + '" aria-pressed="' + (state.filter === s) + '"><span class="dot ' + s + '"></span><span class="n">' + c[s] + '</span>' + SHORT[s] + '</button>').join("");
+    keepFocus($("#counts"), () => { if ($("#counts").innerHTML !== countsHTML) $("#counts").innerHTML = countsHTML; });
     // Abo-Verbrauch wie im Entwurf: 5 Stunden und Woche, mit Zeitpunkt des Zurücksetzens
     const U = S.usage, qw = (label, w) => {
       if (!w) return "";
@@ -345,14 +363,14 @@
       const sh = S.shells.filter(x => x.ws === w);
       const projects = [...new Set(all.map(a => a.project).concat(sh.map(x => x.cwd.split("/").pop())))];
       h += '<div class="crumb"><button type="button" data-spaces-back><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>Alle Spaces</button></div>' +
-        '<h2 class="space-h">' + esc(wsLabel(w)) + '</h2><div class="space-sub">' + countText(all.length, sh.length) + (projects.length ? ' · ' + projects.length + (projects.length === 1 ? " Projekt" : " Projekte") : "") + '</div>';
+        '<h2 class="space-h">' + esc(wsLabel(w)) + '</h2><div class="space-sub">' + esc(countText(all.length, sh.length) + (projects.length ? " · " + PL(projects.length, "{n} Projekt", "{n} Projekte") : "")) + '</div>';
       if (g.length) h += '<div class="section-h"><span>Agents</span></div><div class="list">' + g.map(a => cardHTML(a)).join("") + '</div>';
-      if (all.length && !g.length) h += '<div class="empty">Kein Agent passt zu „' + esc(state.q) + '“.</div>';
+      if (all.length && !g.length) h += '<div class="empty" data-noi18n>' + esc(T("Kein Agent passt zu „{q}“.", { q: state.q })) + '</div>';
       if (sh.length) h += '<div class="section-h"><span>Shells</span></div><div class="list">' + sh.map(shellHTML).join("") + '</div>';
       if (!all.length && !sh.length) {
-        h += '<div class="emptyspace">' + TERM_SVG + '<b>Hier läuft nichts mehr</b><span>In diesem Space ist kein Fenster offen.</span><div class="btnrow"><button type="button" class="btn primary" data-new>Agent starten</button><button type="button" class="btn" data-close-space="' + w + '">Space schließen</button></div></div>';
+        h += '<div class="emptyspace">' + TERM_SVG + '<b>Hier läuft nichts mehr</b><span>In diesem Space ist kein Fenster offen.</span><div class="btnrow"><button type="button" class="btn primary" data-new>Agent starten</button><button type="button" class="btn" data-close-space="' + esc(w) + '">Space schließen</button></div></div>';
       } else {
-        h += '<div class="space-actions"><button type="button" class="btn ghost danger" data-close-space="' + w + '">Space schließen</button></div>';
+        h += '<div class="space-actions"><button type="button" class="btn ghost danger" data-close-space="' + esc(w) + '">Space schließen</button></div>';
       }
     } else if (state.list === "spaces") {
       const rank = w => { const g = S.agents.filter(a => a.ws === w); return g.length ? Math.min(...g.map(a => RANK[shown(a)])) : (S.shells.some(x => x.ws === w) ? 8 : 9); };
@@ -365,11 +383,11 @@
         g.forEach(a => { const s = shown(a); if (s in c2) c2[s]++; });
         const pills = ["blocked", "working", "done"].filter(s => c2[s]).map(s => '<span class="pill ' + s + '">' + c2[s] + " " + SHORT[s] + '</span>').join("");
         const rest = g.length ? '<span class="pill">alle bereit</span>' : (sh.length ? '<span class="pill">nur Shell</span>' : '<span class="pill">leer</span>');
-        return '<button type="button" class="space' + (c2.blocked ? " has-blocked" : "") + (g.length ? "" : " dim") + '" data-space="' + w + '"><span class="nm">' + esc(wsLabel(w)) + '</span><span class="n">' + countText(g.length, sh.length) + '</span>' +
-          '<span class="pr">' + esc([...new Set(g.map(a => a.project).concat(sh.map(x => x.cwd.split("/").pop())))].join(", ") || "kein Fenster offen") + '</span>' +
+        return '<button type="button" class="space' + (c2.blocked ? " has-blocked" : "") + (g.length ? "" : " dim") + '" data-space="' + esc(w) + '"><span class="nm">' + esc(wsLabel(w)) + '</span><span class="n">' + esc(countText(g.length, sh.length)) + '</span>' +
+          '<span class="pr" data-noi18n>' + esc([...new Set(g.map(a => a.project).concat(sh.map(x => x.cwd.split("/").pop())))].join(", ") || T("kein Fenster offen")) + '</span>' +
           '<span class="st">' + (pills || rest) + '</span></button>';
       }).join("") + '</div>';
-      if (!ids.length) h = '<div class="empty">' + (q ? 'Kein Space passt zu „' + esc(state.q) + '“.' : "Keine Spaces.") + '</div>';
+      if (!ids.length) h = '<div class="empty" data-noi18n>' + esc(q ? T("Kein Space passt zu „{q}“.", { q: state.q }) : T("Keine Spaces.")) + '</div>';
     } else {
       // Statusfilter zeigt nur laufende Agents, ohne Filter stehen die schlafenden mit in der Liste
       const all = S.agents.filter(a => textMatch(a) && (!state.filter || shown(a) === state.filter)).concat(state.filter ? [] : sleepers().filter(textMatch));
@@ -386,7 +404,7 @@
         const recent = g => Math.max(0, ...g.map(recency));
         [...by.entries()].sort((x, y) => recent(y[1]) - recent(x[1]) || x[0].localeCompare(y[0], "de")).forEach(([p, g]) => {
           g.sort((x, y) => recency(y) - recency(x));
-          h += '<div class="proj-h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="pname">' + esc(p) + '</span><span class="pn">' + g.length + '</span></div><div class="list">' + g.map(a => cardHTML(a, true)).join("") + '</div>';
+          h += '<div class="proj-h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="pname" data-noi18n>' + esc(p) + '</span><span class="pn">' + g.length + '</span></div><div class="list">' + g.map(a => cardHTML(a, true)).join("") + '</div>';
         });
       } else ["blocked", "working", "done", "idle"].forEach(s => {
         const g = list.filter(a => shown(a) === s).sort((x, y) => recency(y) - recency(x));
@@ -396,7 +414,7 @@
       if (!all.length) h += '<div class="empty">' + (q || state.filter ? 'Kein Agent passt.' : "Gerade läuft kein Agent. Starte einen mit dem Plus.") + '</div>';
       h += tsearchHTML();
     }
-    $("#listBody").innerHTML = h;
+    keepFocus($("#listBody"), () => { $("#listBody").innerHTML = h; });
   }
 
   // Bildpfade in eigenen Nachrichten wie in der Konsole als [Bild N] zeigen
@@ -417,9 +435,9 @@
     return out + esc(s.slice(last));
   }
   function showImage(path) {
-    $("#sheetHost").innerHTML = '<div class="lightbox" role="dialog" aria-label="Bild"><img alt="Angehängtes Bild" src="/api/image?path=' + encodeURIComponent(path) + '"><span class="lbx" aria-hidden="true">✕</span></div>';
+    $("#sheetHost").innerHTML = '<div class="lightbox" role="dialog" aria-label="Bild"><img alt="Angehängtes Bild" src="/api/image?path=' + encodeURIComponent(path) + '"><button type="button" class="lbx" data-close-btn aria-label="Schließen">✕</button></div>';
     const img = $("#sheetHost .lightbox img");
-    if (img) img.onerror = () => { const l = $("#sheetHost .lightbox"); if (l) l.innerHTML = '<div class="lbmiss">Bild nicht mehr vorhanden</div><span class="lbx" aria-hidden="true">✕</span>'; };
+    if (img) img.onerror = () => { const l = $("#sheetHost .lightbox"); if (l) l.innerHTML = '<div class="lbmiss">Bild nicht mehr vorhanden</div><button type="button" class="lbx" data-close-btn aria-label="Schließen">✕</button>'; };
   }
   // Platzhalter [Bild N] und [Datei N] im Eingabefeld als Ganzes löschen (Backspace dahinter oder Entf davor)
   function delImgToken(ta, back) {
@@ -456,21 +474,21 @@
       const out = [x.out || "", x.err || ""].filter(Boolean).join("\n"), n = out ? out.split("\n").length : 0;
       const body = x.out === undefined ? '<div class="bash-run">läuft …</div>'
         : !out ? '<div class="bash-run">keine Ausgabe</div>'
-        : '<details class="bash-out"' + (n <= 8 ? " open" : "") + '><summary>Ausgabe, ' + n + (n === 1 ? " Zeile" : " Zeilen") + (x.more ? ", " + x.more + " ältere ausgeblendet" : "") + '</summary>' +
+        : '<details class="bash-out"' + detAttr("b" + hashStr(x.cmd + "|" + (x.at || "")), n <= 8) + '><summary>' + esc(PL(n, "Ausgabe, {n} Zeile", "Ausgabe, {n} Zeilen") + (x.more ? ", " + PL(x.more, "{n} ältere ausgeblendet", "{n} ältere ausgeblendet") : "")) + '</summary>' +
           (x.out ? '<pre>' + esc(x.out) + '</pre>' : "") + (x.err ? '<pre class="err">' + esc(x.err) + '</pre>' : "") + '</details>';
       return '<div class="msg-bash"><div class="bash-cmd"><code>' + esc(x.cmd.startsWith("!") ? x.cmd : "! " + x.cmd) + '</code>' + (tm ? '<small>' + tm + '</small>' : "") + '</div>' + body + '</div>';
     }
     if (x.t === "text") {
       // Zitieren an jeder Antwort, Vorlesen an der letzten einer Runde
-      const k = hashStr(x.v); quoteTexts[k] = x.v;
-      let btns = '<button type="button" class="speakbtn quotebtn" data-quote="' + k + '" title="Zitieren und antworten (markierter Teil oder ganze Antwort)" aria-label="Zitieren">' + QUOTE_SVG + '</button>';
+      const k = hashStr(x.v); delete quoteTexts[k]; quoteTexts[k] = x.v; cap(quoteTexts, 600);
+      let btns = '<button type="button" class="speakbtn quotebtn" data-quote="' + k + '" title="Zitieren und antworten (markierter Teil oder ganze Antwort)" aria-label="Zitieren" data-i18n>' + QUOTE_SVG + '</button>';
       if (speakable && SPEAK) {
-        speakTexts[k] = x.v;
-        btns = '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen">' + SPEAK_SVG + '</button>' + btns;
+        delete speakTexts[k]; speakTexts[k] = x.v; cap(speakTexts, 600);
+        btns = '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen" data-i18n>' + SPEAK_SVG + '</button>' + btns;
       }
       return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + '</div>';
     }
-    if (x.t === "compact") return '<details class="compact"><summary><span>Unterhaltung ' + (x.trigger === "manual" ? "komprimiert" : "automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
+    if (x.t === "compact") return '<details class="compact"' + detAttr("c" + hashStr(x.v || ""), false) + '><summary><span>' + (x.trigger === "manual" ? "Unterhaltung komprimiert" : "Unterhaltung automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
     const tk = x.t === "tool" ? browserTool(x.k) : null;
     if (tk) {
       return '<div class="tool btool"><span class="k">' + GLOBE_SVG + esc(BROWSER_VERB[tk] || tk) + '</span><code>' + esc(x.a) + '</code>' + (x.s === "ok" ? '<span class="ok">✓</span>' : x.s === "err" ? '<span class="err">Fehler</span>' : '<span class="run">läuft</span>') +
@@ -484,7 +502,7 @@
     // Im Chat kurz und untereinander, im Tab Änderungen vollständig in der gewählten Ansicht
     const lines = withComment ? x.lines : x.lines.slice(0, 40), more = (x.more || 0) + x.lines.length - lines.length;
     return '<div class="diff"><div class="h"><span class="k" style="font-weight:600">' + (/^@@ -0,0 /.test(x.lines[0] || "") ? "Neu" : "Bearbeitet") + '</span><code>' + esc(home(x.f)) + '</code><span class="add">+' + x.add + '</span><span class="del">−' + x.del + '</span>' + (withComment ? '<button type="button" data-comment="' + esc(home(x.f)) + '">Kommentieren</button>' : "") + '</div>' +
-      diffBody(lines, withComment ? diffMode() : "unified") + (more > 0 ? '<div class="hint gdpad">… und ' + more + ' weitere Zeilen</div>' : "") + '</div>';
+      diffBody(lines, withComment ? diffMode() : "unified") + (more > 0 ? '<div class="hint gdpad">' + esc(PL(more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "") + '</div>';
   }
   // Diff-Ansicht: "split" (vorher links, nachher rechts) oder "unified" (untereinander). Ohne Wahl: breit nebeneinander.
   const diffMode = () => store.get("diffMode", null) || (innerWidth >= 900 ? "split" : "unified");
@@ -547,7 +565,7 @@
   // Von einem Plugin verworfene Nachricht (cache-tax bei kaltem Cache): Claude Code behält den Text nicht, die App schon
   function dropHTML(x) {
     return '<div class="tipcard dropcard"><div class="tiph"><span class="spark">⏸</span>' + esc(x.title) + '</div>' +
-      (x.msg ? '<div class="dropq">' + esc(x.msg) + '</div>' : "") + '<div class="tipt">' + esc(x.text) + '</div>' +
+      (x.msg ? '<div class="dropq" data-noi18n>' + esc(x.msg) + '</div>' : "") + '<div class="tipt">' + esc(x.text) + '</div>' +
       (x.msg ? '<div class="btnrow"><button type="button" class="btn primary" data-dropsend>Trotzdem senden' + (x.cost ? " (≈ " + esc(x.cost) + ")" : "") + '</button><button type="button" class="btn" data-dropno>Nicht senden</button></div>'
         : '<div class="hint">Die Nachricht wurde im Terminal getippt oder ist der App nicht mehr bekannt. Schreib sie nochmal und sende, dann geht sie durch.</div><div class="btnrow"><button type="button" class="btn" data-dropno>Ausblenden</button></div>') + '</div>';
   }
@@ -558,8 +576,8 @@
     // "Wusste ich schon" bzw. "Verstanden" blendet den Tipp schon aus, "Ausblenden" daneben wäre doppelt
     const ack = opts.some(o => /^(Knew this already|Understood)$/i.test(o.label));
     const ex = t.explanation ? t.explanation.split("\n").map(l => l.trim()).filter(Boolean).map(l => /^[*-]\s+/.test(l) ? "<li>" + md(l.replace(/^[*-]\s+/, "")) + "</li>" : "<p>" + md(l) + "</p>").join("").replace(/(<li>.*?<\/li>)+/gs, m => "<ul>" + m + "</ul>") : "";
-    return '<div class="tipcard"><div class="tiph"><span class="spark">✦</span>' + esc(t.tag || "Hinweis") + '</div><div class="tipt">' + md(t.line) + '</div>' +
-      (ex ? '<details class="tipx"' + (tipOpen[a.id] ? " open" : "") + ' data-tipx="' + esc(a.id) + '"><summary>Erklärung</summary><div>' + ex + '</div></details>' : "") +
+    return '<div class="tipcard"><div class="tiph"><span class="spark">✦</span>' + (t.tag ? '<span data-noi18n>' + esc(t.tag) + '</span>' : "Hinweis") + '</div><div class="tipt" data-noi18n>' + md(t.line) + '</div>' +
+      (ex ? '<details class="tipx"' + (tipOpen[a.id] ? " open" : "") + ' data-tipx="' + esc(a.id) + '"><summary>Erklärung</summary><div data-noi18n>' + ex + '</div></details>' : "") +
       (opts.length ? '<div class="btnrow">' + opts.filter(o => !(ex && /^Learn more$/i.test(o.label)) && !(ack && /^Dismiss$/i.test(o.label))).map((o, i) => '<button type="button" class="btn' + (i === 0 ? " primary" : "") + '" data-tipkey="' + esc(o.key) + '">' + esc(TIP_LABEL[o.label] || o.label) + '</button>').join("") +
         // "Mehr erfahren" entfällt, wenn die Erklärung schon aufklappbar ist. Besprechen geht immer.
         (opts.some(o => /^Chat in main session$/i.test(o.label)) ? "" : '<button type="button" class="btn" data-tipchat>Im Chat besprechen</button>') + '</div>'
@@ -567,8 +585,8 @@
   }
   // MCP-Anmeldung: Link öffnen, bestätigen, danach die Adresse aus der Adresszeile hier einfügen
   function authHTML(au) {
-    const href = (IOS_APP ? "x-safari-" : "") + au.url;
-    return '<div class="perm authcard"><div class="q">' + esc(au.server) + ' anmelden<small>MCP-Dienst braucht eine Anmeldung im Browser</small></div>' +
+    const href = webUrl(au.url) ? (IOS_APP ? "x-safari-" : "") + webUrl(au.url) : "#";
+    return '<div class="perm authcard"><div class="q"><span data-noi18n>' + esc(T("{server} anmelden", { server: au.server })) + '</span><small>MCP-Dienst braucht eine Anmeldung im Browser</small></div>' +
       '<div class="opts"><a class="btn primary" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Anmeldung öffnen</a></div>' +
       (au.paste ? '<ol class="authsteps"><li>Oben auf „Anmeldung öffnen“ tippen und den Zugriff bestätigen.</li><li>Danach zeigt der Browser eine Fehlerseite (localhost). Das ist normal.</li><li>Die komplette Adresse aus der Adresszeile kopieren, unten ins Eingabefeld einfügen und senden.</li></ol>' : '<div class="hint">Nach dem Bestätigen im Browser geht es hier von selbst weiter.</div>') +
       '<div class="btnrow"><button type="button" class="btn ghost" data-authcancel>Anmeldung abbrechen</button></div></div>';
@@ -576,7 +594,7 @@
   // Offenes Menü im Terminal (z. B. /mcp): Inhalt zeigen und mit Tasten bedienen
   function panelHTML(p) {
     const K = [["left", "←"], ["up", "↑"], ["down", "↓"], ["right", "→"], ["enter", "Enter"], ["tab", "Tab"], ["esc", "Esc"]];
-    return '<div class="perm panelcard"><div class="q">Menü im Terminal<small>' + esc(p.footer || "Mit den Pfeiltasten bedienen, Esc schließt") + '</small></div><pre>' + esc(p.text) + '</pre>' +
+    return '<div class="perm panelcard"><div class="q">Menü im Terminal<small' + (p.footer ? " data-noi18n" : "") + '>' + esc(p.footer || "Mit den Pfeiltasten bedienen, Esc schließt") + '</small></div><pre>' + esc(p.text) + '</pre>' +
       '<div class="btnrow">' + K.map(([k, l]) => '<button type="button" class="btn" data-pkey="' + k + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Countdown "wird automatisch abgelehnt": Ende einmal je Dialog merken, die Uhr läuft dann lokal, ohne neu zu zeichnen
@@ -585,13 +603,15 @@
   function autoBlockHTML(d) {
     if (d.autoBlock == null) return "";
     const end = autoEnd[d.hash] || (autoEnd[d.hash] = Date.now() + d.autoBlock * 1000);
+    cap(autoEnd, 100);
     const left = Math.max(0, Math.round((end - Date.now()) / 1000));
-    return '<div class="autoblock">⚠ Wird in <span class="cd" data-end="' + end + '">' + mmss(left) + '</span> automatisch abgelehnt</div>';
+    const [pre, post] = T("⚠ Wird in {zeit} automatisch abgelehnt").split("{zeit}");
+    return '<div class="autoblock" data-noi18n>' + esc(pre) + '<span class="cd" data-end="' + Number(end) + '">' + mmss(left) + '</span>' + esc(post || "") + '</div>';
   }
   function dialogHTML(d, a) {
     if (d.kind === "trust") {
       // Erster Start in einem Ordner: der Agent fragt, ob er dem Ordner vertrauen darf
-      return '<div class="perm trust"><div class="q">Diesem Ordner vertrauen?<small>' + esc(kindName(a)) + ' darf hier Dateien lesen, ändern und Befehle ausführen</small></div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") +
+      return '<div class="perm trust"><div class="q">Diesem Ordner vertrauen?<small data-noi18n>' + esc(T("{agent} darf hier Dateien lesen, ändern und Befehle ausführen", { agent: kindName(a) })) + '</small></div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") +
         '<div class="opts"><button type="button" class="primary" data-opt="2" data-hash="' + esc(d.hash) + '">Ja, vertrauen</button><button type="button" data-opt="1" data-hash="' + esc(d.hash) + '">Nein, beenden</button></div></div>';
     }
     if (d.kind === "question") {
@@ -600,45 +620,46 @@
       const opts = d.options.map((o, i) => ({ o, i, desc: (d.descs || [])[i] || "" })).filter(x => !hideFree(x.i));
       // Mehrere Teilfragen: Fortschritt und Reiter (beantwortete abgehakt), statt der rohen Reiterzeile aus dem Terminal
       const tabs = d.tabs && d.tabs.length > 1
-        ? '<div class="qstep">Frage ' + (d.step + 1) + ' von ' + d.tabs.length + '</div><div class="qtabs">' + d.tabs.map((t, i) => '<span class="' + (i === d.step ? "cur" : t.done ? "done" : "") + '">' + (t.done && i !== d.step ? "✓ " : "") + esc(t.label) + '</span>').join("") + '</div>'
+        ? '<div class="qstep">' + esc(T("Frage {n} von {m}", { n: d.step + 1, m: d.tabs.length })) + '</div><div class="qtabs" data-noi18n>' + d.tabs.map((t, i) => '<span class="' + (i === d.step ? "cur" : t.done ? "done" : "") + '">' + (t.done && i !== d.step ? "✓ " : "") + esc(t.label) + '</span>').join("") + '</div>'
         : "";
-      return '<div class="perm ask-q">' + tabs + '<div class="q">' + esc(d.question || "Frage") + (d.title && !tabs ? '<small>' + esc(d.title) + '</small>' : "") + '</div>' +
+      return '<div class="perm ask-q">' + tabs + '<div class="q">' + (d.question ? '<span data-noi18n>' + esc(d.question) + '</span>' : "Frage") + (d.title && !tabs ? '<small data-noi18n>' + esc(d.title) + '</small>' : "") + '</div>' +
         '<div class="opts' + (d.multi ? ' multi' : "") + '">' + opts.map(x => {
           const box = d.multi && d.checked && x.i + 1 <= (d.submitAt || d.options.length);
           const on = box && d.checked[x.i];
-          return '<button type="button" class="' + (on ? "on" : "") + '" data-opt="' + (x.i + 1) + '" data-hash="' + esc(d.hash) + '"' + (box ? ' aria-pressed="' + on + '"' : "") + '><kbd>' + (box ? (on ? "☑" : "☐") : x.i + 1) + '</kbd><span class="ot">' + esc(x.o) + (x.desc ? '<small>' + esc(x.desc) + '</small>' : "") + '</span></button>';
+          return '<button type="button" class="' + (on ? "on" : "") + '" data-opt="' + (x.i + 1) + '" data-hash="' + esc(d.hash) + '"' + (box ? ' aria-pressed="' + on + '"' : "") + '><kbd>' + (box ? (on ? "☑" : "☐") : x.i + 1) + '</kbd><span class="ot" data-noi18n>' + esc(x.o) + (x.desc ? '<small>' + esc(x.desc) + '</small>' : "") + '</span></button>';
         }).join("") + '</div>' +
         (d.multi ? '<div class="opts"><button type="button" class="primary" data-opt="submit" data-hash="' + esc(d.hash) + '">' + (d.tabs && d.step < d.tabs.length - 1 ? "Weiter zur nächsten Frage" : "Auswahl absenden") + '</button></div>' : "") +
         (d.freeText ? '<div class="hint">' + (d.multi ? "Mehrere antippen, dann absenden. Eigene Antwort unten ins Eingabefeld schreiben und senden, sie wird mit angehakt." : "Oder eigene Antwort unten ins Eingabefeld schreiben und senden.") + '</div>' : "") + '</div>';
     }
-    return '<div class="perm"><div class="q">' + esc(d.question || "Freigabe nötig") + (d.title ? '<small>' + esc(d.title) + '</small>' : "") + '</div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") + autoBlockHTML(d) +
-      '<div class="opts">' + d.options.map((o, i) => '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(d.hash) + '"><kbd>' + (i + 1) + '</kbd>' + esc(o) + '</button>').join("") + '</div></div>';
+    return '<div class="perm"><div class="q">' + (d.question ? '<span data-noi18n>' + esc(d.question) + '</span>' : "Freigabe nötig") + (d.title ? '<small data-noi18n>' + esc(d.title) + '</small>' : "") + '</div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") + autoBlockHTML(d) +
+      '<div class="opts">' + d.options.map((o, i) => '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(d.hash) + '"><kbd>' + (i + 1) + '</kbd><span data-noi18n>' + esc(o) + '</span></button>').join("") + '</div></div>';
   }
   function fmtDur(s) {
     s = Math.max(0, Math.floor(s));
-    if (s < 60) return s + " s";
-    if (s < 3600) return Math.floor(s / 60) + " Min " + (s % 60) + " s";
-    return Math.floor(s / 3600) + " Std " + Math.floor((s % 3600) / 60) + " Min";
+    if (s < 60) return T("{s} s", { s });
+    if (s < 3600) return T("{m} Min {s} s", { m: Math.floor(s / 60), s: s % 60 });
+    return T("{h} Std {m} Min", { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
   }
   // Laufende Runde: seit wann, wie viele Tokens, was Claude gerade tut (aus der Statuszeile im Terminal)
   function thinkingHTML(a, F) {
     const sp = F.spinner;
     const start = F.startAt || a.since || Date.now();
     const bits = [];
-    if (sp && sp.tokens) bits.push(esc(sp.tokens.replace(".", ",")) + " Tokens");
-    if (sp && sp.note) bits.push(sp.note === "thinking" ? "denkt nach" : esc(sp.note.replace(/^thought for (\d+)s$/, "hat $1 s nachgedacht")));
-    return '<div class="thinking"><i></i><i></i><i></i><span>Arbeitet seit <span class="dur" data-start="' + start + '">' + fmtDur((Date.now() - start) / 1000) + '</span></span>' +
+    if (sp && sp.tokens) bits.push(esc(T("{n} Tokens", { n: I18N.lang === "de" ? String(sp.tokens).replace(".", ",") : String(sp.tokens) })));
+    if (sp && sp.note) { const th = /^thought for (\d+)s$/.exec(sp.note); bits.push(esc(sp.note === "thinking" ? T("denkt nach") : th ? T("hat {n} s nachgedacht", { n: Number(th[1]) }) : sp.note)); }
+    const [pre, post] = T("Arbeitet seit {dauer}").split("{dauer}");
+    return '<div class="thinking" data-noi18n><i></i><i></i><i></i><span>' + esc(pre) + '<span class="dur" data-start="' + Number(start) + '">' + fmtDur((Date.now() - start) / 1000) + '</span>' + esc(post || "") + '</span>' +
       (bits.length ? '<small>' + bits.join(" · ") + '</small>' : "") +
-      (usesBrowser(a) && S.browser ? '<button type="button" class="btn blivebtn" data-open-browser>' + GLOBE_SVG + 'Browser live ansehen</button>' : "") + '</div>';
+      (usesBrowser(a) && S.browser ? '<button type="button" class="btn blivebtn" data-open-browser>' + GLOBE_SVG + esc(T("Browser live ansehen")) + '</button>' : "") + '</div>';
   }
   // Neue Claude-Sitzung ohne Nachricht: Startkarte statt des rohen Terminals (das bleibt im Tab Terminal)
   function welcomeHTML(a) {
     const w = a.welcome;
     return '<div class="welcomecard">' +
-      '<b>' + esc(a.project) + '</b><small>' + esc(home(a.cwd)) + '</small>' +
-      '<div class="wmeta"><span>' + esc(w.model) + '</span>' + (w.effort ? '<span>' + esc(EFF[w.effort] || w.effort) + '</span>' : "") + '<span>' + esc((MODE[a.mode] || MODE.default).s) + '</span></div>' +
-      '<p>Bereit. Schreib die erste Nachricht, dann legt ' + esc(kindName(a)) + ' los.</p>' +
-      '<small class="wver">' + esc(KIND_CHIP[a.kind] || "Claude Code") + ' ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
+      '<b data-noi18n>' + esc(a.project) + '</b><small data-noi18n>' + esc(home(a.cwd)) + '</small>' +
+      '<div class="wmeta"><span data-noi18n>' + esc(w.model) + '</span>' + (w.effort ? '<span>' + esc(EFF[w.effort] || w.effort) + '</span>' : "") + '<span>' + esc((MODE[a.mode] || MODE.default).s) + '</span></div>' +
+      '<p data-noi18n>' + esc(T("Bereit. Schreib die erste Nachricht, dann legt {agent} los.", { agent: kindName(a) })) + '</p>' +
+      '<small class="wver" data-noi18n>' + esc(KIND_CHIP[a.kind] || "Claude Code") + ' ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
   }
   // Schnellantwort: endet die letzte Antwort mit einer Ja/Nein-Frage ("Soll ich …?"), Knöpfe Ja und Nein darunter
   const YESNO = /^(soll|sollen|möchtest|willst|darf|dürfen|kann|können|passt|ist|sind|machen|mache|nehme|nehmen|lege|legen|starte|starten|baue|bauen|räume|übernehme|wollen|magst|hast|habe|gibt|klingt)\b/i;
@@ -651,19 +672,21 @@
   }
   // opts: [{label, text}] aus dem antworten-Block der Antwort; sonst Ja/Nein mit der Frage als Zusammenhang
   function quickHTML(opts) {
-    return '<div class="quick">' + opts.map((o, i) => '<button type="button" class="btn' + (i === 0 ? " primary" : "") + '" data-quick="' + esc(o.text) + '" data-qlabel="' + esc(o.label) + '" title="' + esc(o.text) + '">' + esc(o.label) + '</button>').join("") + '</div>';
+    return '<div class="quick" data-noi18n>' + opts.map((o, i) => '<button type="button" class="btn' + (i === 0 ? " primary" : "") + '" data-quick="' + esc(o.text) + '" data-qlabel="' + esc(o.label) + '" title="' + esc(o.text) + '">' + esc(o.label) + '</button>').join("") + '</div>';
   }
-  const yesNo = q => { const ctx = ' (zu: „' + q + '“)'; return [{ label: "Ja", text: "Ja" + ctx }, { label: "Nein", text: "Nein" + ctx }]; };
+  const yesNo = q => [{ label: T("Ja"), text: T("Ja (zu: „{q}“)", { q }) }, { label: T("Nein"), text: T("Nein (zu: „{q}“)", { q }) }];
   function feedHTML(a) {
     const F = feeds[a.id];
     if (!F) return '<div class="loading">Lade Verlauf …</div>';
     let h = "", grp = [];
+    const seenGk = {};
     const flush = (live) => {
       if (!grp.length) return;
       if (grp.length === 1) { h += itemHTML(grp[0]); grp = []; return; }
       const run = live || grp.some(x => x.s === "run");
       const nd = grp.filter(x => x.t === "diff").length;
-      h += '<details class="work"' + (run ? " open" : "") + '><summary><b>' + (run ? "Arbeitet gerade" : "Hat gearbeitet") + '</b>' + grp.length + ' Schritte' + (nd ? ' · ' + nd + (nd === 1 ? " Datei" : " Dateien") + ' geändert' : "") + CHEV + '</summary><div>' + grp.map(itemHTML).join("") + '</div></details>';
+      const g0 = grp[0], gk = "w" + hashStr([g0.t, g0.k, g0.a, g0.f].join("|")), gn = (seenGk[gk] = (seenGk[gk] || 0) + 1);
+      h += '<details class="work"' + detAttr(gk + "." + gn, run) + '><summary><b>' + (run ? "Arbeitet gerade" : "Hat gearbeitet") + '</b>' + esc(PL(grp.length, "{n} Schritt", "{n} Schritte") + (nd ? " · " + PL(nd, "{n} Datei geändert", "{n} Dateien geändert") : "")) + CHEV + '</summary><div>' + grp.map(itemHTML).join("") + '</div></details>';
       grp = [];
     };
     if (!F.feed.length && a.welcome) h += welcomeHTML(a);
@@ -681,13 +704,13 @@
       else { const q = quickQuestion(lastIt.v); if (q) h += quickHTML(yesNo(q)); }
     }
     // Während der Arbeit geschickt: Claude Code hat sie eingereiht und nimmt sie nach dem laufenden Schritt auf
-    (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small>wartet, ' + esc(kindName(a)) + ' liest sie nach dem laufenden Schritt</small></div>'; });
+    (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small data-i18n>' + esc(T("wartet, {agent} liest sie nach dem laufenden Schritt", { agent: kindName(a) })) + '</small></div>'; });
     if (a.status === "blocked" && a.dialog) h += dialogHTML(a.dialog, a);
     if (F.auth) h += authHTML(F.auth);
     if (F.panel) h += panelHTML(F.panel);
     if (F.tip) h += tipHTML(F.tip);
     if (F.dropped && a.status !== "working") h += dropHTML(F.dropped);
-    h += (a.queue || []).map(q => '<div class="queued"><div>' + esc(q.text) + '</div><small>Wird nach diesem Zug gesendet<button type="button" data-qnow="' + esc(q.id) + '">Jetzt senden</button><button type="button" data-qdel="' + esc(q.id) + '">Verwerfen</button></small></div>').join("");
+    h += (a.queue || []).map(q => '<div class="queued"><div data-noi18n>' + esc(q.text) + '</div><small>Wird nach diesem Zug gesendet<button type="button" data-qnow="' + esc(q.id) + '">Jetzt senden</button><button type="button" data-qdel="' + esc(q.id) + '">Verwerfen</button></small></div>').join("");
     return h;
   }
   function changesHTML(a) {
@@ -697,7 +720,7 @@
     if (!d) return h + '<div class="loading">Lade …</div></div>';
     if (!d.length) return h + '<div class="empty">Seit Beginn der Sitzung hat dieser Agent keine Dateien geändert.</div></div>';
     const add = d.reduce((n, x) => n + x.add, 0), del = d.reduce((n, x) => n + x.del, 0);
-    return h + '<div class="sum"><b>' + d.length + (d.length === 1 ? " Datei" : " Dateien") + '</b><span style="color:var(--done);font-weight:600">+' + add + '</span><span style="color:#d14343;font-weight:600">−' + del + '</span><span class="hint">Bearbeitungen von Claude, nur lesen</span></div>' +
+    return h + '<div class="sum"><b>' + esc(PL(d.length, "{n} Datei", "{n} Dateien")) + '</b><span style="color:var(--done);font-weight:600">+' + add + '</span><span style="color:#d14343;font-weight:600">−' + del + '</span><span class="hint">Bearbeitungen von Claude, nur lesen</span></div>' +
       d.map(x => diffHTML(x, true)).join("") + '</div>';
   }
   // Git-Stand des Agent-Ordners (Tab Änderungen): Branch, Push, PR mit CI, geänderte Dateien mit Diff, letzte Commits
@@ -730,39 +753,39 @@
   }
   function gdiffHTML(d) {
     if (d === "load") return '<div class="loading">Lade Diff …</div>';
-    if (d.error) return '<div class="hint gdpad">' + esc(d.error) + '</div>';
+    if (d.error) return '<div class="hint gdpad" data-noi18n>' + esc(T(d.error)) + '</div>';
     if (d.binary) return '<div class="hint gdpad">Binärdatei, kein Text-Diff.</div>';
     if (!d.lines.length) return '<div class="hint gdpad">Keine Unterschiede im Inhalt (nur Rechte oder Leerzeichen).</div>';
     return diffBody(d.lines, diffMode()) +
-      (d.more ? '<div class="hint gdpad">… und ' + d.more + ' weitere Zeilen</div>' : "");
+      (d.more ? '<div class="hint gdpad">' + esc(PL(d.more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "");
   }
   function gitHTML(a) {
     const g = gits[a.id];
     if (!g) return '<div class="gitcard"><div class="loading">Lade Git …</div></div>';
-    if (g.error) return '<div class="gitcard"><div class="hint">' + esc(g.error) + '</div></div>';
-    if (!g.repo) return '<div class="gitcard"><div class="hint">Kein Git-Repository in ' + esc(home(a.cwd)) + '.</div></div>';
+    if (g.error) return '<div class="gitcard"><div class="hint" data-noi18n>' + esc(T(g.error)) + '</div></div>';
+    if (!g.repo) return '<div class="gitcard"><div class="hint" data-noi18n>' + esc(T("Kein Git-Repository in {ordner}.", { ordner: home(a.cwd) })) + '</div></div>';
     const s = g.status, pr = g.pr, ck = pr ? pr.checks : [];
     const canPush = !!s.branch && !s.behind && (s.upstream ? s.ahead > 0 : g.commits.length > 0);
     const cnt = st => ck.filter(c => c.state === st).length;
-    let h = '<div class="gitcard"><div class="ghead"><span class="branch">' + BRANCH_SVG + '<b>' + esc(s.branch || "kein Branch") + '</b></span>' +
-      (s.upstream ? (s.ahead ? '<span class="pill working">' + s.ahead + ' zum Pushen</span>' : "") + (s.behind ? '<span class="pill blocked">' + s.behind + ' hinterher</span>' : "") + (!s.ahead && !s.behind ? '<span class="pill done">aktuell</span>' : "")
+    let h = '<div class="gitcard"><div class="ghead"><span class="branch">' + BRANCH_SVG + '<b' + (s.branch ? " data-noi18n" : "") + '>' + esc(s.branch || "kein Branch") + '</b></span>' +
+      (s.upstream ? (s.ahead ? '<span class="pill working">' + esc(T("{n} zum Pushen", { n: Number(s.ahead) })) + '</span>' : "") + (s.behind ? '<span class="pill blocked">' + esc(T("{n} hinterher", { n: Number(s.behind) })) + '</span>' : "") + (!s.ahead && !s.behind ? '<span class="pill done">aktuell</span>' : "")
         : '<span class="pill">ohne Upstream</span>') +
       '<button type="button" class="iconbtn greload" data-git-reload title="Neu laden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>';
-    if (pr) h += '<a class="prrow" href="' + (IOS_APP ? "x-safari-" : "") + esc(pr.url) + '" target="_blank" rel="noopener noreferrer"><span class="prn">#' + pr.number + '</span><span class="prt">' + esc(pr.title) + '</span>' +
-      '<span class="pill' + (pr.state === "OPEN" ? " working" : pr.state === "MERGED" ? " done" : "") + '">' + esc(PR_STATE[pr.state] || pr.state) + (pr.draft ? " · Entwurf" : "") + '</span>' +
-      (ck.length ? '<span class="checks" title="CI-Checks">' + (cnt("fail") ? '<span class="cf">✗ ' + cnt("fail") + '</span>' : "") + (cnt("run") ? '<span class="cr">● ' + cnt("run") + '</span>' : "") + (cnt("ok") ? '<span class="co">✓ ' + cnt("ok") + '</span>' : "") + '</span>' : "") + '</a>';
+    if (pr) h += (webUrl(pr.url) ? '<a class="prrow" href="' + (IOS_APP ? "x-safari-" : "") + esc(webUrl(pr.url)) + '" target="_blank" rel="noopener noreferrer">' : '<div class="prrow">') + '<span class="prn">#' + esc(pr.number) + '</span><span class="prt">' + esc(pr.title) + '</span>' +
+      '<span class="pill' + (pr.state === "OPEN" ? " working" : pr.state === "MERGED" ? " done" : "") + '">' + esc(T(PR_STATE[pr.state] || pr.state) + (pr.draft ? " · " + T("Entwurf") : "")) + '</span>' +
+      (ck.length ? '<span class="checks" title="CI-Checks">' + (cnt("fail") ? '<span class="cf">✗ ' + cnt("fail") + '</span>' : "") + (cnt("run") ? '<span class="cr">● ' + cnt("run") + '</span>' : "") + (cnt("ok") ? '<span class="co">✓ ' + cnt("ok") + '</span>' : "") + '</span>' : "") + (webUrl(pr.url) ? '</a>' : '</div>');
     const btns = [];
     if (s.files.length) btns.push('<button type="button" class="btn" data-git-commit>Commit lassen</button>');
-    if (canPush) btns.push('<button type="button" class="btn primary" data-git-push>Push' + (s.upstream ? " (" + s.ahead + ")" : "") + '</button>');
+    if (canPush) btns.push('<button type="button" class="btn primary" data-git-push>Push' + (s.upstream ? " (" + Number(s.ahead) + ")" : "") + '</button>');
     if (g.gh && !pr && s.branch && !/^(main|master)$/.test(s.branch)) btns.push('<button type="button" class="btn" data-git-pr>PR erstellen lassen</button>');
     if (btns.length) h += '<div class="btnrow gbtns">' + btns.join("") + '</div>';
-    h += '<div class="gsec">' + (s.files.length ? s.files.length + (s.files.length === 1 ? " Datei geändert" : " Dateien geändert") : "Keine offenen Änderungen") + '</div>';
+    h += '<div class="gsec">' + esc(s.files.length ? PL(s.files.length, "{n} Datei geändert", "{n} Dateien geändert") : T("Keine offenen Änderungen")) + '</div>';
     h += s.files.map(f => {
       const d = gdiff[a.id + "\0" + f.path];
       return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>vorgemerkt</small>' : "") + CHEV + '</button>' +
         (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div>' : "") + '</div>';
     }).join("");
-    if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
+    if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span data-noi18n>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
     return h + '</div>';
   }
   function gitPrompt(text, label) {
@@ -773,16 +796,16 @@
   // Vorschau der Dev-Server: Ports, die ein Prozess im Projektordner des Agents öffnet, hinter derselben Anmeldung
   const previewsOf = a => (S.previews || []).filter(p => p.cwd === a.cwd);
   function previewBtns(a) {
-    return previewsOf(a).map(p => '<button type="button" class="cfg prev" data-preview="' + p.port + '" title="Dev-Server ansehen"><span class="k">Vorschau</span>:' + p.port + '</button>').join("");
+    return previewsOf(a).map(p => '<button type="button" class="cfg prev" data-preview="' + Number(p.port) + '" title="Dev-Server ansehen"><span class="k">Vorschau</span>:' + Number(p.port) + '</button>').join("");
   }
   function openPreview(port) {
     const p = (S.previews || []).find(x => x.port === port);
     $("#sheetHost").innerHTML = '<div class="pview" role="dialog" aria-label="Vorschau"><div class="pvhead gutter">' +
-      '<div class="t"><b>Vorschau</b><small>' + esc(p ? p.cwd.split("/").pop() + " · " + p.name : "") + ' · Port ' + port + '</small></div>' +
+      '<div class="t"><b>Vorschau</b><small data-noi18n>' + esc((p ? p.cwd.split("/").pop() + " · " + p.name + " · " : "") + T("Port {port}", { port: String(port) })) + '</small></div>' +
       '<button type="button" class="iconbtn" data-pv-reload title="Neu laden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>' +
       '<a class="iconbtn" href="/preview/' + port + '/" target="_blank" rel="noopener" title="In neuem Tab öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>' +
       '<button type="button" class="iconbtn" data-pv-close title="Schließen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' +
-      '<iframe src="/preview/' + port + '/" title="Vorschau Port ' + port + '"></iframe></div>';
+      '<iframe src="/preview/' + port + '/" title="' + esc(T("Vorschau Port {port}", { port: String(port) })) + '" data-noi18n></iframe></div>';
   }
   function closePreview() { closeSheet(); API.del("/api/preview").catch(() => {}); }
 
@@ -800,17 +823,17 @@
     const commits = sum(x => x.commits.length), files = sum(x => x.files.length), cost = sum(x => x.cost);
     const d = new Date(brief.since), today = new Date().toDateString() === d.toDateString();
     const when = (today ? "" : d.toLocaleDateString(I18N.locale(), { weekday: "short" }) + " ") + d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
-    const stats = [it.length + (it.length === 1 ? " Agent" : " Agents"), commits ? commits + (commits === 1 ? " Commit" : " Commits") : "", files ? files + (files === 1 ? " Datei" : " Dateien") : "", cost >= 0.01 ? usd(cost) : ""].filter(Boolean).join(" · ");
-    let h = '<div class="brief' + (open ? " open" : "") + '"><button type="button" class="bhd" data-brief-toggle aria-expanded="' + open + '"><span class="bt">Seit ' + esc(when) + '</span><span class="bs">' + esc(stats) + '</span>' + CHEV + '</button>';
+    const stats = [PL(it.length, "{n} Agent", "{n} Agents"), commits ? PL(commits, "{n} Commit", "{n} Commits") : "", files ? PL(files, "{n} Datei", "{n} Dateien") : "", cost >= 0.01 ? usd(cost) : ""].filter(Boolean).join(" · ");
+    let h = '<div class="brief' + (open ? " open" : "") + '"><button type="button" class="bhd" data-brief-toggle aria-expanded="' + open + '"><span class="bt">' + esc(T("Seit {zeit}", { zeit: when })) + '</span><span class="bs">' + esc(stats) + '</span>' + CHEV + '</button>';
     if (open) {
       h += '<div class="bitems">' + it.map(x => {
         const st = x.sleeping ? "sleep" : x.status === "done" ? "done" : x.status;
-        const bits = [x.prompts ? x.prompts + (x.prompts === 1 ? " Nachricht" : " Nachrichten") : "", x.steps ? x.steps + " Schritte" : "", x.files.length ? x.files.length + (x.files.length === 1 ? " Datei" : " Dateien") : "", x.commits.length ? x.commits.length + (x.commits.length === 1 ? " Commit" : " Commits") : ""].filter(Boolean).join(" · ");
+        const bits = [x.prompts ? PL(x.prompts, "{n} Nachricht", "{n} Nachrichten") : "", x.steps ? PL(x.steps, "{n} Schritt", "{n} Schritte") : "", x.files.length ? PL(x.files.length, "{n} Datei", "{n} Dateien") : "", x.commits.length ? PL(x.commits.length, "{n} Commit", "{n} Commits") : ""].filter(Boolean).join(" · ");
         const txt = x.summary || plain(x.lastText).slice(0, 220) + (plain(x.lastText).length > 220 ? " …" : "");
         return '<button type="button" class="bitem" ' + (x.pane ? 'data-brief-open="' + esc(x.pane) + '"' : 'data-wake="' + esc(x.sessionId) + '"') + '>' +
-          '<span class="dot ' + (st === "sleep" ? "sleep" : st) + '"></span><span class="bp"><b>' + esc(x.project) + '</b> · ' + esc(x.title) + '</span><span class="bw">' + esc(ago(x.lastAt)) + '</span>' +
-          '<span class="bm">' + esc(bits) + '</span>' + (txt ? '<span class="bx' + (x.summary ? " ai" : "") + '">' + esc(txt) + '</span>' : "") +
-          (x.commits.length ? '<span class="bc">' + x.commits.slice(0, 3).map(c => '<span>' + esc(c) + '</span>').join("") + '</span>' : "") + '</button>';
+          '<span class="dot ' + esc(st) + '"></span><span class="bp" data-noi18n><b>' + esc(x.project) + '</b> · ' + esc(x.title) + '</span><span class="bw">' + esc(ago(x.lastAt)) + '</span>' +
+          '<span class="bm">' + esc(bits) + '</span>' + (txt ? '<span class="bx' + (x.summary ? " ai" : "") + '" data-noi18n>' + esc(txt) + '</span>' : "") +
+          (x.commits.length ? '<span class="bc" data-noi18n>' + x.commits.slice(0, 3).map(c => '<span>' + esc(c) + '</span>').join("") + '</span>' : "") + '</button>';
       }).join("") + '</div><div class="btnrow bbtns">' +
         (hasAi() && it.some(x => !x.summary) ? '<button type="button" class="btn" data-brief-sum' + (briefBusy ? " disabled" : "") + '>' + (briefBusy ? "Fasst zusammen …" : "Kurz zusammenfassen") + '</button>' : "") +
         '<button type="button" class="btn primary" data-brief-seen>Gelesen</button></div>';
@@ -819,7 +842,7 @@
   }
   async function briefSummarize() {
     if (briefBusy) return; briefBusy = true; renderList();
-    try { const r = await API.post("/api/brief/summarize"); brief = r; if (r.errors && r.errors.length) toast("Nicht alles ging: " + r.errors[0]); }
+    try { const r = await API.post("/api/brief/summarize"); brief = r; if (r.errors && r.errors.length) toast(T("Nicht alles ging: {fehler}", { fehler: r.errors[0] })); }
     catch (e) { toast(e.message || "Zusammenfassen ging nicht"); }
     briefBusy = false; renderList();
   }
@@ -840,17 +863,17 @@
     const q = state.q.trim();
     if (state.list !== "agents" || q.length < 3) return "";
     const SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
-    if (tsearch.q !== q) return '<button type="button" class="btn tsbtn" data-tsearch>' + SVG + '„' + esc(q) + '“ in allen Verläufen suchen</button>';
+    if (tsearch.q !== q) return '<button type="button" class="btn tsbtn" data-tsearch>' + SVG + '<span data-noi18n>' + esc(T("„{q}“ in allen Verläufen suchen", { q })) + '</span></button>';
     if (tsearch.busy) return '<div class="loading">Durchsuche alle Verläufe …</div>';
     if (tsearch.err) return '<div class="empty">' + esc(tsearch.err) + '</div>';
     const ss = (tsearch.res && tsearch.res.sessions) || [];
-    let h = '<div class="section-h"><span>In Verläufen</span><span class="tsn">' + (ss.length ? ss.length + (ss.length === 1 ? " Sitzung" : " Sitzungen") : "") + '</span></div>';
-    if (!ss.length) return h + '<div class="empty">Kein Verlauf enthält „' + esc(q) + '“.</div>';
+    let h = '<div class="section-h"><span>In Verläufen</span><span class="tsn">' + (ss.length ? esc(PL(ss.length, "{n} Sitzung", "{n} Sitzungen")) : "") + '</span></div>';
+    if (!ss.length) return h + '<div class="empty" data-noi18n>' + esc(T("Kein Verlauf enthält „{q}“.", { q })) + '</div>';
     h += '<div class="list">' + ss.map(s => {
       const st = s.pane ? '<span class="pill working">läuft</span>' : s.sleeping ? '<span class="pill">schläft</span>' : '<span class="pill">beendet</span>';
-      return '<button type="button" class="card tshit" data-ts-open="' + esc(s.sessionId) + '"><span class="proj">' + esc(s.project) + '</span>' +
+      return '<button type="button" class="card tshit" data-ts-open="' + esc(s.sessionId) + '"><span class="proj" data-noi18n>' + esc(s.project) + '</span>' +
         '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString(I18N.locale(), { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
-        s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : s.kind === "codex" ? "Codex" : s.kind === "opencode" ? "opencode" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
+        s.hits.map(x => '<span class="tsx"><b>' + esc(x.role === "du" ? T("Du") : s.kind === "codex" ? "Codex" : s.kind === "opencode" ? "opencode" : "Claude") + ':</b> <span data-noi18n>' + markQ(x.snippet, q) + '</span></span>').join("") + '</button>';
     }).join("") + '</div>';
     if (tsearch.res.truncated) h += '<div class="hint">Sehr viele Treffer, nicht alle durchsucht. Genauer suchen hilft.</div>';
     return h;
@@ -865,7 +888,7 @@
     if (s.pane && byId(s.pane)) { openAgent(s.pane); return; }
     if (s.sleeping) { wake(sid, null); return; }
     const how = s.kind === "codex" ? "codex resume" : s.kind === "opencode" ? "opencode --session" : "claude --resume";
-    confirmSheet("Sitzung fortsetzen?", s.project + ": startet " + how + " in " + home(s.cwd) + (s.kind && s.kind !== "claude" ? "." : ", mit dem Modell und Modus von damals."), [
+    confirmSheet("Sitzung fortsetzen?", T(s.kind && s.kind !== "claude" ? "{projekt}: startet {befehl} in {ordner}." : "{projekt}: startet {befehl} in {ordner}, mit dem Modell und Modus von damals.", { projekt: s.project, befehl: how, ordner: home(s.cwd) }), [
       { l: "Fortsetzen", kind: "primary", act: async () => {
         try {
           const r = await API.post("/api/sessions/" + enc(sid) + "/resume", { cwd: s.cwd, kind: s.kind || "claude" });
@@ -881,23 +904,27 @@
   const SPEAK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
   let speaking = null;
   const speakTexts = {};
+  // Merklisten für Texte am Feed: nur die jüngsten behalten (Objekte behalten die Einfügereihenfolge)
+  const cap = (o, max) => { const ks = Object.keys(o); if (ks.length > max) for (const k of ks.slice(0, ks.length - max)) delete o[k]; };
   const autoRead = store.get("autoRead", {});
   const readKey = a => a.sessionId || a.id;
   const hashStr = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return "t" + (h >>> 0).toString(36); };
   function speechText(s) {
     return String(s || "")
-      .replace(/```[\s\S]*?```/g, " Codeblock. ")
+      .replace(/```[\s\S]*?```/g, " " + T("Codeblock") + ". ")
       .split("\n").filter(l => !/^\s*\|/.test(l)).join("\n")
-      .replace(/https?:\/\/\S+/g, "Link")
+      .replace(/https?:\/\/\S+/g, T("Link"))
       .replace(/`([^`]+)`/g, "$1")
       .replace(/\*\*|[*#>]/g, "")
       .replace(/^\s*[-•]\s+/gm, "")
-      .replace(/\s*[–—]\s*/g, ", ")
+      .replace(/\s*[\u2013\u2014]\s*/g, ", ")
       .replace(/\n{2,}/g, ". ").replace(/\s+/g, " ").replace(/\.\s*\./g, ".").trim().slice(0, 6000);
   }
-  function deVoice() {
-    const v = speechSynthesis.getVoices();
-    return v.find(x => /^de[-_]DE/i.test(x.lang) && x.localService) || v.find(x => /^de/i.test(x.lang)) || null;
+  // Stimme passend zur Sprache der App (Englisch: en-US, sonst irgendeine englische)
+  function appVoice() {
+    const v = speechSynthesis.getVoices(), en = I18N.lang === "en";
+    const full = en ? /^en[-_]US/i : /^de[-_]DE/i, any = en ? /^en/i : /^de/i;
+    return v.find(x => full.test(x.lang) && x.localService) || v.find(x => full.test(x.lang)) || v.find(x => any.test(x.lang)) || null;
   }
   // Safari bricht lange Äußerungen ab: in Stücke bis etwa 220 Zeichen an Satzgrenzen teilen
   function chunks(t) {
@@ -916,7 +943,7 @@
     const parts = chunks(speechText(text));
     if (!parts.length) return;
     speaking = key; markSpeak();
-    const v = deVoice();
+    const v = appVoice();
     parts.forEach((c, i) => {
       const u = new SpeechSynthesisUtterance(c);
       u.lang = I18N.locale(); if (v) u.voice = v; u.rate = 1.05;
@@ -953,7 +980,7 @@
     const b = e.target.closest && e.target.closest("[data-quote]");
     if (b) quoteSel = { k: b.dataset.quote, text: selectionIn(b.dataset.quote), at: Date.now() };
   }, true);
-  function markSpeak() { document.querySelectorAll("[data-speak]").forEach(b => { b.classList.toggle("on", b.dataset.speak === speaking); b.title = b.dataset.speak === speaking ? "Vorlesen stoppen" : "Vorlesen"; }); }
+  function markSpeak() { document.querySelectorAll("[data-speak]").forEach(b => { b.classList.toggle("on", b.dataset.speak === speaking); b.title = T(b.dataset.speak === speaking ? "Vorlesen stoppen" : "Vorlesen"); }); }
   // Ein Agent hört auf zu arbeiten: letzte Antwort bzw. die Frage vorlesen, wenn für ihn eingeschaltet und die App offen ist
   function autoSpeak(prev) {
     if (!SPEAK || document.visibilityState !== "visible") return;
@@ -963,7 +990,7 @@
       if (!o || o.status !== "working" || a.status === "working") return;
       if (a.status === "blocked" && a.dialog) {
         const d = a.dialog;
-        speak(a.project + (d.kind === "question" ? " fragt: " + d.question + ". " + (d.options || []).map((x, i) => (i + 1) + ": " + x).join(". ") : " wartet auf Freigabe: " + (d.detail || d.question)), "auto:" + a.id);
+        speak(d.kind === "question" ? T("{projekt} fragt: {frage}.", { projekt: a.project, frage: d.question }) + " " + (d.options || []).map((x, i) => (i + 1) + ": " + x).join(". ") : T("{projekt} wartet auf Freigabe: {was}", { projekt: a.project, was: d.detail || d.question }), "auto:" + a.id);
         return;
       }
       API.get("/api/agents/" + enc(a.id) + "/feed").then(F => {
@@ -982,10 +1009,10 @@
     if (!p.length && !a.subs) return "";
     const done = p.filter(x => x[1] === "done").length, cur = (p.find(x => x[1] === "run") || [""])[0];
     return '<div class="planbar gutter"><button type="button" data-plan aria-expanded="' + !!state.planOpen + '">' +
-      (p.length ? '<span class="lbl">Plan ' + done + '/' + p.length + '</span><span class="cur">' + esc(cur) + '</span>' : '<span class="cur"></span>') +
-      (a.subs ? '<span class="pill working subs">' + a.subs + (a.subs === 1 ? " Subagent" : " Subagents") + '</span>' : "") + (p.length ? CHEV : "") + '</button>' +
+      (p.length ? '<span class="lbl">Plan ' + done + '/' + p.length + '</span><span class="cur" data-noi18n>' + esc(cur) + '</span>' : '<span class="cur"></span>') +
+      (a.subs ? '<span class="pill working subs">' + esc(PL(Number(a.subs), "{n} Subagent", "{n} Subagents")) + '</span>' : "") + (p.length ? CHEV : "") + '</button>' +
       (p.length ? '<div class="bar"><i style="width:' + Math.round(done / p.length * 100) + '%"></i></div>' : "") +
-      (state.planOpen && p.length ? '<ol>' + p.map(x => '<li class="' + x[1] + '"><span class="m">' + (x[1] === "done" ? "✓" : x[1] === "run" ? "●" : "○") + '</span>' + esc(x[0]) + '</li>').join("") + '</ol>' : "") + '</div>';
+      (state.planOpen && p.length ? '<ol data-noi18n>' + p.map(x => '<li class="' + esc(x[1]) + '"><span class="m">' + (x[1] === "done" ? "✓" : x[1] === "run" ? "●" : "○") + '</span>' + esc(x[0]) + '</li>').join("") + '</ol>' : "") + '</div>';
   }
 
   // Hauptbereich
@@ -1023,7 +1050,44 @@
     if (feedVisible(nfs)) { nfs.scrollTop = atBottom ? nfs.scrollHeight : top; feedStick = atBottom; feedTop = nfs.scrollTop; }
     else requestAnimationFrame(() => { const f = $("#feedScroll"); if (feedVisible(f)) f.scrollTop = atBottom ? f.scrollHeight : top; });
   }
+  // Fokus über ein Neuzeichnen retten: Element über sein erstes data-Attribut (sonst die id) wiederfinden
+  function focusSel(el) {
+    if (!el || !el.attributes) return null;
+    const q = v => '"' + String(v).replace(/["\\]/g, "\\$&") + '"';
+    for (const a of el.attributes) if (a.name.startsWith("data-") && a.name !== "data-noi18n") return el.tagName.toLowerCase() + "[" + a.name + "=" + q(a.value) + "]";
+    return el.id ? "#" + el.id.replace(/[^\w-]/g, "\\$&") : null;
+  }
+  function keepFocus(box, fn) {
+    const ae = document.activeElement;
+    const sel = box && ae && ae !== document.body && box.contains(ae) ? focusSel(ae) : null;
+    const r = fn();
+    if (sel && !box.contains(document.activeElement)) { const n = box.querySelector(sel); if (n) try { n.focus({ preventScroll: true }); } catch (_) {} }
+    return r;
+  }
+  // Auf- und zugeklappte Abschnitte im Chat (Arbeitsschritte, Ausgaben, Zusammenfassungen) je Agent merken, wenn man sie selbst
+  // umschaltet; sonst gilt die Vorgabe (laufende Schritte offen)
+  const detOpen = {};
+  const detAttr = (dk, def) => { const m = detOpen[state.agent]; const on = m && dk in m ? m[dk] : def; return ' data-dk="' + esc(dk) + '"' + (on ? " open" : ""); };
+  document.addEventListener("click", e => {
+    const sm = e.target.closest && e.target.closest("summary"), d = sm && sm.parentElement;
+    if (!d || !d.dataset || !d.dataset.dk || !state.agent) return;
+    (detOpen[state.agent] || (detOpen[state.agent] = {}))[d.dataset.dk] = !d.open;
+  }, true);
+  // Markierter Text im Chat (zum Zitieren oder Kopieren): Neuzeichnen kurz aufschieben, höchstens 20 s
+  let feedHold = 0, feedHeld = false;
+  function feedSelected() {
+    const sel = window.getSelection && window.getSelection(), fs = $("#feedScroll");
+    if (!sel || sel.isCollapsed || !sel.rangeCount || !fs) return false;
+    const n = sel.getRangeAt(0).commonAncestorContainer;
+    return fs.contains(n.nodeType === 1 ? n : n.parentNode);
+  }
+  document.addEventListener("selectionchange", () => { if (feedHeld && !feedSelected()) { feedHeld = false; feedHold = 0; renderMain(); } });
   function keepComposer(fn) {
+    const m = $("#p-main");
+    const ae = document.activeElement;
+    const fsel = ae && ae.id !== "msg" && m.contains(ae) ? focusSel(ae) : null;
+    const sc = [...m.querySelectorAll(".scroll")].find(x => x.id !== "feedScroll");
+    const scTop = sc ? sc.scrollTop : 0;
     const ta = $("#msg");
     const hadFocus = ta && document.activeElement === ta;
     const sel = ta ? [ta.selectionStart, ta.selectionEnd] : null;
@@ -1038,6 +1102,9 @@
     if (voice || voiceBusy) markVoice();
     if (nt && key && !kept) { nt.value = drafts[key] || ""; autoGrow(nt); if (hadFocus) { nt.focus(); try { nt.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
     applyFeedScroll(atBottom, top);
+    const nsc = sc && [...m.querySelectorAll(".scroll")].find(x => x.id !== "feedScroll");
+    if (nsc && nsc !== sc && nsc.className === sc.className) nsc.scrollTop = scTop;
+    if (fsel && !m.contains(document.activeElement)) { const n = m.querySelector(fsel); if (n) try { n.focus({ preventScroll: true }); } catch (_) {} }
   }
   function syncClear() { const t = $("#msg"), b = document.querySelector("[data-clear-msg]"); if (t && b) b.hidden = !t.value; }
   function autoGrow(t) { setTimeout(syncClear, 0); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; }
@@ -1067,11 +1134,17 @@
       m.innerHTML = isDesk() ? '<div class="empty">Wähle links einen Agent.</div>' : "";
       return;
     }
+    const oc = m.querySelector(".composer");
+    if (state.view === "chat" && was === state.tab && oc && oc.dataset.key === a.id && feedSelected()) {
+      if (!feedHold) feedHold = Date.now();
+      if (Date.now() - feedHold < 20000) { feedHeld = true; return; }
+    }
+    feedHold = 0; feedHeld = false;
     const mode = MODE[a.mode] || MODE.default;
     keepComposer(() => patchMain(m,
         '<div class="dhead gutter">' + BACK +
-          '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
-          '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
+          '<span class="dot ' + esc(shown(a)) + '" style="margin-top:0"></span>' +
+          '<div class="t"><b data-noi18n>' + esc(a.title || a.project) + '</b><small data-noi18n>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
           (hasChat(a) && hasAi() ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
           (SPEAK && hasChat(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
@@ -1080,9 +1153,9 @@
         (!isClaude(a) ? '<div class="cfgrow gutter"><span class="cfg kind-' + esc(a.kind) + '">' + esc(KIND_LONG[a.kind] || a.kind) + '</span>' + previewBtns(a) +
           (canCfg(a) ? (MC ? "" : (loadModels(), "")) + '<button type="button" class="cfg" data-cfg><span class="k">Modell</span><span data-noi18n>' + esc(engModelName(a.kind, a.model)) + '</span>' + CHEV + '</button>' +
             ((catOf(a.kind) && (catOf(a.kind).models.find(x => x.id === a.model) || {}).efforts || []).length || (a.effort && a.kind === "codex") ? '<button type="button" class="cfg" data-cfg><span class="k">Effort</span>' + esc(EFF[a.effort] || a.effort || "?") + CHEV + '</button>' : "") : "") + '</div>' : '<div class="cfgrow gutter">' + previewBtns(a) +
-          '<button type="button" class="cfg ctx' + (a.ctx >= 80 ? " hot" : "") + '" data-ctx title="Kontext-Füllstand">' + ringSVG(a.ctx || 0) + (a.ctx || 0) + ' %</button>' +
+          '<button type="button" class="cfg ctx' + (a.ctx >= 80 ? " hot" : "") + '" data-ctx title="Kontext-Füllstand">' + ringSVG(Number(a.ctx) || 0) + (Number(a.ctx) || 0) + ' %</button>' +
           (a.usage && a.usage.msgs ? '<button type="button" class="cfg" data-usage title="Token-Verbrauch und Kosten zu API-Preisen"><span class="k">API</span>' + usd(a.usage.cost) + '</button>' : "") +
-          '<button type="button" class="cfg mode-' + (a.mode === "acceptEdits" ? "edits" : a.mode) + '" data-cfg><span class="k">Modus</span>' + esc(mode.s) + CHEV + '</button>' +
+          '<button type="button" class="cfg mode-' + esc(a.mode === "acceptEdits" ? "edits" : a.mode) + '" data-cfg><span class="k">Modus</span>' + esc(mode.s) + CHEV + '</button>' +
           '<button type="button" class="cfg" data-cfg><span class="k">Modell</span>' + esc(modelName(a.model)) + CHEV + '</button>' +
           '<button type="button" class="cfg" data-cfg><span class="k">Effort</span>' + esc(EFF[a.effort] || a.effort || "?") + CHEV + '</button>' +
         '</div>') +
@@ -1094,7 +1167,7 @@
           : '<pre class="term" id="term">' + esc(screens[a.id] || "Lade …") + '</pre>') +
         '<div class="composer gutter">' +
           '<div class="keys">' +
-            (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '">' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
+            (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '" data-noi18n>' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
             (!hasAi() ? "" : '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von der KI verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>') +
             optSelect("", optBusy === a.id) +
             (optUndo && optUndo.key === a.id && optBusy !== a.id ? '<button type="button" data-optimize-undo>↶ Rückgängig</button>' : "") +
@@ -1117,19 +1190,19 @@
   function shellPane(x) {
     return '<div class="dhead gutter">' + BACK +
         '<span class="sh-ic">' + TERM_SVG + '</span>' +
-        '<div class="t"><b>Shell</b><small>' + esc(home(x.cwd)) + ' · ' + esc(wsLabel(x.ws)) + '</small></div>' +
-        '<button type="button" class="btn primary" data-agent-here="' + x.id + '" style="padding:7px 12px;font-size:13.5px">' + esc(hereLabel(false)) + '</button>' +
+        '<div class="t"><b>Shell</b><small data-noi18n>' + esc(home(x.cwd)) + ' · ' + esc(wsLabel(x.ws)) + '</small></div>' +
+        '<button type="button" class="btn primary" data-agent-here="' + esc(x.id) + '" style="padding:7px 12px;font-size:13.5px">' + esc(hereLabel(false)) + '</button>' +
       '</div>' +
       '<pre class="term" id="term">' + esc(screens[x.id] || "Lade …") + '</pre>' +
       '<div class="composer gutter">' +
-        '<div class="keys"><button type="button" data-key="Tab">Tab</button><button type="button" data-key="↑">↑</button><button type="button" data-key="↓">↓</button><button type="button" data-key="Esc">Esc</button><button type="button" class="warn" data-key="Strg+C">Strg+C</button><button type="button" data-key="Strg+D">Strg+D</button><button type="button" class="warn" data-close-shell="' + x.id + '">Schließen</button></div>' +
+        '<div class="keys"><button type="button" data-key="Tab">Tab</button><button type="button" data-key="↑">↑</button><button type="button" data-key="↓">↓</button><button type="button" data-key="Esc">Esc</button><button type="button" class="warn" data-key="Strg+C">Strg+C</button><button type="button" data-key="Strg+D">Strg+D</button><button type="button" class="warn" data-close-shell="' + esc(x.id) + '">Schließen</button></div>' +
         '<div class="inrow"><div class="msgwrap"><textarea id="msg" rows="1" placeholder="Befehl an die Shell" style="font-family:var(--font-mono);font-size:14px"></textarea>' + CLEARX + '</div>' + SEND + '</div>' +
       '</div>';
   }
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + esc(e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b data-noi18n>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div data-noi18n>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
@@ -1162,18 +1235,18 @@
       '<span>Ø ' + usd(c.total / n) + ' pro Tag · ' + tok(c.msgs) + ' Antworten' + (delta != null ? ' · ' + (delta >= 0 ? "+" : "−") + Math.abs(delta) + ' % zum Zeitraum davor' : "") + '</span></div>';
     const sel = c.byDay.find(d => d.day === costSel) || c.byDay[n - 1];
     h += '<div class="cchart"><div class="cgrid"><span>' + usd(max) + '</span></div><div class="cbars' + (n > 40 ? " dense" : "") + '" role="img" aria-label="Kosten pro Tag">' +
-      c.byDay.map(d => '<button type="button" class="cbar' + (d.day === sel.day ? " sel" : "") + '" data-cday="' + d.day + '" title="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '" aria-label="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '"><i style="height:' + (d.cost > 0 ? Math.max(1.5, d.cost / max * 100).toFixed(1) : 0) + '%"></i></button>').join("") + '</div>' +
+      c.byDay.map(d => '<button type="button" class="cbar' + (d.day === sel.day ? " sel" : "") + '" data-cday="' + esc(d.day) + '" title="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '" aria-label="' + esc(dShort(d.day)) + ': ' + usd(d.cost) + '"><i style="height:' + (d.cost > 0 ? Math.max(1.5, d.cost / max * 100).toFixed(1) : 0) + '%"></i></button>').join("") + '</div>' +
       '<div class="caxis"><span>' + esc(dShort(c.byDay[0].day)) + '</span><span>' + esc(dShort(c.byDay[n - 1].day)) + '</span></div></div>' +
-      '<div class="cday"><b>' + esc(dShort(sel.day)) + '</b><span>' + usd(sel.cost) + '</span>' + (sel.top.length ? '<small>' + sel.top.map(t => esc(t.project) + " " + usd(t.cost)).join(" · ") + '</small>' : '<small>nichts gelaufen</small>') + '</div>';
+      '<div class="cday"><b>' + esc(dShort(sel.day)) + '</b><span>' + usd(sel.cost) + '</span>' + (sel.top.length ? '<small data-noi18n>' + sel.top.map(t => esc(t.project) + " " + usd(t.cost)).join(" · ") + '</small>' : '<small>nichts gelaufen</small>') + '</div>';
     if (c.byProject.length) {
       const top = c.byProject.slice(0, 10), rest = c.byProject.slice(10), pmax = top[0].cost || 1;
-      const row = (name, cost) => '<div class="crow"><span class="cn">' + esc(name) + '</span><span class="cv">' + usd(cost) + '<small>' + (c.total ? Math.round(cost / c.total * 100) : 0) + ' %</small></span><span class="ctrack"><i style="width:' + (cost / pmax * 100).toFixed(1) + '%"></i></span></div>';
+      const row = (name, cost, own) => '<div class="crow"><span class="cn"' + (own ? "" : " data-noi18n") + '>' + esc(name) + '</span><span class="cv">' + usd(cost) + '<small>' + (c.total ? Math.round(cost / c.total * 100) : 0) + ' %</small></span><span class="ctrack"><i style="width:' + (cost / pmax * 100).toFixed(1) + '%"></i></span></div>';
       h += '<div class="gsec">Projekte</div><div class="cbox">' + top.map(p => row(p.project, p.cost)).join("") +
-        (rest.length ? row("Weitere (" + rest.length + ")", rest.reduce((x, p) => x + p.cost, 0)) : "") + '</div>';
+        (rest.length ? row(T("Weitere ({n})", { n: rest.length }), rest.reduce((x, p) => x + p.cost, 0), true) : "") + '</div>';
     }
     if (c.bySession.length) h += '<div class="gsec">Teuerste Sitzungen</div><div class="cbox">' + c.bySession.slice(0, 10).map(x =>
-      '<button type="button" class="csess" data-cost-session="' + esc(x.sessionId) + '"><span class="cn"><b>' + esc(x.project) + '</b>' + (x.pane ? '<span class="pill working">läuft</span>' : x.sleeping ? '<span class="pill">schläft</span>' : "") + '</span>' +
-      '<span class="cv">' + usd(x.cost) + '</span><small>zuletzt ' + esc(ago(x.last)) + (x.sub >= 0.01 ? ' · davon Subagents ' + usd(x.sub) : "") + '</small></button>').join("") + '</div>';
+      '<button type="button" class="csess" data-cost-session="' + esc(x.sessionId) + '"><span class="cn"><b data-noi18n>' + esc(x.project) + '</b>' + (x.pane ? '<span class="pill working">läuft</span>' : x.sleeping ? '<span class="pill">schläft</span>' : "") + '</span>' +
+      '<span class="cv">' + usd(x.cost) + '</span><small>' + esc(T("zuletzt {wann}", { wann: ago(x.last) }) + (x.sub >= 0.01 ? " · " + T("davon Subagents {betrag}", { betrag: usd(x.sub) }) : "")) + '</small></button>').join("") + '</div>';
     if (c.byModel.length) h += '<div class="gsec">Modelle</div><div class="cbox">' + c.byModel.map(m => '<div class="crow plain"><span class="cn">' + esc(exactModel(m.model)) + '</span><span class="cv">' + usd(m.cost) + '<small>' + tok(m.msgs) + ' Antworten</small></span></div>').join("") + '</div>';
     return h + '<div class="hint">Mit dem Abo zahlst du das nicht. So viel würde dieselbe Arbeit über die API kosten, samt Subagents.</div></div>';
   }
@@ -1186,7 +1259,7 @@
   // Nur Agents anbieten, die auf dem Rechner eingerichtet sind; die Shell geht immer
   const KIND_CHIP = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI" };
   function kindChips() {
-    return [...feat().kinds, "shell"].map((k, i) => '<button type="button" aria-pressed="' + (i === 0) + '" data-chip data-kind="' + k + '">' + (KIND_CHIP[k] || "Shell") + '</button>').join("");
+    return [...feat().kinds, "shell"].map((k, i) => '<button type="button" aria-pressed="' + (i === 0) + '" data-chip data-kind="' + esc(k) + '">' + esc(KIND_CHIP[k] || (k === "shell" ? "Shell" : k)) + '</button>').join("");
   }
   function kindHint(k) {
     const m = feat().localModel;
@@ -1219,6 +1292,8 @@
       '<div class="group" id="aiGroup">' + aiSetHTML() + '</div>' +
       '<div class="gh">Funktionen</div>' +
       '<div class="group" id="featGroup">' + featSetHTML() + '</div>' +
+      '<div class="gh">Agents</div>' +
+      '<div class="group" id="trustGroup">' + trustSetHTML() + '</div>' +
       '<div class="gh">Arbeitsspeicher</div>' +
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Spracheingabe</div>' +
@@ -1236,6 +1311,8 @@
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
       '</div></div>';
   }
+  // Claude Code fragt in einem neuen Ordner „Diesem Ordner vertrauen?“; auf Wunsch beantwortet der Server das selbst
+  const trustSetHTML = () => sw("autoTrust", "Ordner-Vertrauen selbst bestätigen", "Beantwortet die Frage von Claude Code „Diesem Ordner vertrauen?“ automatisch. Aus ist sicherer: die Frage schützt vor Hooks und MCP-Servern aus fremden Repos.", !!settings.autoTrust);
   const SLEEP_OPTS = [[0, "Nie"], [2, "2 Std"], [6, "6 Std"], [12, "12 Std"], [24, "1 Tag"], [48, "2 Tage"]];
   function sleepSetHTML() {
     const n = sleepers().length;
@@ -1308,7 +1385,7 @@
     if (u.docker === "dev") h += '<div class="row"><div class="lbl">Entwicklungsmodus<small>Die App läuft aus dem eingehängten Quellordner, aktualisiert wird dort über git.</small></div></div>';
     else if (u.available) {
       h += '<div class="row col"><div class="lbl">' + u.behind + (u.behind === 1 ? " neuer Commit" : " neue Commits") + '<small>' +
-        (u.ciUrl ? '<a href="' + esc(u.ciUrl) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
+        (webUrl(u.ciUrl) ? '<a href="' + esc(webUrl(u.ciUrl)) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
         '<ul class="updlist">' + (u.commits || []).slice(0, 8).map(c => '<li><code>' + esc(c.sha.slice(0, 7)) + '</code> ' + esc(c.subject) + '</li>').join("") + ((u.commits || []).length > 8 ? '<li>…</li>' : "") + '</ul>' +
         (u.blocker ? '<div class="hint">' + esc(u.blocker) + '</div>' : "") +
         '<button type="button" class="btn primary" data-upd-apply' + (u.blocker || u.busy || updApplying ? " disabled" : "") + '>' + (u.busy || updApplying ? "Aktualisiere …" : "Jetzt aktualisieren") + '</button></div>';
@@ -1348,7 +1425,7 @@
     return "Regel in " + Object.keys(x.agents).map(k => RULE_PATH[k] || k).join(", ") + (parts.length > 1 || x.state !== "aus" ? " (" + parts.join(", ") + ")" : "") + ". Gilt für neu gestartete Sitzungen";
   }
   function saveFeat(patch) {
-    API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg(); refreshState(); toast("Gespeichert"); })
+    API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg("featGroup"); refreshState(); toast("Gespeichert"); })
       .catch(e => { toast(e.message || "Ging nicht"); paintInteg(); });
   }
   // Modell fürs Gespräch: aus dem Katalog der Hintergrund-KI, je KI gemerkt; nur bei mehr als einem Modell
@@ -1405,7 +1482,7 @@
   function storeSetHTML() {
     const v = integ.store;
     if (!v || !v.uploads) return '<div class="row"><div class="lbl">Lade …</div></div>';
-    return '<div class="row col"><div class="lbl">Angehängte Dateien und Bilder löschen nach<small>Belegt: ' + v.uploads.count + ' Dateien (' + mb(v.uploads.bytes) + '), ' + v.images.count + ' Bilder (' + mb(v.images.bytes) + '). Geprüft wird stündlich.</small></div>' +
+    return '<div class="row col"><div class="lbl">Angehängte Dateien und Bilder löschen nach<small>' + esc(T("Belegt: {dateien} Dateien ({dgr}), {bilder} Bilder ({bgr}). Geprüft wird stündlich.", { dateien: Number(v.uploads.count) || 0, dgr: mb(v.uploads.bytes), bilder: Number(v.images.count) || 0, bgr: mb(v.images.bytes) })) + '</small></div>' +
       '<div class="chips">' + [[7, "7 Tagen"], [14, "14 Tagen"], [30, "30 Tagen"], [90, "90 Tagen"], [0, "Nie"]].map(([d, l]) => '<button type="button" data-store-days="' + d + '" aria-pressed="' + (v.days === d) + '">' + l + '</button>').join("") + '</div></div>';
   }
   const VPRESET = { groq: ["https://api.groq.com/openai/v1", "whisper-large-v3-turbo"], openai: ["https://api.openai.com/v1", "whisper-1"] };
@@ -1466,7 +1543,7 @@
     const m = integ.mail, cur = (m && m.smtp) || {};
     const body = Object.assign({ host: val("mHost"), port: Number(val("mPort")) || 0, security: (integ.mailSec || cur.security || ""), from: val("mFrom"), user: val("mUser") }, extra || {});
     const pass = $("#mPass") ? $("#mPass").value : ""; if (pass) body.pass = pass;
-    return API.put("/api/settings/mail", body).then(v => { integ.mail = v; integ.mailSec = null; paintInteg(); API.get("/api/settings/features").then(f => { integ.feat = f; paintInteg(); }); toast(body.host ? "Gespeichert" : "Mailserver entfernt"); });
+    return API.put("/api/settings/mail", body).then(v => { integ.mail = v; integ.mailSec = null; paintInteg("mailGroup"); API.get("/api/settings/features").then(f => { integ.feat = f; paintInteg(); }); toast(body.host ? "Gespeichert" : "Mailserver entfernt"); });
   }
   // Hintergrund-KI: wer Optimierer, Zusammenfassung, Gespräch und Aufträge übernimmt
   const AI_NAME = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI (opencode)", openai: "Eigene API" };
@@ -1490,7 +1567,7 @@
     const a = integ.ai;
     const body = Object.assign({ provider: a.provider, baseUrl: $("#aiBase") ? val("aiBase") : a.baseUrl, model: $("#aiModel") ? val("aiModel") : a.model }, extra || {});
     const key = $("#aiKey") ? val("aiKey") : ""; if (key) body.key = key;
-    return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); loadModels(true); toast("Gespeichert"); });
+    return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg("aiGroup"); refreshState(); loadModels(true); toast("Gespeichert"); });
   }
   // Eigene Anmeldung (nur ohne Cloudflare): Passwort, Authenticator-App, Passkeys, Abmelden
   const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -1505,12 +1582,12 @@
       (s.totp
         ? pwField("sPwT", "Passwort zum Entfernen", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-sec-totp-off>Entfernen</button></div>'
         : st
-          ? '<div class="qrbox">' + st.svg + '</div><div class="hint">Mit der App scannen. Auf dem Handy selbst: <a href="' + esc(st.uri) + '">in der Authenticator-App öffnen</a>, oder den Schlüssel abtippen:</div><div class="secret">' + esc(st.secret.replace(/(.{4})/g, "$1 ").trim()) + '</div>' +
+          ? '<div class="qrbox">' + safeSvg(st.svg) + '</div><div class="hint">Mit der App scannen. Auf dem Handy selbst: <a href="' + esc(st.uri) + '">in der Authenticator-App öffnen</a>, oder den Schlüssel abtippen:</div><div class="secret">' + esc(st.secret.replace(/(.{4})/g, "$1 ").trim()) + '</div>' +
             '<div class="field"><label for="sCode">Code aus der App</label><input id="sCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div><div class="btnrow"><button type="button" class="btn primary" data-sec-totp-ok>Bestätigen</button><button type="button" class="btn" data-sec-totp-cancel>Abbrechen</button></div>'
           : '<div class="btnrow"><button type="button" class="btn primary" data-sec-totp>Einrichten</button></div>') +
       '</div>' +
       '<div class="row col"><div class="lbl">Passkeys<small>Anmelden mit Fingerabdruck, Gesicht oder Geräte-PIN, ganz ohne Passwort.</small></div>' +
-      s.passkeys.map(p => '<div class="pkrow"><span>' + esc(p.name) + '<small> seit ' + day(p.created) + (p.used ? ", zuletzt " + day(p.used) : "") + '</small></span><button type="button" class="btn" data-sec-pk-del="' + esc(p.id) + '">Entfernen</button></div>').join("") +
+      s.passkeys.map(p => '<div class="pkrow"><span>' + esc(p.name) + '<small> ' + esc(p.used ? T("seit {datum}, zuletzt {zuletzt}", { datum: day(p.created), zuletzt: day(p.used) }) : T("seit {datum}", { datum: day(p.created) })) + '</small></span><button type="button" class="btn" data-sec-pk-del="' + esc(p.id) + '">Entfernen</button></div>').join("") +
       (window.PublicKeyCredential ? '<div class="btnrow"><button type="button" class="btn' + (s.passkeys.length ? "" : " primary") + '" data-sec-pk-add>Passkey hinzufügen</button></div>' : '<div class="hint">Dieser Browser kann keine Passkeys.</div>') +
       '</div>' +
       '<div class="row col"><div class="lbl">Passwort ändern</div>' + pwField("sOld", "Bisheriges Passwort", "current-password") + pwField("sNew", "Neues Passwort (mindestens 10 Zeichen)", "new-password") +
@@ -1552,7 +1629,7 @@
       '<div class="btnrow"><button type="button" class="btn primary" data-bk-export>Exportieren</button></div></div>' +
       '<div class="row col"><div class="lbl">Importieren<small>Ersetzt die enthaltenen Einstellungen, danach startet die App neu.</small></div>' +
       '<input type="file" id="bkFile" accept="application/json,.json" hidden><div class="btnrow"><button type="button" class="btn" data-bk-pick>' + (bk.name ? esc(bk.name) : "Datei wählen") + '</button></div>' +
-      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString(I18N.locale())) + ': ' + c.files.length + ' Dateien' + (c.jobs ? ", " + c.jobs + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
+      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString(I18N.locale())) + ': ' + (Array.isArray(c.files) ? c.files.length : 0) + ' Dateien' + (Number(c.jobs) > 0 ? ", " + (Number(c.jobs) || 0) + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
       (bk.needPw ? pwField("bkInPw", "Passwort der Datei (leer: ohne Geheimnisse)", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-bk-check>Prüfen</button></div>' : "") +
       (c ? '<div class="btnrow"><button type="button" class="btn primary" data-bk-import>Importieren und neu starten</button></div>' : "") + '</div>';
   }
@@ -1595,19 +1672,40 @@
     }
     return false;
   }
-  function paintInteg() {
-    const mg = $("#mailGroup"); if (mg && !(document.activeElement && /^m[A-Z]/.test(document.activeElement.id || ""))) mg.innerHTML = mailSetHTML();
-    const ag = $("#aiGroup"); if (ag && !(document.activeElement && /^ai/.test(document.activeElement.id || ""))) ag.innerHTML = aiSetHTML();
-    const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
-    const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
-    const tg = $("#ttsGroup"); if (tg) tg.innerHTML = ttsSetHTML();
-    const gg = $("#tgGroup"); if (gg) gg.innerHTML = tgSetHTML();
-    const sg = $("#storeGroup"); if (sg) sg.innerHTML = storeSetHTML();
-    const fg = $("#featGroup"); if (fg && !(document.activeElement && document.activeElement.id === "fModel")) fg.innerHTML = featSetHTML();
+  // Gruppen der Einstellungen einzeln neu zeichnen, nur wenn sich ihr Inhalt geändert hat. Ungespeicherte Eingaben und der
+  // Fokus bleiben stehen (Ladevorgänge, Browser-Fortschritt alle 1,5 s); nur die gerade gespeicherte Gruppe (fresh) zeigt
+  // wieder den Stand vom Server.
+  const painted = {};
+  function paintGroup(id, fn, fresh) {
+    const g = $("#" + id); if (!g) return;
+    const html = fn();
+    if (painted[id] === html && g.dataset.painted === "1" && !fresh) return;
+    const keep = {};
+    if (!fresh) g.querySelectorAll("input[id],textarea[id],select[id]").forEach(e => {
+      const dirty = e.tagName === "SELECT" ? [...e.options].some(o => o.selected !== o.defaultSelected) : e.type === "checkbox" ? e.checked !== e.defaultChecked : e.value !== e.defaultValue;
+      if (dirty) keep[e.id] = e.type === "checkbox" ? e.checked : e.value;
+    });
+    const ae = document.activeElement, focusId = ae && g.contains(ae) && ae.id ? ae.id : null;
+    const selr = focusId && typeof ae.selectionStart === "number" ? [ae.selectionStart, ae.selectionEnd] : null;
+    keepFocus(g, () => { g.innerHTML = html; });
+    painted[id] = html; g.dataset.painted = "1";
+    for (const k in keep) { const e = document.getElementById(k); if (e && g.contains(e)) { if (e.type === "checkbox") e.checked = keep[k]; else e.value = keep[k]; } }
+    if (focusId && !fresh) { const e = document.getElementById(focusId); if (e && g.contains(e) && document.activeElement !== e) { try { e.focus({ preventScroll: true }); if (selr) e.setSelectionRange(selr[0], selr[1]); } catch (_) {} } }
+  }
+  function paintInteg(fresh) {
+    const f = id => fresh === id;
+    paintGroup("mailGroup", mailSetHTML, f("mailGroup"));
+    paintGroup("aiGroup", aiSetHTML, f("aiGroup"));
+    paintGroup("voiceGroup", voiceSetHTML, f("voiceGroup"));
+    paintGroup("browserSetGroup", browserSetHTML, f("browserSetGroup"));
+    paintGroup("ttsGroup", ttsSetHTML, f("ttsGroup"));
+    paintGroup("tgGroup", tgSetHTML, f("tgGroup"));
+    paintGroup("storeGroup", storeSetHTML, f("storeGroup"));
+    paintGroup("featGroup", featSetHTML, f("featGroup"));
   }
   function loadInteg() {
-    API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
-    if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+    API.get("/api/settings/voice").then(v => { integ.voice = v; paintInteg(); }).catch(e => toast(e.message));
+    if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/telegram").then(v => { integ.tg = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
@@ -1619,13 +1717,13 @@
   function saveTtsSet(extra) {
     const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice }, extra || {});
     const key = val("tKey"); if (key) body.key = key;
-    return API.put("/api/settings/tts", body).then(v => { integ.tts = v; paintInteg(); toast("Gespeichert"); });
+    return API.put("/api/settings/tts", body).then(v => { integ.tts = v; paintInteg("ttsGroup"); toast("Gespeichert"); });
   }
   const val = id => { const e = $("#" + id); return e ? e.value.trim() : ""; };
   function saveVoiceSet(extra) {
     const body = { baseUrl: val("vBase"), model: val("vModel"), language: val("vLang") };
     const key = val("vKey"); if (key) body.key = key;
-    return API.put("/api/settings/voice", Object.assign(body, extra || {})).then(v => { integ.voice = v; paintInteg(); S.voice = !!v.keyHint; toast("Gespeichert"); });
+    return API.put("/api/settings/voice", Object.assign(body, extra || {})).then(v => { integ.voice = v; paintInteg("voiceGroup"); S.voice = !!v.keyHint; toast("Gespeichert"); });
   }
   let restartArmed = 0;
   function integClick(t) {
@@ -1638,7 +1736,7 @@
     if (t.dataset.mailSec) { integ.mailSec = t.dataset.mailSec; document.querySelectorAll("[data-mail-sec]").forEach(b => b.setAttribute("aria-pressed", b === t)); return true; }
     if (t.hasAttribute("data-mail-save")) { saveMailSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-mail-off")) { saveMailSet({ host: "" }).catch(e => toast(e.message)); return true; }
-    if (t.hasAttribute("data-mail-test")) { toast("Sende Testmail …"); API.post("/api/settings/mail/test", {}).then(r => toast("Testmail an " + r.to + " verschickt")).catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-mail-test")) { toast("Sende Testmail …"); API.post("/api/settings/mail/test", {}).then(r => toast(T("Testmail an {an} verschickt", { an: r.to }))).catch(e => toast(e.message)); return true; }
     if (t.dataset.aiProv) {
       integ.ai.provider = t.dataset.aiProv;
       // Eigene API ohne Adresse: erst die Felder zeigen, gespeichert wird mit "Speichern"
@@ -1650,14 +1748,14 @@
     if (t.hasAttribute("data-ai-clear")) { saveAiSet({ key: "" }).catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-ai-test")) {
       toast("Frage an " + (integ.ai.effective ? AI_NAME[integ.ai.effective] : "…") + " …");
-      API.post("/api/settings/ai/test", {}).then(r => toast(AI_NAME[r.provider] + " antwortet: " + r.text)).catch(e => toast(e.message));
+      API.post("/api/settings/ai/test", {}).then(r => toast(T("{ki} antwortet: {text}", { ki: AI_NAME[r.provider] || r.provider, text: r.text }))).catch(e => toast(e.message));
       return true;
     }
     if (t.dataset.ttsVoice) { integ.tts.voice = t.dataset.ttsVoice; saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tsave")) { saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tclear")) { saveTtsSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
-    if (t.hasAttribute("data-ttest")) { saveTtsSet().then(() => window.HerdrTalk && window.HerdrTalk.sample("Hallo, so klinge ich im Gespräch. Frag mich einfach, was dein Agent gerade macht.")).catch(e => toast(e.message)); return true; }
-    const setTg = v => { integ.tg = v; paintInteg(); };
+    if (t.hasAttribute("data-ttest")) { saveTtsSet().then(() => window.HerdrTalk && window.HerdrTalk.sample(T("Hallo, so klinge ich im Gespräch. Frag mich einfach, was dein Agent gerade macht."))).catch(e => toast(e.message)); return true; }
+    const setTg = v => { integ.tg = v; paintInteg("tgGroup"); };
     if (t.hasAttribute("data-gsave")) {
       const tk = val("gToken"); if (!tk) { toast("Erst einen Token eintragen"); return true; }
       API.put("/api/settings/telegram", { token: tk }).then(v => { setTg(v); toast("Gespeichert"); }).catch(e => toast(e.message));
@@ -1692,7 +1790,7 @@
     if (t.hasAttribute("data-bsave")) {
       toast("Trage den MCP-Server ein …");
       API.put("/api/settings/browser/mcp", { version: val("bVer"), cdp: val("bCdp") }).then(r => {
-        integ.browser = Object.assign({}, integ.browser, { mcp: r.mcp }); paintInteg(); toast("MCP-Server eingetragen");
+        integ.browser = Object.assign({}, integ.browser, { mcp: r.mcp }); paintInteg("browserSetGroup"); toast("MCP-Server eingetragen");
       }, e => toast(e.message));
       return true;
     }
@@ -1739,9 +1837,10 @@
   // Dialoge (Sheets)
   function cfgFields(c, pre) {
     const m = MODE[c.mode] || MODE.default;
-    return '<div class="field"><label>Modus</label><div class="segw">' + MODES.map(x => '<button type="button" data-set="' + pre + 'mode" data-val="' + x.v + '" aria-pressed="' + (c.mode === x.v) + '">' + esc(x.s) + '</button>').join("") + '</div><div class="hint">' + esc(m.d) + '</div></div>' +
-      '<div class="field"><label>Modell</label><div class="radios">' + MODELS.map(x => '<button type="button" data-set="' + pre + 'model" data-val="' + x.v + '" aria-pressed="' + (c.model === x.v) + '"><span class="r"></span><span><b>' + esc(x.n) + '</b>' + (x.d ? '<small>' + esc(x.d) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
-      '<div class="field"><label>Effort</label><div class="segw">' + EFFORTS.map(e => '<button type="button" data-set="' + pre + 'effort" data-val="' + e[0] + '" aria-pressed="' + (c.effort === e[0]) + '">' + esc(e[1]) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>';
+    const gid = "cf-" + (pre || "x");
+    return '<div class="field" role="group" aria-labelledby="' + gid + 'o"><label id="' + gid + 'o">Modus</label><div class="segw">' + MODES.map(x => '<button type="button" data-set="' + pre + 'mode" data-val="' + x.v + '" aria-pressed="' + (c.mode === x.v) + '">' + esc(x.s) + '</button>').join("") + '</div><div class="hint">' + esc(m.d) + '</div></div>' +
+      '<div class="field" role="group" aria-labelledby="' + gid + 'm"><label id="' + gid + 'm">Modell</label><div class="radios">' + MODELS.map(x => '<button type="button" data-set="' + pre + 'model" data-val="' + x.v + '" aria-pressed="' + (c.model === x.v) + '"><span class="r"></span><span><b>' + esc(x.n) + '</b>' + (x.d ? '<small>' + esc(x.d) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
+      '<div class="field" role="group" aria-labelledby="' + gid + 'e"><label id="' + gid + 'e">Effort</label><div class="segw">' + EFFORTS.map(e => '<button type="button" data-set="' + pre + 'effort" data-val="' + e[0] + '" aria-pressed="' + (c.effort === e[0]) + '">' + esc(e[1]) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>';
   }
   // Laufender Agent ohne Claude (Codex, opencode): ein Tipp auf Modell oder Effort setzt die Sitzung mit den neuen Werten fort
   async function openEngineCfg(a) {
@@ -1792,10 +1891,13 @@
     newKind = feat().kinds[0];
     loadModels(true);
   }
-  // Verbrauch: Zahlen kurz und deutsch ("241,7 Mio", "818k"), Kosten in US-Dollar wie in der API-Preisliste
-  const de = (x, d) => x.toFixed(d).replace(".", ",");
-  const tok = x => x >= 1e6 ? de(x / 1e6, 1) + " Mio" : x >= 1e4 ? Math.round(x / 1000) + "k" : x >= 1000 ? de(x / 1000, 1) + "k" : String(x);
-  const usd = x => (x >= 100 ? String(Math.round(x)) : x >= 0.01 ? de(x, 2) : x > 0 ? "< 0,01" : "0") + " $";
+  // Verbrauch: Zahlen kurz in der Sprache der App ("241,7 Mio" oder "241.7M", "818k"), Kosten in US-Dollar wie in der API-Preisliste
+  const de = (x, d) => I18N.num(x, { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: false });
+  const tok = x => x >= 1e6 ? de(x / 1e6, 1) + (I18N.lang === "de" ? " Mio" : "M") : x >= 1e4 ? Math.round(x / 1000) + "k" : x >= 1000 ? de(x / 1000, 1) + "k" : String(x);
+  const usd = x => {
+    const v = x >= 100 ? String(Math.round(x)) : x >= 0.01 ? de(x, 2) : x > 0 ? "< " + de(0.01, 2) : "0";
+    return I18N.lang === "de" ? v + " $" : v.startsWith("<") ? "< $" + v.slice(2) : "$" + v;
+  };
   const exactModel = id => { const m = String(id).match(/(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d)(?!\d))?/); return m ? m[1][0].toUpperCase() + m[1].slice(1) + " " + m[2] + (m[3] ? "." + m[3] : "") : id; };
   function usageSheet(u) {
     pending = [null];
@@ -1814,7 +1916,56 @@
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="' + esc(title) + '"><div class="grab"></div><h2>' + esc(title) + '</h2>' + (text ? '<div class="hint">' + esc(text) + '</div>' : "") +
       '<div class="stack">' + btns.map((b, i) => '<button type="button" class="btn ' + (b.kind || "") + '" data-act="' + i + '">' + esc(b.l) + '</button>').join("") + '</div></div></div>';
   }
-  const closeSheet = () => { $("#sheetHost").innerHTML = ""; };
+  const closeSheet = () => { $("#sheetHost").innerHTML = ""; sheetChanged(); };
+
+  // Dialoge (Sheets, Lightbox, Vorschau, Live-Gespräch, Einrichtungsassistent): Fokus hinein und beim Schließen zurück,
+  // Tab bleibt im Dialog, Escape schließt, alles dahinter ist inert (auch für Screenreader weg). Toast und Rückgängig bleiben.
+  const modals = [];
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])';
+  function setInert() {
+    const tops = modals.map(m => m.el);
+    [...document.body.children, ...app.children].forEach(e => {
+      if (e === app || /^(SCRIPT|STYLE)$/.test(e.tagName) || e.id === "toast" || e.id === "undo") return;
+      const on = modals.length > 0 && !tops.some(t => e === t || e.contains(t));
+      if (on) e.setAttribute("inert", ""); else e.removeAttribute("inert");
+    });
+  }
+  function focusInto(el) {
+    const d = el.querySelector('[role="dialog"]') || el;
+    if (d.contains(document.activeElement) && document.activeElement !== document.body) return;
+    if (!d.hasAttribute("tabindex") && !d.matches(FOCUSABLE)) d.setAttribute("tabindex", "-1");
+    try { d.focus({ preventScroll: true }); } catch (_) {}
+  }
+  function openModal(el, close) {
+    const m = { el, close, prev: document.activeElement, prevSel: focusSel(document.activeElement) };
+    modals.push(m); setInert(); focusInto(el);
+    return () => {
+      const i = modals.indexOf(m); if (i < 0) return;
+      modals.splice(i, 1); setInert();
+      let t = m.prev && m.prev.isConnected && m.prev !== document.body ? m.prev : m.prevSel ? document.querySelector(m.prevSel) : null;
+      if (t && !t.closest("[inert]")) try { t.focus({ preventScroll: true }); } catch (_) {}
+    };
+  }
+  document.addEventListener("keydown", e => {
+    const m = modals[modals.length - 1]; if (!m) return;
+    if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); m.close(); return; }
+    if (e.key !== "Tab") return;
+    const f = [...m.el.querySelectorAll(FOCUSABLE)].filter(x => !x.closest("[hidden]"));
+    if (!f.length) { e.preventDefault(); return; }
+    const a = document.activeElement, i = f.indexOf(a);
+    if (!m.el.contains(a) || (e.shiftKey && i <= 0)) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+    else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+  }, true);
+  // Sheets landen in #sheetHost (auch aus jobs.js): Inhalt da heißt Dialog offen
+  let sheetRelease = null;
+  function sheetChanged() {
+    const host = $("#sheetHost"), d = host.firstElementChild;
+    host.querySelectorAll('[role="dialog"]').forEach(x => x.setAttribute("aria-modal", "true"));
+    if (d && !sheetRelease) sheetRelease = openModal(host, () => { if (host.querySelector(".pview")) closePreview(); else closeSheet(); });
+    else if (d) focusInto(host);
+    else if (sheetRelease) { const r = sheetRelease; sheetRelease = null; r(); }
+  }
+  new MutationObserver(sheetChanged).observe($("#sheetHost"), { childList: true });
 
   // Fehler melden oder Idee vorschlagen: Formular, dann Vorschau des geschwärzten Texts, dann senden (gh) oder GitHub-Seite öffnen
   const newReport = kind => ({ kind, title: "", text: "", diag: kind !== "idea", prev: null, busy: false });
@@ -1842,7 +1993,7 @@
       const idea = report.kind === "idea";
       const r = await API.post(send ? "/api/report" : "/api/report/preview", { title: report.title, text: report.text, diag: report.diag, ...(idea ? { kind: "idea" } : {}) });
       if (send && r.created) { report = newReport(report.kind); closeSheet(); toast((idea ? "Vorgeschlagen, danke: " : "Gemeldet, danke: ") + r.url); return; }
-      if (send && r.url) { window.open(r.url, "_blank", "noopener"); report = newReport(report.kind); closeSheet(); return; }
+      if (send && webUrl(r.url)) { window.open(webUrl(r.url), "_blank", "noopener"); report = newReport(report.kind); closeSheet(); return; }
       report.prev = r;
     } catch (e) { toast(e.message); }
     report.busy = false; paintReport();
@@ -1851,13 +2002,15 @@
     $("#undoText").textContent = text; undoFn = fn; $("#undo").hidden = false;
     clearTimeout(undoT); undoT = setTimeout(() => { $("#undo").hidden = true; undoFn = null; }, 10000);
   }
+  let bannerT = null;
   function banner(title, body, pane) {
     const b = $("#banner");
     b.querySelector(".a").textContent = title;
     $("#bannerText").textContent = body;
     b.dataset.pane = pane || "";
     b.classList.add("show");
-    setTimeout(() => b.classList.remove("show"), 6000);
+    // Ein neuer Hinweis bekommt seine vollen sechs Sekunden
+    clearTimeout(bannerT); bannerT = setTimeout(() => b.classList.remove("show"), 6000);
   }
 
   // Navigation
@@ -1908,7 +2061,8 @@
   // Daten laden
   async function loadFeed(id) {
     const prev = feeds[id];
-    try { feeds[id] = await API.get("/api/agents/" + encodeURIComponent(id) + "/feed"); } catch (_) { return; }
+    let sig;
+    try { const r = await API.get("/api/agents/" + encodeURIComponent(id) + "/feed"); sig = JSON.stringify(r); if (prev && prev.sig === sig) return; feeds[id] = r; r.sig = sig; } catch (_) { return; }
     // Beginn der laufenden Runde aus der Statuszeile; kleine Abweichungen beim Nachladen nicht übernehmen, sonst springt die Uhr
     const sp = feeds[id].spinner;
     if (sp && sp.secs != null) {
@@ -1936,19 +2090,23 @@
     try { activity = (await API.get("/api/activity")).entries; } catch (_) {}
     renderSide(); if (state.tab === "activity") renderMain();
   }
-  let screenTimer = null;
+  // Genau eine Abfrageschleife: jeder Aufruf startet eine neue Generation, ältere Läufe enden nach ihrem await
+  let screenTimer = null, screenGen = 0;
   async function pollScreen() {
     clearTimeout(screenTimer);
+    const gen = ++screenGen;
     const id = state.shell || (state.view === "term" ? state.agent : null);
     if (!id || document.visibilityState !== "visible") { screenTimer = setTimeout(pollScreen, 1500); return; }
     try {
       const r = await API.get("/api/panes/" + encodeURIComponent(id) + "/screen?source=" + (state.shell ? "recent" : "visible"));
+      if (gen !== screenGen) return;
       if (screens[id] !== r.text) {
         screens[id] = r.text;
         const t = $("#term");
         if (t && (state.shell === id || state.agent === id)) { t.textContent = r.text; scrollTerm(); }
       }
     } catch (_) {}
+    if (gen !== screenGen) return;
     screenTimer = setTimeout(pollScreen, 1000);
   }
   // Rechte Spalte (breite Bildschirme): Zeitleiste oder Kosten
@@ -2142,38 +2300,67 @@
     // Neuen Stand holen: bei Teilfragen kommt sofort die nächste Frage, ohne Statuswechsel
     refreshState(); loadFeed(id);
   }
+  // Senden: Ziel (Agent oder Shell) gilt ab dem Tippen auf Senden, auch wenn man danach woanders hinwechselt.
+  // Der Text wird nach dem Warten auf Sprachnachricht und Anhänge übernommen und das Feld sofort geleert; was man
+  // während der Anfrage weitertippt, bleibt stehen. Geht das Senden schief, kommt der Text zurück. Kein Doppelversand.
+  let sending = false;
+  const keyNow = () => (state.shell ? "s:" + state.shell : state.agent);
+  function markSending(on) { document.querySelectorAll("[data-send]").forEach(b => { b.disabled = on; b.setAttribute("aria-busy", String(on)); }); }
+  // Eingabe des Ziels: das offene Feld, wenn es noch zu ihm gehört, sonst der gemerkte Entwurf
+  const readDraft = key => { const ta = $("#msg"); return ta && keyNow() === key ? ta.value : drafts[key] || ""; };
+  function writeDraft(key, v) {
+    const ta = $("#msg");
+    if (ta && keyNow() === key) { ta.value = v; autoGrow(ta); }
+    if (v) drafts[key] = v; else delete drafts[key];
+    store.set("drafts", drafts);
+  }
   async function send() {
-    if (!$("#msg")) return;
-    const key = state.shell ? "s:" + state.shell : state.agent;
-    // Senden während einer Sprachnachricht: Aufnahme beenden, auf den Text warten und dann alles zusammen schicken
-    const job = voice && voice.key === key ? (voice.stop(), voice.done) : voiceBusy && voiceJob ? voiceJob : null;
-    if (job) { toast("Sprachnachricht wird umgewandelt …"); if (!(await job) || state.agent !== key) return; }
-    const ta = $("#msg"); if (!ta) return;
-    if (uploading[key] && uploading[key].length) { toast("Anhang lädt noch …"); await Promise.all(uploading[key]); }
-    const v = withPaths(key, ta.value.trim()); if (!v) { ta.focus(); return; }
+    if (sending || !$("#msg")) return;
+    const key = keyNow(), shell = state.shell, agent = shell ? null : state.agent;
+    if (!key) return;
+    sending = true; markSending(true);
+    let raw = null;
     try {
-      const auth = !state.shell && (feeds[state.agent] || {}).auth;
-      if (state.shell) { await API.post("/api/panes/" + enc(state.shell) + "/line", { text: v }); }
+      // Senden während einer Sprachnachricht: Aufnahme beenden, auf den Text warten und dann alles zusammen schicken
+      const job = voice && voice.key === key ? (voice.stop(), voice.done) : voiceBusy && voiceJob ? voiceJob : null;
+      if (job) { toast("Sprachnachricht wird umgewandelt …"); if (!(await job)) return; }
+      if (uploading[key] && uploading[key].length) { toast("Anhang lädt noch …"); await Promise.all(uploading[key]); }
+      const text = readDraft(key);
+      const v = withPaths(key, text.trim());
+      if (!v) { const ta = $("#msg"); if (ta && keyNow() === key) ta.focus(); return; }
+      const a = agent && byId(agent);
+      if (a && a.status === "blocked" && (a.dialog || {}).freeText) {
+        const seen = dialogSeen[agent];
+        if (!seen || Date.now() - seen.at < SETTLE_MS) { toast("Neue Frage, bitte erst lesen"); return; }
+      }
+      raw = text; writeDraft(key, ""); closeSlash();
+      const auth = agent && (feeds[agent] || {}).auth;
+      if (shell) { await API.post("/api/panes/" + enc(shell) + "/line", { text: v }); }
       else if (auth && auth.paste) {
         // MCP-Anmeldung wartet auf die Adresse aus dem Browser: direkt dorthin, nicht in die Warteschlange
-        const id = state.agent;
-        await API.post("/api/agents/" + enc(id) + "/auth", { text: v });
-        toast("Adresse an die Anmeldung geschickt"); setTimeout(() => loadFeed(id), 1500);
+        await API.post("/api/agents/" + enc(agent) + "/auth", { text: v });
+        toast("Adresse an die Anmeldung geschickt"); setTimeout(() => loadFeed(agent), 1500);
       }
-      else if ((byId(state.agent) || {}).status === "blocked" && (byId(state.agent).dialog || {}).freeText) {
-        const d = byId(state.agent).dialog, seen = dialogSeen[state.agent];
-        if (!seen || Date.now() - seen.at < SETTLE_MS) { toast("Neue Frage, bitte erst lesen"); return; }
-        await API.post("/api/agents/" + enc(state.agent) + "/answer", { hash: d.hash, text: v });
+      else if (a && a.status === "blocked" && (a.dialog || {}).freeText) {
+        await API.post("/api/agents/" + enc(agent) + "/answer", { hash: a.dialog.hash, text: v });
         toast("Antwort gesendet"); setTimeout(refreshState, 600);
       } else {
-        const r = await API.post("/api/agents/" + enc(state.agent) + "/prompt", { text: v });
+        const r = await API.post("/api/agents/" + enc(agent) + "/prompt", { text: v });
         toast(r.queued ? "In der Warteschlange" : "Gesendet");
         // Slash-Befehle öffnen oft ein Menü im Terminal: gleich nachsehen
-        if (v.startsWith("/")) { const id = state.agent; setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }
+        if (v.startsWith("/")) { setTimeout(() => loadFeed(agent), 700); setTimeout(() => loadFeed(agent), 2000); }
       }
-      ta.value = ""; closeSlash(); delete drafts[key]; store.set("drafts", drafts); delete imgs[key]; store.set("imgs", imgs); autoGrow(ta);
+      // Gesendete Anhänge vergessen, inzwischen neu angehängte bleiben
+      const m = imgs[key];
+      if (m) { raw.replace(/\[(?:Bild|Datei) (\d+)\]/g, (_, n) => { delete m[n]; return ""; }); if (!Object.keys(m).length) delete imgs[key]; store.set("imgs", imgs); }
+      raw = null;
       if (optUndo && optUndo.key === key) { optUndo = null; renderMain(); }
     } catch (e) { toast(e.message); }
+    finally {
+      // Nicht gesendet: Text zurück, davor, was inzwischen dazugekommen ist, dahinter
+      if (raw !== null) { const now = readDraft(key); writeDraft(key, now.trim() ? raw.replace(/\s*$/, "") + "\n\n" + now : raw); }
+      sending = false; markSending(false);
+    }
   }
   async function optimizeMsg() {
     const ta = $("#msg"), key = state.agent, a = byId(key);
@@ -2421,6 +2608,11 @@
     copyText(c.textContent);
   });
   // Klicks
+  // Tipp auf eine Karte außerhalb ihrer Knöpfe: wie der Knopf über die ganze Fläche
+  document.addEventListener("click", e => {
+    const c = e.target.closest && e.target.closest("[data-card]");
+    if (c && !e.target.closest("button, a")) { const h = c.querySelector(".cardhit"); if (h) h.click(); }
+  });
   document.addEventListener("click", e => {
     const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser], [data-preview]");
     if (!t) return;
@@ -2438,7 +2630,7 @@
       if (on) autoRead[k] = 1; else delete autoRead[k];
       store.set("autoRead", autoRead); t.setAttribute("aria-pressed", String(on));
       // iOS gibt die Sprachausgabe erst nach einem Tippen frei: gleich hier etwas sagen
-      if (on) speak("Vorlesen an. Ich lese die Antworten von " + a.project + " vor, sobald " + kindName(a) + " fertig ist.", "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
+      if (on) speak(T("Vorlesen an. Ich lese die Antworten von {projekt} vor, sobald {agent} fertig ist.", { projekt: a.project, agent: kindName(a) }), "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
       return;
     }
     if (t.dataset.diffmode) { store.set("diffMode", t.dataset.diffmode); renderMain(); return; }
@@ -2491,10 +2683,13 @@
       if (!a) return;
       const on = !a.pinned; a.pinned = on; renderList();
       const path = t.dataset.pinAgent ? "/api/agents/" + enc(t.dataset.pinAgent) + "/pin" : "/api/sessions/" + enc(t.dataset.pinSession) + "/pin";
-      API.put(path, { pinned: on }).then(refreshState).catch(err => { a.pinned = !on; renderList(); toast(err.message); });
+      const pk = t.dataset.pinAgent ? "a" + t.dataset.pinAgent : "s" + t.dataset.pinSession;
+      pinPending[pk] = on;
+      API.put(path, { pinned: on }).then(() => { delete pinPending[pk]; refreshState(); })
+        .catch(err => { delete pinPending[pk]; const b = t.dataset.pinAgent ? byId(t.dataset.pinAgent) : (S.sleeping || []).find(x => x.sessionId === t.dataset.pinSession); if (b) b.pinned = !on; renderList(); toast(err.message); });
       return;
     }
-    if (t.dataset.wake) { wake(t.dataset.wake, t); return; }
+    if (t.dataset.wake) { wake(t.dataset.wake, t.closest(".card") || t); return; }
     if (t.dataset.forget) {
       e.stopPropagation();
       const x = sleepers().find(y => y.sessionId === t.dataset.forget); if (!x) return;
@@ -2516,7 +2711,7 @@
     if (t.dataset.closeSpace) {
       const w = t.dataset.closeSpace, na = S.agents.filter(a => a.ws === w).length, ns = S.shells.filter(x => x.ws === w).length;
       if (!na && !ns) { closeSpace(w); return; }
-      confirmSheet("Space „" + wsLabel(w) + "“ schließen?", "Dabei werden " + countText(na, ns).replace("keine Agents · ", "") + " beendet.", [
+      confirmSheet(T("Space „{name}“ schließen?", { name: wsLabel(w) }), T("Dabei werden {was} beendet.", { was: [na ? PL(na, "{n} Agent", "{n} Agents") : "", ns ? PL(ns, "{n} Shell", "{n} Shells") : ""].filter(Boolean).join(" · ") || T("keine Agents") }), [
         { l: "Space schließen", kind: "danger", act: () => closeSpace(w) }, { l: "Abbrechen" }]);
       return;
     }
@@ -2578,7 +2773,16 @@
       else toast("Kontext: " + a.ctx + " % belegt");
       return;
     }
-    if (t.dataset.comment) { state.view = "chat"; renderMain(); const ta = $("#msg"); ta.value = "Zu " + t.dataset.comment + ": "; ta.focus(); return; }
+    if (t.dataset.comment) {
+      // An den Entwurf anhängen statt ihn zu ersetzen
+      const key = state.agent; state.view = "chat"; renderMain();
+      const ta = $("#msg"); if (!ta || !key) return;
+      const pre = I18N.t("Zu {datei}: ", { datei: t.dataset.comment });
+      ta.value = ta.value.trim() ? ta.value.replace(/\s*$/, "") + "\n\n" + pre : pre;
+      drafts[key] = ta.value; store.set("drafts", drafts); autoGrow(ta);
+      ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (_) {}
+      return;
+    }
     if (t.dataset.qnow != null) { act(() => API.post("/api/agents/" + enc(state.agent) + "/queue/" + enc(t.dataset.qnow) + "/send"), "Sofort gesendet"); return; }
     if (t.dataset.qdel != null) { act(() => API.del("/api/agents/" + enc(state.agent) + "/queue/" + enc(t.dataset.qdel))); return; }
     if (t.dataset.key && CAPPED.test(t.dataset.key) && armed !== t.dataset.key) {
@@ -2607,7 +2811,7 @@
           drafts[id] = ta.value; store.set("drafts", drafts); autoGrow(ta); syncClear();
           toast("Text ist wieder im Eingabefeld");
         }
-        if (feeds[id]) feeds[id].dropped = null;
+        if (feeds[id]) { feeds[id].dropped = null; feeds[id].sig = null; }
         renderMain(); refreshState(); setTimeout(() => loadFeed(id), 700);
       }).catch(() => { loadFeed(id); });
       return;
@@ -2621,7 +2825,7 @@
         const body = [(tip.tag || "Hinweis") + " · " + tip.line].concat(tip.explanation ? ["", ...tip.explanation.split("\n").map(l => l.trim()).filter(Boolean)] : []);
         const ta = $("#msg");
         if (ta) {
-          ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, "") + "\n\n" : "") + "Zu diesem Hinweis:\n\n" + body.map(l => l ? "> " + l : ">").join("\n") + "\n\n";
+          ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, "") + "\n\n" : "") + T("Zu diesem Hinweis:") + "\n\n" + body.map(l => l ? "> " + l : ">").join("\n") + "\n\n";
           drafts[id] = ta.value; store.set("drafts", drafts); autoGrow(ta);
           ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
         }
@@ -2631,7 +2835,7 @@
         toast("Im Eingabefeld, ergänze und sende selbst");
       }
       if (key === "1" && !(opt && /^Chat/i.test(opt.label))) tipOpen[id] = true;
-      if (tip && tip.own) { feeds[id].tip = null; renderMain(); }
+      if (tip && tip.own) { feeds[id].tip = null; feeds[id].sig = null; renderMain(); }
       act(() => API.post("/api/agents/" + enc(id) + "/tip", tip && tip.own ? { key, own: true, id: tip.id } : { key })).then(() => { setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }).catch(() => {});
       return;
     }
@@ -2701,8 +2905,8 @@
     }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
-      if (k === "quiet") settings.quiet = !settings.quiet; else settings.notify[k] = !settings.notify[k];
-      t.setAttribute("aria-checked", k === "quiet" ? settings.quiet : settings.notify[k]);
+      if (k === "quiet" || k === "autoTrust") settings[k] = !settings[k]; else settings.notify[k] = !settings.notify[k];
+      t.setAttribute("aria-checked", k === "quiet" || k === "autoTrust" ? settings[k] : settings.notify[k]);
       API.put("/api/settings", settings).catch(err => toast(err.message));
       return;
     }
@@ -2798,7 +3002,10 @@
   // Autovervollständigung für Slash-Befehle (eingebaut, eigene, Projekt, Plugins), Liste pro Agent einmal vom Server
   const cmds = {};
   let slash = null;   // { items, i }
-  function closeSlash() { slash = null; const el = $(".slash"); if (el) el.remove(); }
+  function closeSlash() {
+    slash = null; const el = $(".slash"); if (el) el.remove();
+    const ta = $("#msg"); if (ta) { ta.setAttribute("aria-expanded", "false"); ta.removeAttribute("aria-activedescendant"); }
+  }
   function updateSlash(ta) {
     const id = state.agent, m = !state.shell && id && ta.value.match(/^\/(\S*)$/);
     if (!m) { closeSlash(); return; }
@@ -2820,8 +3027,10 @@
     // Über die ganze Eingabezeile, nicht nur so breit wie das Textfeld (am Handy sitzen Foto- und Mikrofon-Knopf daneben)
     const ta0 = $("#msg"), wrap = ta0 && (ta0.closest(".inrow") || ta0.closest(".msgwrap")); if (!wrap || !slash) return;
     let el = $(".slash");
-    if (!el) { el = document.createElement("div"); el.className = "slash"; el.setAttribute("role", "listbox"); el.addEventListener("mousedown", e => e.preventDefault()); wrap.appendChild(el); }
-    el.innerHTML = slash.items.map((c, k) => '<button type="button" role="option" class="' + (k === slash.i ? "on" : "") + '" data-slash="' + esc(c.name) + '"><b>/' + esc(c.name) + '</b>' + (c.desc ? '<small>' + esc(c.desc) + '</small>' : "") + '</button>').join("");
+    if (!el) { el = document.createElement("div"); el.className = "slash"; el.id = "slashList"; el.setAttribute("role", "listbox"); el.setAttribute("aria-label", T("Befehle")); el.setAttribute("data-noi18n", ""); el.addEventListener("mousedown", e => e.preventDefault()); wrap.appendChild(el); }
+    // Das Textfeld bleibt im Fokus; Screenreader folgen der markierten Zeile über aria-activedescendant
+    ta0.setAttribute("aria-controls", "slashList"); ta0.setAttribute("aria-expanded", "true"); ta0.setAttribute("aria-activedescendant", "slash" + slash.i);
+    el.innerHTML = slash.items.map((c, k) => '<button type="button" role="option" id="slash' + k + '" tabindex="-1" aria-selected="' + (k === slash.i) + '" class="' + (k === slash.i ? "on" : "") + '" data-slash="' + esc(c.name) + '"><b>/' + esc(c.name) + '</b>' + (c.desc ? '<small>' + esc(c.desc) + '</small>' : "") + '</button>').join("");
     const on = el.querySelector(".on"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest" });
   }
   function pickSlash(name) {
@@ -2837,10 +3046,11 @@
     try { history.replaceState(null, "", "/" + location.hash); } catch (_) {}
     try { shared = await API.get("/api/share/" + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
     for (let i = 0; i < 80 && !loaded; i++) await new Promise(r => setTimeout(r, 100));
-    const n = shared.files.length, what = [shared.text || shared.url ? "Text" : "", n ? n + (n === 1 ? " Anhang" : " Anhänge") : ""].filter(Boolean).join(" und ") || "Inhalt";
+    const n = shared.files.length, txt = !!(shared.text || shared.url);
+    const what = txt && n ? PL(n, "Text und {n} Anhang", "Text und {n} Anhänge") : txt ? T("Text") : n ? PL(n, "{n} Anhang", "{n} Anhänge") : T("Inhalt");
     const list = S.agents;
-    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Teilen"><div class="grab"></div><h2>An welchen Agent?</h2><div class="hint">' + esc(what) + ' landet im Eingabefeld, du kannst vor dem Senden noch etwas dazuschreiben.</div>' +
-      '<div class="sharelist">' + (list.length ? list.map(a => '<button type="button" class="sharepick" data-share-to="' + esc(a.id) + '"><span class="dot ' + shown(a) + '"></span><b>' + esc(a.project) + '</b><small>' + esc(a.title || "") + '</small></button>').join("") : '<div class="hint">Gerade läuft kein Claude-Agent. Starte erst einen, dann noch einmal teilen.</div>') + '</div>' +
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Teilen"><div class="grab"></div><h2>An welchen Agent?</h2><div class="hint" data-noi18n>' + esc(T("{was} landet im Eingabefeld, du kannst vor dem Senden noch etwas dazuschreiben.", { was: what })) + '</div>' +
+      '<div class="sharelist">' + (list.length ? list.map(a => '<button type="button" class="sharepick" data-share-to="' + esc(a.id) + '"><span class="dot ' + esc(shown(a)) + '"></span><b data-noi18n>' + esc(a.project) + '</b><small data-noi18n>' + esc(a.title || "") + '</small></button>').join("") : '<div class="hint">Gerade läuft kein Claude-Agent. Starte erst einen, dann noch einmal teilen.</div>') + '</div>' +
       '<div class="btnrow"><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
   }
   function shareTo(id) {
@@ -2920,7 +3130,8 @@
     return job;
   }
   // Zurück in die App mit offenem Chat: der gilt jetzt als gesehen
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.agent) renderAll(); });
+  // Zurück aus dem Hintergrund: offenen Chat nachladen, im Hintergrund kamen evtl. keine Nachrichten an
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && state.agent) { renderAll(); loadFeed(state.agent); } });
   addEventListener("resize", () => {
     if (isDesk()) app.dataset.mview = "main";
     else if (isListTab(state.tab)) app.dataset.mview = state.agent || state.shell ? "main" : "list";
@@ -2929,8 +3140,14 @@
 
   // Live-Daten
   function refreshState() { API.get("/api/state").then(onState).catch(() => {}); }
+  // Anheften läuft noch beim Server: ein älterer Stand dazwischen soll den Knopf nicht kurz zurückschalten
+  const pinPending = {};
   function onState(next) {
     const prev = S;
+    for (const k in pinPending) {
+      const a = k[0] === "a" ? (next.agents || []).find(x => x.id === k.slice(1)) : (next.sleeping || []).find(x => x.sessionId === k.slice(1));
+      if (a) a.pinned = pinPending[k];
+    }
     S = next; loaded = true;
     if (prev.agents.length) autoSpeak(prev);
     noteDialogs();
@@ -2957,12 +3174,20 @@
       activity.unshift(m.entry); renderSide(); if (state.tab === "activity" && state.actView !== "costs") renderMain();
       if (m.entry.s === "done" || m.entry.s === "blocked") { clearTimeout(briefT); briefT = setTimeout(loadBrief, 3000); }
       if ((m.entry.s === "blocked" || m.entry.s === "done") && document.visibilityState === "visible" && m.entry.pane !== state.agent) {
-        banner(m.entry.project + (m.entry.s === "blocked" ? " wartet auf dich" : " ist fertig"), m.entry.d, m.entry.pane);
+        banner(T(m.entry.s === "blocked" ? "{projekt} wartet auf dich" : "{projekt} ist fertig", { projekt: m.entry.project }), m.entry.d, m.entry.pane);
       }
     }
   }
-  API.connect(onMessage, online => { wsOnline = online; renderConn(); if (online) loadUpd(); });
-  API.get("/api/settings").then(s => { settings = s; showName(s.name); }).catch(() => {});
+  // Nach einer Trennung fehlen die feed- und activity-Nachrichten dazwischen: offenen Chat und Zeitleiste neu holen
+  let wsSeen = false;
+  API.connect(onMessage, online => {
+    wsOnline = online; renderConn();
+    if (!online) return;
+    loadUpd();
+    if (wsSeen) { if (state.agent) loadFeed(state.agent); loadActivity(); }
+    wsSeen = true;
+  });
+  API.get("/api/settings").then(s => { settings = s; showName(s.name); const g = $("#trustGroup"); if (g) g.innerHTML = trustSetHTML(); }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();
@@ -2970,7 +3195,7 @@
   // Name und Abo der Hintergrund-KI (Aufträge, Live-Gespräch): Claude, Codex oder eigene API
   const aiName = () => ({ claude: "Claude", codex: "Codex" })[aiProv()] || "die KI";
   const aiPlan = () => ({ claude: "dein Claude-Abo", codex: "dein ChatGPT-Abo", opencode: "deine lokale KI", openai: "deine eigene API" })[aiProv()] || "deine Hintergrund-KI";
-  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  window.HerdrUI = { API, esc, modal: openModal, focusSel, voice: () => ("speechSynthesis" in window ? appVoice() : null), features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
@@ -3084,8 +3309,6 @@
   if (isDesk()) app.dataset.mview = "main";
   markTabs(); renderAll(); pollScreen();
 })();
-// iOS Safari ignoriert user-scalable=no teilweise: Pinch-Gesten zusätzlich abfangen
-["gesturestart", "gesturechange", "gestureend"].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
 // iOS schiebt die Seite beim Öffnen der Tastatur nach oben und lässt sie dort stehen: immer zurück auf 0
 (() => {
   const typing = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };

@@ -2,7 +2,9 @@
 // Die Texte stehen im Code auf Deutsch. lang-en.js ordnet ihnen die englische Fassung zu, und ein Beobachter tauscht
 // sichtbare Texte und die Attribute title, placeholder und aria-label aus, sobald sie im Dokument erscheinen.
 // Zuerst ganze Texte, sonst bekannte Teilstücke (Texte, die der Code mit Zahlen oder Namen zusammensetzt).
-// Inhalte bleiben, wie sie sind: Chat, Terminal, Code, Diffs, Eingabefelder und Namen von Agents und Spaces.
+// Inhalte bleiben, wie sie sind: Chat, Terminal, Code, Diffs, Eingabefelder und Namen von Agents und Spaces. Inhalt steht in
+// den Klassen von SKIP oder trägt data-noi18n; App-Texte innerhalb solcher Inhalte (Knöpfe an einer Antwort) tragen data-i18n.
+// Texte, die der Code mit Zahlen oder Namen zusammensetzt, kommen fertig aus t() mit Platzhaltern.
 (function () {
   const KEY = "herdr-lang";
   let lang = "en";
@@ -11,7 +13,7 @@
   document.documentElement.lang = lang;
   const EN = window.I18N_EN || {};
   const has = k => Object.prototype.hasOwnProperty.call(EN, k);
-  const SKIP = ".msg-text,.msg-user,.msg-bash,.term,.screenfeed,.codeblock,.codewrap,.diff,.tablewrap,.compact,.thinking,.ask,.opts,.gcommit,.prt,.rp-body,.rp-diag,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style,[data-noi18n]";
+  const SKIP = ".msg-text,.msg-user,.term,.screenfeed,.codeblock,.dwrap,.tablewrap,.prt,.rp-body,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style,[data-noi18n]";
 
   // Teilstücke, längste zuerst; an Wortgrenzen nur, wenn das Stück dort mit einem Buchstaben beginnt oder endet
   let frag = null;
@@ -42,15 +44,30 @@
     const re = fragments();
     return re ? s.replace(re, m => (has(m) ? EN[m] : m)) : s;
   }
-  // Für Code: t("Noch {n} Minuten", { n: 5 })
+  // Für Code: t("Noch {n} Minuten", { n: 5 }). Zahlen in den Platzhaltern werden nach der Sprache formatiert.
+  const loc = () => (lang === "de" ? "de-DE" : "en-US");
+  const nf = {};
+  function num(x, opts) {
+    const k = JSON.stringify(opts || {});
+    if (!nf[k]) try { nf[k] = new Intl.NumberFormat(loc(), opts); } catch (_) { nf[k] = { format: v => String(v) }; }
+    return nf[k].format(x);
+  }
   function t(s, vars) {
     let r = lang === "en" && has(s) ? EN[s] : s;
-    if (vars) r = r.replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m));
+    if (vars) r = r.replace(/\{(\w+)\}/g, (m, k) => (vars[k] === undefined ? m : typeof vars[k] === "number" ? num(vars[k]) : vars[k]));
     return r;
   }
+  // Einzahl oder Mehrzahl: pl(3, "{n} Datei", "{n} Dateien")
+  const pl = (n, one, other, vars) => t(n === 1 ? one : other, Object.assign({ n }, vars));
 
   const done = new WeakMap();
-  const skip = el => !!(el && el.closest && el.closest(SKIP));
+  // Übersprungen, wenn ein Inhalt (SKIP) das Element umschließt, außer ein data-i18n liegt näher dran als der Inhalt
+  const skip = el => {
+    const s = el && el.closest && el.closest(SKIP);
+    if (!s) return false;
+    const k = el.closest("[data-i18n]");
+    return !(k && k !== s && s.contains(k));
+  };
   function textNode(n) {
     if (done.get(n) === n.data || skip(n.parentElement)) return;
     const v = tr(n.data);
@@ -67,7 +84,14 @@
   }
   function walk(root) {
     if (root.nodeType === 3) return textNode(root);
-    if (root.nodeType === 1) { attrs(root); if (root.matches(SKIP)) { root.querySelectorAll("[title],[placeholder],[aria-label]").forEach(attrs); return; } }
+    if (root.nodeType === 1) {
+      attrs(root);
+      if (skip(root)) {
+        root.querySelectorAll("[title],[placeholder],[aria-label]").forEach(attrs);
+        root.querySelectorAll("[data-i18n]").forEach(k => { if (!skip(k)) for (let c = k.firstChild; c; c = c.nextSibling) walk(c); });
+        return;
+      }
+    }
     else if (root.nodeType !== 9 && root.nodeType !== 11) return;
     for (let c = root.firstChild; c; c = c.nextSibling) walk(c);
   }
@@ -92,5 +116,5 @@
   }
 
   function set(l) { try { localStorage.setItem(KEY, l === "de" ? "de" : "en"); } catch (_) {} location.reload(); }
-  window.I18N = { t, tr, apply, set, get lang() { return lang; }, locale: () => (lang === "de" ? "de-DE" : "en-US") };
+  window.I18N = { t, tr, pl, num, apply, set, get lang() { return lang; }, locale: loc };
 })();

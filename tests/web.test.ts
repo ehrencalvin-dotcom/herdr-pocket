@@ -42,6 +42,8 @@ beforeAll(() => {
       if (u.pathname.startsWith("/api/setup")) { const r = setupApi(req.method, u.pathname, body); if (r) return J(r); }
       if (u.pathname === "/api/browser/power") { const r = browserApi(req.method, body); if (r) return J(r); }
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
+      if (u.pathname.endsWith("/prompt") && promptDelay) await new Promise(r => setTimeout(r, promptDelay));
+      if ((u.pathname.endsWith("/file") || u.pathname.endsWith("/image")) && uploadDelay) await new Promise(r => setTimeout(r, uploadDelay));
       if (u.pathname === "/api/update") return J(UPD);
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
       if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
@@ -53,9 +55,10 @@ beforeAll(() => {
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
       if (u.pathname.startsWith("/api/auth/") || u.pathname.startsWith("/api/backup/")) calls.push({ m: req.method, p: u.pathname, body });
       if (u.pathname === "/api/auth/security") return SEC.local ? J(SEC.state) : Response.json({ error: "Eigene Anmeldung ist nicht eingeschaltet" }, { status: 404 });
-      if (u.pathname === "/api/auth/totp/start") return J({ secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/herdr?secret=JBSWY3DPEHPK3PXP", svg: '<svg id="qr"></svg>' });
+      if (u.pathname === "/api/auth/totp/start") return J({ secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/herdr?secret=JBSWY3DPEHPK3PXP", svg: totpSvg });
       if (u.pathname === "/api/auth/totp/confirm") { SEC.state = { ...SEC.state, totp: true }; return J(SEC.state); }
       if (u.pathname === "/api/backup/export") return J({ format: "herdr-export", version: 1, created: "2026-12-03T10:00:00.000Z", files: {} });
+      if (u.pathname === "/api/backup/check" && bkCheckOverride) return J(bkCheckOverride);
       if (u.pathname === "/api/backup/check") return body.password ? J({ files: ["jobs.json", "telegram.key"], secret: true, hasSecrets: true, created: "2026-12-03T10:00:00.000Z", jobs: 2 }) : J({ files: ["jobs.json"], secret: false, hasSecrets: true, created: "2026-12-03T10:00:00.000Z", jobs: 2 });
       if (u.pathname === "/api/backup/import") return J({ files: ["jobs.json"], done: ["jobs.json", "telegram.key"] });
       if (u.pathname === "/api/settings/features") {
@@ -64,6 +67,7 @@ beforeAll(() => {
       }
       if (u.pathname === "/api/brief") return J(BRIEF);
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
+      if (u.pathname.endsWith("/changes")) return J({ changes: [{ f: "/home/alex/src/idlegame/a.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], add: 1, del: 1 }] });
       if (u.pathname.endsWith("/git")) return J(GIT);
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
@@ -121,8 +125,10 @@ afterAll(() => srv.stop(true));
 class FakeWS {
   static last: FakeWS | null = null;
   static refuse = false;
+  static count = 0;
   readyState = 0; onopen: any; onmessage: any; onclose: any;
   constructor() {
+    FakeWS.count++;
     FakeWS.last = this;
     setTimeout(() => { if (FakeWS.refuse) { this.readyState = 3; this.onclose?.(); } else { this.readyState = 1; this.onopen?.(); } }, 5);
   }
@@ -136,6 +142,10 @@ const TG_GROUPS = [{ id: "-1", title: "Allgemein" }, { id: "-2", title: "Mails" 
 const JOBS = [{ id: "j1", name: "Morgen-Briefing", cwd: "/home/alex/src/idlegame", prompt: "Mails sichten", cron: "0 7 * * 1-5", model: "sonnet", effort: "medium", telegram: true, email: "", enabled: true, created: 1, when: "werktags 07:00", next: Date.now() + 3600_000, running: null, last: { at: Date.now() - 86400_000, ok: true, ms: 42_000, cost: 0.31, text: "3 neue Mails, nichts Dringendes." } }];
 const SHARE = { at: 1, title: "", text: "Schau dir das an", url: "https://example.org/x", files: [{ path: "/home/alex/bilder/herdr-app-1.png", name: "foto.png", img: true }, { path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/plan.pdf", name: "plan.pdf", img: false }] };
 let authRedirect = false;
+let promptDelay = 0;
+let uploadDelay = 0;
+let totpSvg = '<svg id="qr"></svg>';
+let bkCheckOverride: any = null;
 let lastQuery = "";
 const COSTS = { days: 7, from: 0, total: 120.5, prevTotal: 100, msgs: 4200,
   byDay: Array.from({ length: 90 }, (_, i) => ({ day: new Date(Date.UTC(2026, 7, 28 + i)).toISOString().slice(0, 10), cost: i === 89 ? 20 : i === 88 ? 40 : 5, top: i === 88 ? [{ project: "idlegame", cost: 30 }, { project: "web", cost: 10 }] : [] })),
@@ -537,7 +547,7 @@ test("Angeheftete Agents stehen oben in eigenem Abschnitt", async () => {
   expect(first.textContent).toContain("Angeheftet");
   const cards = [...d.querySelectorAll("#listBody .card")];
   expect(cards.length).toBe(2);
-  expect(cards[0].getAttribute("data-agent")).toBe("w1:p2");
+  expect(cards[0].getAttribute("data-card")).toBe("w1:p2");
   expect(cards[0].querySelector('.pintg[aria-pressed="true"]')).not.toBeNull();
   await w.happyDOM.abort(); w.close();
 });
@@ -1091,16 +1101,16 @@ test("Agent im Browser: Kennzeichen auf der Karte, Tippen öffnet den Browser", 
   const d = w.document;
   FakeWS.last!.push({ type: "state", data: withBrowser(true) });
   await new Promise(r => setTimeout(r, 20));
-  const card = d.querySelector('[data-agent="w1:p2"]')!;
+  const card = d.querySelector('[data-card="w1:p2"]')!;
   expect(card.querySelector(".bmark")).not.toBeNull();
-  expect(d.querySelector('[data-agent="w1:p1"] .bmark')).toBeNull();
+  expect(d.querySelector('[data-card="w1:p1"] .bmark')).toBeNull();
   (card.querySelector(".bmark") as any).click();
   await new Promise(r => setTimeout(r, 20));
   expect(d.getElementById("app")!.dataset.tab).toBe("browser");
   // Länger als 3 Minuten her: kein Kennzeichen mehr
   FakeWS.last!.push({ type: "state", data: withBrowser(true, Date.now() - 4 * 60 * 1000) });
   await new Promise(r => setTimeout(r, 20));
-  expect(d.querySelector('[data-agent="w1:p2"] .bmark')).toBeNull();
+  expect(d.querySelector('[data-card="w1:p2"] .bmark')).toBeNull();
   expect(d.getElementById("browserHead")!.textContent).toContain("kein Agent");
   await w.happyDOM.abort(); w.close();
 });
@@ -1165,7 +1175,7 @@ test("Freigabe mit Countdown: Uhr läuft lokal herunter, in Karte und Liste", as
   try {
     const w = await boot();
     const d = w.document;
-    expect(d.querySelector('.card[data-agent="w1:p1"] .autoblock')!.textContent).toContain("0:38");
+    expect(d.querySelector('.card[data-card="w1:p1"] .autoblock')!.textContent).toContain("0:38");
     (d.querySelector('[data-agent="w1:p1"]') as any).click();
     await new Promise(r => setTimeout(r, 100));
     const cd = d.querySelector(".feed .perm .autoblock") as any;
@@ -1605,7 +1615,8 @@ test("Schlafende Agents stehen gestrichelt in der normalen Liste, nach letzter N
   await new Promise(r => setTimeout(r, 20));
   expect([...d.querySelectorAll("#listBody .section-h")].some(x => x.textContent!.includes("Schlafend"))).toBe(false);
   const cards = [...d.querySelectorAll("#listBody .card")];
-  const iOld = cards.findIndex(c => c.getAttribute("data-wake") === "s9"), iNew = cards.findIndex(c => c.getAttribute("data-wake") === "s8");
+  const wk = (c: any) => c.querySelector("[data-wake]")?.getAttribute("data-wake");
+  const iOld = cards.findIndex(c => wk(c) === "s9"), iNew = cards.findIndex(c => wk(c) === "s8");
   expect(iNew).toBeGreaterThanOrEqual(0);
   expect(iNew).toBeLessThan(iOld);
   const card = cards[iOld];
@@ -1621,7 +1632,7 @@ test("Schlafende Agents stehen gestrichelt in der normalen Liste, nach letzter N
   expect(d.querySelector("[data-wake]")).toBeNull();
   (d.querySelector('[data-filter="working"]') as any).click();
   calls.length = 0;
-  (d.querySelector('#listBody [data-wake="s9"] .title') as any).click();
+  (d.querySelector('#listBody .cardhit[data-wake="s9"]')!.closest(".card")!.querySelector(".title") as any).click();
   await new Promise(r => setTimeout(r, 100));
   expect(calls.find(c => c.p === "/api/sleeping/s9/wake")?.m).toBe("POST");
   expect(d.querySelector("#app")!.getAttribute("data-mview")).toBe("main");
@@ -1755,9 +1766,9 @@ test("Vorschau: Knopf an Karte und im Chat, öffnet den Dev-Server im Rahmen, Sc
   const d = w.document;
   FakeWS.last!.push({ type: "state", data: { ...STATE, previews: [{ port: 5173, host: "127.0.0.1", name: "node", cwd: "/home/alex/src/idlegame" }] } });
   await new Promise(r => setTimeout(r, 20));
-  const mark = d.querySelector('[data-agent="w1:p2"] .pmark') as any;
+  const mark = d.querySelector('[data-card="w1:p2"] .pmark') as any;
   expect(mark.textContent).toBe("Vorschau :5173");
-  expect(d.querySelector('[data-agent="w1:p1"] .pmark')).toBeNull();
+  expect(d.querySelector('[data-card="w1:p1"] .pmark')).toBeNull();
   mark.click();
   expect(d.querySelector(".pview iframe")!.getAttribute("src")).toBe("/preview/5173/");
   // Antippen der Marke öffnet nicht zusätzlich den Chat
@@ -1875,7 +1886,7 @@ test("Kosten auch in der rechten Spalte und über den Verbrauch eines Agents err
   expect(d.querySelector('#sideSeg [data-sideview="costs"]')!.getAttribute("aria-pressed")).toBe("true");
   (d.querySelector('#sideSeg [data-sideview="tl"]') as any).click();
   expect(d.getElementById("sideCosts")!.hidden).toBe(true);
-  (d.querySelector('.card[data-agent="w1:p2"]') as any).click();
+  (d.querySelector('.card[data-card="w1:p2"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
   (d.querySelector("[data-usage]") as any).click();
   (d.querySelector("#sheetHost [data-open-costs]") as any).click();
@@ -2639,7 +2650,7 @@ test("Englisch ist Standard: Oberfläche übersetzt, Chat-Inhalte bleiben, Umsch
 test.skipIf(!process.env.I18N_SCAN)("Sammeln: deutsche Reste in der englischen Oberfläche", async () => {
   LANG = "en";
   const found = new Set<string>();
-  const SKIP = ".msg-text,.msg-user,.msg-bash,.term,.screenfeed,.codeblock,.codewrap,.diff,.tablewrap,.compact,.thinking,.ask,.opts,.gcommit,.prt,.rp-body,.rp-diag,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style";
+  const SKIP = ".msg-text,.msg-user,.term,.screenfeed,.codeblock,.dwrap,.tablewrap,.prt,.rp-body,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style,[data-noi18n]";
   const scan = (d: any) => {
     const rec = (n: any) => { if (n.nodeType === 3) { const t = n.data.trim(); if (t && !(n.parentElement && n.parentElement.closest(SKIP))) found.add(t); } for (let c = n.firstChild; c; c = c.nextSibling) rec(c); };
     rec(d.body);
@@ -3092,4 +3103,486 @@ test("Einstellungen im Docker-Betrieb: Schalter Browser lädt und startet Chrome
     for (const k of Object.keys(FEAT)) delete (FEAT as any)[k];
     Object.assign(FEAT, keep);
   }
+});
+
+// ---------- Härtung: Werte vom Server nie roh ins HTML ----------
+test("esc maskiert auch einfache Anführungszeichen", async () => {
+  const w = await boot();
+  expect((w as any).HerdrUI.esc(`a'b"<c>&`)).toBe("a&#39;b&quot;&lt;c&gt;&amp;");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Backup prüfen: Zahlen aus der Datei werden nie als HTML eingesetzt", async () => {
+  bkCheckOverride = { files: { length: '<img id="xss1" src=x>' }, secret: false, hasSecrets: false, created: "2026-12-03T10:00:00.000Z", jobs: '<img id="xss2" src=x>' };
+  try {
+    const w = await openSettings();
+    const d = w.document;
+    (d.querySelector("[data-bk-pick]") as any).click();
+    const inp = d.getElementById("bkFile") as any;
+    Object.defineProperty(inp, "files", { value: [new w.File([JSON.stringify({ format: "herdr-export", version: 1, files: {} })], "x.json")] });
+    inp.onchange();
+    await tick(150);
+    expect(d.getElementById("xss1")).toBeNull();
+    expect(d.getElementById("xss2")).toBeNull();
+    expect(d.getElementById("bkGroup")!.textContent).toContain("0 Dateien");
+    await w.happyDOM.abort(); w.close();
+  } finally { bkCheckOverride = null; }
+});
+
+test("QR-Code der Authenticator-App: SVG mit Skript oder Ereignis-Attribut wird verworfen", async () => {
+  SEC.local = true; SEC.state = { configured: true, totp: false, passkeys: [] };
+  totpSvg = '<svg id="qr" onload="alert(1)"></svg>';
+  try {
+    const w = await openSettings();
+    await tick(150);
+    const d = w.document;
+    (d.querySelector("[data-sec-totp]") as any).click();
+    await tick(100);
+    expect(d.getElementById("qr")).toBeNull();
+    expect(d.querySelector(".secret")!.textContent).toBe("JBSW Y3DP EHPK 3PXP");
+    await w.happyDOM.abort(); w.close();
+  } finally { SEC.local = false; totpSvg = '<svg id="qr"></svg>'; }
+});
+
+test("PR-Link nur mit http(s)-Adresse", async () => {
+  const keep = GIT.pr.url;
+  GIT.pr.url = "javascript:alert(1)";
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    const row = d.querySelector(".prrow")!;
+    expect(row.tagName).toBe("DIV");
+    expect(row.getAttribute("href")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { GIT.pr.url = keep; }
+});
+
+test("WebSocket: Neuversuch und Rückkehr in die App öffnen nur eine Verbindung", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.count = 0;
+  FakeWS.last!.close();
+  // Rückkehr in die App vor dem geplanten Neuversuch
+  d.dispatchEvent(new w.Event("visibilitychange"));
+  await tick(30);
+  expect(FakeWS.count).toBe(1);
+  const cur = FakeWS.last!;
+  await tick(1200);
+  expect(FakeWS.count).toBe(1);
+  expect(FakeWS.last).toBe(cur);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Neu verbunden: offener Chat und Zeitleiste werden nachgeladen", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  calls.length = 0;
+  FakeWS.last!.close();
+  await tick(1150);
+  expect(calls.some(c => c.p === "/api/agents/w1:p2/feed")).toBe(true);
+  expect(calls.some(c => c.p === "/api/activity")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
+// ---------- Senden ----------
+test("Senden: Doppeltipp schickt einmal, Weitergetipptes bleibt, Fehler bringt den Text zurück", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  promptDelay = 150;
+  try {
+    ta.value = "Eins";
+    calls.length = 0;
+    (d.querySelector("[data-send]") as any).click();
+    (d.querySelector("[data-send]") as any).click();
+    await tick(20);
+    // Feld ist sofort leer, Tippen während der Anfrage
+    expect(ta.value).toBe("");
+    ta.value = "Zwei";
+    await tick(250);
+    expect(calls.filter(c => c.p === "/api/agents/w1:p2/prompt").length).toBe(1);
+    expect(ta.value).toBe("Zwei");
+  } finally { promptDelay = 0; }
+  blockSend = true;
+  try {
+    ta.value = "Drei";
+    (d.querySelector("[data-send]") as any).click();
+    await tick(150);
+    expect(ta.value).toBe("Drei");
+  } finally { blockSend = false; }
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Senden während eines Uploads geht an den Agent, der beim Tippen offen war", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  ta.value = "";
+  uploadDelay = 200;
+  try {
+    const inp = d.getElementById("photoInput") as any;
+    const file = new (w as any).File([new Uint8Array([1, 2, 3])], "plan.pdf", { type: "application/pdf" });
+    Object.defineProperty(inp, "files", { value: [file], configurable: true });
+    inp.dispatchEvent(new (w as any).Event("change", { bubbles: true }));
+    ta.value += "für B"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
+    calls.length = 0;
+    (d.querySelector("[data-send]") as any).click();
+    await tick(30);
+    // Wechsel zum anderen Agent, dort steht schon ein Entwurf
+    (d.querySelector('#listBody [data-agent="w1:p1"]') as any).click();
+    await tick(60);
+    const ta2 = d.getElementById("msg") as any;
+    ta2.value = "Entwurf A"; ta2.dispatchEvent(new w.Event("input", { bubbles: true }));
+    await tick(300);
+    const sent = calls.filter(c => c.p.endsWith("/prompt"));
+    expect(sent.length).toBe(1);
+    expect(sent[0].p).toBe("/api/agents/w1:p2/prompt");
+    expect(sent[0].body.text).toContain("für B");
+    expect(sent[0].body.text).toContain("Rechnung_März.pdf");
+    expect((d.getElementById("msg") as any).value).toBe("Entwurf A");
+  } finally { uploadDelay = 0; }
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Kommentieren am Diff hängt an den Entwurf an", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  ta.value = "Vorher"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(150);
+  const b = d.querySelector("[data-comment]") as any;
+  b.click();
+  await tick(30);
+  const v = (d.getElementById("msg") as any).value;
+  expect(v.startsWith("Vorher\n\nZu ")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Terminal: mehrfaches Umschalten startet keine weiteren Abfrageschleifen", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  for (let i = 0; i < 4; i++) { (d.querySelector('[data-view="term"]') as any).click(); await tick(2); }
+  calls.length = 0;
+  await tick(2100);
+  const n = calls.filter(c => c.p === "/api/panes/w1:p2/screen").length;
+  expect(n).toBeGreaterThan(0);
+  expect(n).toBeLessThanOrEqual(3);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Live-Update im Chat: aufgeklappte Schritte bleiben offen, Fokus bleibt auf dem Knopf", async () => {
+  quickFeed = [{ t: "user", v: "a" }, { t: "tool", k: "Bash", a: "x", s: "ok" }, { t: "tool", k: "Bash", a: "y", s: "ok" }, { t: "text", v: "Zwischenstand" }, { t: "user", v: "b" }];
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(150);
+    const det = d.querySelector("details.work") as any;
+    expect(det.open).toBe(false);
+    (det.querySelector("summary") as any).click();
+    det.open = true;
+    const q = d.querySelector("[data-quote]") as any;
+    q.focus();
+    quickFeed = [...quickFeed, { t: "text", v: "Neu" }];
+    FakeWS.last!.push({ type: "feed", pane: "w1:p2" });
+    await tick(150);
+    expect(d.querySelector(".feed")!.textContent).toContain("Neu");
+    expect((d.querySelector("details.work") as any).open).toBe(true);
+    expect((d.activeElement as any).dataset.quote).toBe(q.dataset.quote);
+    await w.happyDOM.abort(); w.close();
+  } finally { quickFeed = null; }
+});
+
+test("Einstellungen: Neuzeichnen anderer Gruppen lässt ungespeicherte Eingaben und Fokus stehen", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  await tick(150);
+  const k = d.getElementById("tKey") as any;
+  k.focus(); k.value = "sk-ungespeichert";
+  const m = d.getElementById("vModel") as any;
+  m.value = "mein-modell";
+  // Speicherdauer ändern zeichnet alle Gruppen neu
+  (d.querySelector('[data-store-days="7"]') as any).click();
+  await tick(100);
+  expect((d.getElementById("tKey") as any).value).toBe("sk-ungespeichert");
+  expect((d.getElementById("vModel") as any).value).toBe("mein-modell");
+  expect(d.activeElement && (d.activeElement as any).id).toBe("tKey");
+  // Speichern der Gruppe zeigt wieder den Stand vom Server
+  (d.querySelector("[data-tsave]") as any).click();
+  await tick(100);
+  expect((d.getElementById("tKey") as any).value).toBe("");
+  expect((d.getElementById("vModel") as any).value).toBe("mein-modell");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Listenkarten: keine Knöpfe im Knopf, Nadel und Freigabe sind echte Knöpfe, Fokus bleibt beim Neuzeichnen", async () => {
+  const w = await boot();
+  const d = w.document;
+  expect(d.querySelectorAll("#listBody button button, #listBody button [role=button]").length).toBe(0);
+  expect(d.querySelector("#listBody [data-pin-agent]")!.tagName).toBe("BUTTON");
+  expect(d.querySelector("#listBody [data-approve]")!.tagName).toBe("BUTTON");
+  const pin = d.querySelector('#listBody [data-pin-agent="w1:p2"]') as any;
+  pin.focus();
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => ({ ...a, lastActive: Date.now() })) } });
+  await tick(30);
+  expect((d.activeElement as any).getAttribute("data-pin-agent")).toBe("w1:p2");
+  expect(d.activeElement).not.toBe(pin);
+  await w.happyDOM.abort(); w.close();
+});
+
+// ---------- Dialoge ----------
+const keyDown = (w: any, el: any, k: string, shift = false) => el.dispatchEvent(new w.KeyboardEvent("keydown", { key: k, shiftKey: shift, bubbles: true, cancelable: true }));
+test("Sheets: Fokus hinein, Hintergrund inert, Escape schließt und gibt den Fokus zurück", async () => {
+  const w = await boot();
+  const d = w.document;
+  const fab = d.querySelector(".fab") as any;
+  fab.focus();
+  fab.click();
+  await tick(80);
+  const dlg = d.querySelector('#sheetHost [role="dialog"]') as any;
+  expect(dlg.getAttribute("aria-modal")).toBe("true");
+  expect(d.getElementById("sheetHost")!.contains(d.activeElement)).toBe(true);
+  expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(true);
+  expect(d.querySelector(".tabbar")!.hasAttribute("inert")).toBe(true);
+  expect(d.getElementById("toast")!.hasAttribute("inert")).toBe(false);
+  // Tab aus dem letzten Element springt zum ersten
+  const f = [...dlg.querySelectorAll("button:not([disabled]), select, textarea, input")] as any[];
+  f[f.length - 1].focus();
+  keyDown(w, f[f.length - 1], "Tab");
+  expect(dlg.contains(d.activeElement)).toBe(true);
+  keyDown(w, d.activeElement, "Escape");
+  await tick(20);
+  expect(d.getElementById("sheetHost")!.innerHTML).toBe("");
+  expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(false);
+  expect(d.activeElement).toBe(fab);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Lightbox hat einen echten Schließen-Knopf", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-img]") as any).click();
+  const b = d.querySelector(".lightbox button.lbx") as any;
+  expect(b).not.toBeNull();
+  expect(b.getAttribute("aria-label")).toBe("Schließen");
+  b.click();
+  await tick(10);
+  expect(d.querySelector(".lightbox")).toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Einrichtungsassistent: App dahinter inert, Escape heißt später, Fokus bleibt bei Abfragen", async () => {
+  setupReset(true);
+  try {
+    const w = await boot();
+    const d = w.document;
+    await tick(100);
+    const wiz = () => d.querySelector(".setupwiz") as any;
+    expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(true);
+    // Shift+Tab von der Überschrift bleibt im Assistenten
+    keyDown(w, d.activeElement, "Tab", true);
+    expect(wiz().contains(d.activeElement)).toBe(true);
+    (wiz().querySelector("[data-setup-next]") as any).click();
+    await tick();
+    (wiz().querySelector("[data-setup-skip]") as any).click();
+    await tick();
+    SETUP.next.codex = { state: "waiting", url: "https://auth.openai.com/codex/device", code: "HPIL-UOYJZ" };
+    (wiz().querySelector("[data-login-start]") as any).click();
+    await tick(80);
+    const cp = wiz().querySelector("[data-login-copy]") as any;
+    cp.focus();
+    const live = wiz().querySelector(".sw-stage");
+    SETUP.next.codex = { state: "waiting", url: "https://auth.openai.com/codex/device", code: "ABCD-EFGH" };
+    await tick(120);
+    expect(wiz().querySelector("[data-login-codebox]")!.textContent).toContain("ABCD-EFGH");
+    expect((d.activeElement as any).hasAttribute("data-login-copy")).toBe(true);
+    expect(wiz().querySelector(".sw-stage")).toBe(live);
+    calls.length = 0;
+    keyDown(w, d.activeElement, "Escape");
+    await tick(30);
+    expect(wiz()).toBeNull();
+    expect(calls.some(c => c.p === "/api/setup/done")).toBe(true);
+    expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(false);
+    await w.happyDOM.abort(); w.close();
+  } finally { SETUP = null; }
+});
+
+test("Auftrags-Editor: Tippen auf Zeitplan springt nicht nach oben, Speichern nur einmal", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-job-new]") as any).click();
+  await tick(150);
+  const sheet = d.querySelector("#sheetHost .sheet.jedit") as any;
+  sheet.scrollTop = 200;
+  (d.querySelector('[data-jkind="weekly"]') as any).click();
+  await tick(20);
+  expect(d.querySelector("#sheetHost .sheet.jedit")).toBe(sheet);
+  expect(sheet.scrollTop).toBe(200);
+  expect(d.querySelector("[data-jday]")).not.toBeNull();
+  (d.getElementById("jName") as any).value = "Test";
+  (d.getElementById("jPrompt") as any).value = "Tu was";
+  calls.length = 0;
+  (d.querySelector("[data-jsave]") as any).click();
+  (d.querySelector("[data-jsave]") as any).click();
+  await tick(100);
+  expect(calls.filter(c => c.m === "POST" && c.p === "/api/jobs").length).toBe(1);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Englisch: Inhalte bleiben unberührt, App-Texte darin werden übersetzt, Zahlen nach Sprache", async () => {
+  LANG = "en";
+  try {
+    const w = await boot();
+    const d = w.document, I = (w as any).I18N;
+    const box = d.createElement("div");
+    box.innerHTML = '<div class="msg-text">Speichern und Abbrechen</div>' +
+      '<div class="codewrap"><pre class="codeblock"><code>Kopieren</code></pre><div class="cbtns" data-i18n><button title="Kopieren">Kopieren</button></div></div>' +
+      '<div class="jprompt" data-noi18n>Bitte Speichern drücken</div><div class="hint">Speichern</div>';
+    d.body.appendChild(box);
+    I.apply(box);
+    expect(box.querySelector(".msg-text")!.textContent).toBe("Speichern und Abbrechen");
+    expect(box.querySelector("code")!.textContent).toBe("Kopieren");
+    expect(box.querySelector(".cbtns button")!.textContent).toBe("Copy");
+    expect(box.querySelector(".cbtns button")!.getAttribute("title")).toBe("Copy");
+    expect(box.querySelector(".jprompt")!.textContent).toBe("Bitte Speichern drücken");
+    expect(box.querySelector(".hint")!.textContent).toBe("Save");
+    expect(I.t("Frage {n} von {m}", { n: 2, m: 3 })).toBe("Question 2 of 3");
+    expect(I.pl(1, "{n} Datei", "{n} Dateien")).toBe("1 file");
+    expect(I.t("{n} Tokens", { n: 12345 })).toBe("12,345 tokens");
+    expect((w as any).HerdrUI.usd(1.5)).toBe("$1.50");
+    // Keine Schlüssel mehr, die JS-Quelltext sind
+    expect(Object.keys((w as any).I18N_EN).filter(k => k.includes("' + ")).length).toBe(0);
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
+});
+
+test("Deutsch: Zahlen und Kosten mit Komma", async () => {
+  const w = await boot();
+  const I = (w as any).I18N;
+  expect(I.t("{n} Tokens", { n: 12345 })).toBe("12.345 Tokens");
+  expect((w as any).HerdrUI.usd(1.5)).toBe("1,50 $");
+  expect(I.pl(3, "{n} Datei", "{n} Dateien")).toBe("3 Dateien");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Service Worker: ohne Server eine kleine Offline-Seite, API und Vorschau bleiben unberührt", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  const h: Record<string, any> = {};
+  const self: any = { addEventListener: (t: string, f: any) => { h[t] = f; }, navigator: { language: "de-DE" }, skipWaiting() {}, clients: { claim() {} } };
+  const fetchFail = () => Promise.reject(new TypeError("offline"));
+  new Function("self", "fetch", "Response", "URL", src)(self, fetchFail, Response, URL);
+  const run = (url: string, mode = "navigate", method = "GET") => {
+    let got: any = null;
+    h.fetch({ request: { url, mode, method }, respondWith: (p: any) => { got = p; } });
+    return got;
+  };
+  const r = await run("https://x.test/");
+  expect(r.status).toBe(503);
+  const html = await r.text();
+  expect(html).toContain("Keine Verbindung");
+  expect(html).toContain("location.reload()");
+  expect(run("https://x.test/api/state")).toBeNull();
+  expect(run("https://x.test/preview/3000/")).toBeNull();
+  expect(run("https://x.test/app.js", "no-cors")).toBeNull();
+  expect(run("https://x.test/", "navigate", "POST")).toBeNull();
+});
+
+test("Login: zweimal Enter schickt nur einen Versuch", async () => {
+  const w = new Window({ url: "http://127.0.0.1/login", settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
+  const html = (await Bun.file(join(WEB, "login.html")).text()).replace(/<script[^>]*><\/script>/g, "").replace(/<link[^>]*>/g, "");
+  w.document.write(html);
+  w.localStorage.setItem("herdr-lang", "de");
+  let n = 0, release: any = null;
+  (w as any).fetch = (p: string) => {
+    if (p === "/api/auth/login") { n++; return new Promise(r => { release = () => r({ ok: false, status: 401, json: async () => ({ error: "Falsches Passwort" }) }); }); }
+    return Promise.resolve({ ok: true, json: async () => ({}) });
+  };
+  for (const f of ["lang-en.js", "i18n.js", "login.js"]) (w as any).eval(await Bun.file(join(WEB, f)).text());
+  const d = w.document;
+  (d.getElementById("pw") as any).value = "x";
+  const form = d.getElementById("pwForm")!;
+  form.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  form.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(10);
+  expect(n).toBe(1);
+  expect((d.querySelector("#pwForm button") as any).disabled).toBe(true);
+  release();
+  await tick(10);
+  expect(d.getElementById("err")!.textContent).toBe("Falsches Passwort");
+  expect((d.querySelector("#pwForm button") as any).disabled).toBe(false);
+  form.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(10);
+  expect(n).toBe(2);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Schriften liegen bei der App: jede Datei aus app.css existiert, keine Anfrage an Google", async () => {
+  const css = await Bun.file(join(WEB, "app.css")).text();
+  const urls = [...css.matchAll(/url\("(\/fonts\/[^"]+)"\)/g)].map(m => m[1]);
+  expect(urls.length).toBe(12);
+  for (const u of urls) expect(await Bun.file(join(WEB, u)).exists()).toBe(true);
+  expect(/font-display: swap/.test(css)).toBe(true);
+  expect(await Bun.file(join(WEB, "fonts/OFL.txt")).exists()).toBe(true);
+  for (const page of ["index.html", "login.html"]) expect(await Bun.file(join(WEB, page)).text()).not.toMatch(/googleapis|gstatic/);
+});
+
+test("Ordner-Vertrauen selbst bestätigen: Schalter in den Einstellungen, PUT schickt autoTrust", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  await tick(100);
+  const sw = d.querySelector('[data-sw="autoTrust"]') as any;
+  expect(sw).not.toBeNull();
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(d.getElementById("trustGroup")!.textContent).toContain("Diesem Ordner vertrauen?");
+  calls.length = 0;
+  sw.click();
+  await tick(30);
+  expect(sw.getAttribute("aria-checked")).toBe("true");
+  const put = calls.find(c => c.p === "/api/settings" && c.m === "PUT")!;
+  expect(put.body.autoTrust).toBe(true);
+  expect(put.body.notify).toEqual({ blocked: true, done: true, working: false });
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Englisch: Vertrauens-Karte in Liste und Chat mit übersetzten Knöpfen, Ordner bleibt", async () => {
+  const a = STATE.agents[0] as any, old = a.dialog, os = a.status;
+  a.dialog = { hash: "trust000000000000", kind: "trust", title: "", question: "Diesem Ordner vertrauen?", detail: "/home/alex/src/neu", options: ["No, exit", "Yes, I trust this folder"], descs: ["", ""], freeText: null, cursor: 1 };
+  a.status = "blocked";
+  LANG = "en";
+  try {
+    const w = await boot();
+    const d = w.document, I = (w as any).I18N;
+    await tick(80);
+    I.apply();
+    const lb = d.querySelector('.card[data-card="w1:p1"] .ask button') as any;
+    expect(lb.textContent).toBe("Trust this folder?");
+    expect(d.querySelector('.card[data-card="w1:p1"] .ask code')!.textContent).toBe("/home/alex/src/neu");
+    lb.click();
+    await tick(120);
+    I.apply();
+    const card = d.querySelector(".feed .perm.trust") as any;
+    expect(card.querySelector(".q")!.textContent).toContain("Trust this folder?");
+    expect([...card.querySelectorAll("button[data-opt]")].map((b: any) => b.textContent)).toEqual(["Yes, trust", "No, end it"]);
+    expect(card.querySelector("code")!.textContent).toBe("/home/alex/src/neu");
+    await w.happyDOM.abort(); w.close();
+  } finally { a.dialog = old; a.status = os; LANG = "de"; }
 });

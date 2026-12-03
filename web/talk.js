@@ -71,13 +71,14 @@
     function browserSay(text, g) {
       if (!("speechSynthesis" in window)) { playing = false; next(); return; }
       const u = new SpeechSynthesisUtterance(text); u.lang = I18N.locale(); u.rate = 1.08;
+      const v = U().voice && U().voice(); if (v) u.voice = v;
       u.onstart = () => { if (g === gen) audible = true; };
       u.onend = u.onerror = () => { audible = false; if (g === gen) { playing = false; next(); } };
       speechSynthesis.speak(u);
     }
     return {
       say(text) { queue.push({ text, clip: browserVoice ? Promise.resolve(null) : fetchClip(text) }); next(); },
-      stop() { gen++; queue = []; playing = false; audible = false; try { audio.pause(); } catch (_) {} if ("speechSynthesis" in window) speechSynthesis.cancel(); },
+      stop() { gen++; queue = []; playing = false; audible = false; try { audio.pause(); if (String(audio.src).startsWith("blob:")) URL.revokeObjectURL(audio.src); } catch (_) {} if ("speechSynthesis" in window) speechSynthesis.cancel(); },
       get busy() { return playing || queue.length > 0; },
       // Kommt gerade wirklich Ton aus dem Lautsprecher (nicht nur: der nächste Satz wird noch geladen)?
       get audible() { return audible; },
@@ -94,8 +95,9 @@
   }
   function log(who, text, cls) {
     const el = $(".talk .tlog"); if (!el) return null;
-    const d = document.createElement("div"); d.className = "tline " + (cls || who);
-    d.innerHTML = (who === "you" ? "<b>Du</b> " : who === "ai" ? "<b>" + U().esc(aiWho()) + "</b> " : "") + U().esc(text);
+    // Gesprochenes und Antworten sind Inhalt; App-Texte kommen schon übersetzt aus t()
+    const d = document.createElement("div"); d.className = "tline " + (cls || who); d.setAttribute("data-noi18n", "");
+    d.innerHTML = (who === "you" ? "<b>" + U().esc(I18N.t("Du")) + "</b> " : who === "ai" ? "<b>" + U().esc(aiWho()) + "</b> " : "") + U().esc(text);
     el.appendChild(d); el.scrollTop = el.scrollHeight;
     return d;
   }
@@ -104,8 +106,9 @@
     if (T) close();
     const host = document.createElement("div");
     host.className = "talk"; host.dataset.state = "connecting";
-    host.innerHTML = '<div class="talkhead gutter"><div class="t"><b>' + U().esc(a.project) + '</b><small>Live-Gespräch · ' + U().esc(a.title || "") + '</small></div><button type="button" class="iconbtn" data-talk-close aria-label="Beenden">✕</button></div>' +
-      '<div class="orbwrap"><div class="orb"><i></i><i></i><i></i></div><div class="tstatus">Verbinde …</div></div>' +
+    host.setAttribute("role", "dialog"); host.setAttribute("aria-modal", "true"); host.setAttribute("aria-labelledby", "talkTitle");
+    host.innerHTML = '<div class="talkhead gutter"><div class="t"><b id="talkTitle" data-noi18n>' + U().esc(a.project) + '</b><small>' + U().esc(I18N.t("Live-Gespräch")) + ' · <span data-noi18n>' + U().esc(a.title || "") + '</span></small></div><button type="button" class="iconbtn" data-talk-close aria-label="Beenden">✕</button></div>' +
+      '<div class="orbwrap"><div class="orb"><i></i><i></i><i></i></div><div class="tstatus" role="status" aria-live="polite">Verbinde …</div></div>' +
       '<div class="tlog gutter" aria-live="polite"></div>' +
       '<div class="tbtns"><button type="button" class="round tmute" data-talk-mute aria-label="Mikrofon stumm" title="Mikrofon stumm"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>' +
       '<button type="button" class="round tskip" data-talk-skip aria-label="Antwort abbrechen" title="Antwort abbrechen"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>' +
@@ -113,13 +116,15 @@
     document.getElementById("app").appendChild(host);
     T = { agent: a.id, status: a.status, state: "connecting", muted: false, ctl: null, turn: 0, pendingDone: false, buf: [], pre: [] };
     const t = T;
+    // Dialog: Fokus hinein, Hintergrund inert, beim Schließen Fokus zurück
+    t.release = U().modal ? U().modal(host, close) : null;
     // Im Tippen: Ton freischalten (iOS) und Audio vorbereiten
     t.speaker = Speaker(() => { if (!t.ctl) t.cur = null; if (T === t && t.state === "speaking" && !t.ctl) setState(t.muted ? "muted" : "listening"); maybeDone(); });
     let ctx;
     try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) {}
     if (!ctx || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { setState("error", "Dieser Browser kann kein Mikrofon"); return; }
     t.ctx = ctx; ctx.resume && ctx.resume();
-    try { if (navigator.wakeLock) t.lock = await navigator.wakeLock.request("screen"); } catch (_) {}
+    await lockScreen(t);
     try {
       t.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (e) { setState("error", "Kein Zugriff aufs Mikrofon"); return; }
@@ -264,7 +269,7 @@
             for (const s of ss) { t.speaker.say(s); setState("speaking"); }
             if (!full && e.text) { line = log("ai", e.text); t.speaker.say(e.text); setState("speaking"); }
           } else if (e.t === "handoff") {
-            log("sys", "→ An den Agent: " + e.v, "handoff");
+            log("sys", I18N.t("→ An den Agent: {text}", { text: e.v }), "handoff");
           } else if (e.t === "error") {
             log("sys", e.v, "err");
           }
@@ -289,9 +294,16 @@
     const t = T; if (!t) return;
     const a = (s.agents || []).find(x => x.id === t.agent);
     if (!a) return;
-    if (t.status === "working" && a.status !== "working") { t.pendingDone = true; log("sys", a.status === "blocked" ? "Der Agent wartet auf eine Freigabe." : "Der Agent ist fertig.", "info"); maybeDone(); }
+    if (t.status === "working" && a.status !== "working") { t.pendingDone = true; log("sys", I18N.t(a.status === "blocked" ? "Der Agent wartet auf eine Freigabe." : "Der Agent ist fertig."), "info"); maybeDone(); }
     t.status = a.status;
   }
+
+  // Bildschirm wach halten; das System gibt die Sperre beim Wechsel in den Hintergrund frei, beim Zurückkommen neu holen
+  async function lockScreen(t) {
+    if (!navigator.wakeLock || T !== t) return;
+    try { const l = await navigator.wakeLock.request("screen"); if (T === t) t.lock = l; else l.release().catch(() => {}); } catch (_) {}
+  }
+  document.addEventListener("visibilitychange", () => { if (T && document.visibilityState === "visible" && (!T.lock || T.lock.released)) lockScreen(T); });
 
   function close() {
     const t = T; if (!t) return;
@@ -303,6 +315,7 @@
     if (t.ctx) t.ctx.close().catch(() => {});
     if (t.lock) t.lock.release().catch(() => {});
     const el = $(".talk"); if (el) el.remove();
+    if (t.release) t.release();
   }
 
   // Probehören in den Einstellungen
