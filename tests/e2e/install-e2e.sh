@@ -129,7 +129,9 @@ IDEM_FILES=("$HOME/.config/systemd/user/$UNIT" "$F" "$HOME/.claude/CLAUDE.md" "$
   "$HOME/.codex/AGENTS.md" "$HOME/.codex/config.toml" "$HOME/.config/opencode/AGENTS.md" "$HOME/.config/opencode/opencode.json")
 sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null; }
 before=$(sum)
+cp "$STATE/install.conf" "$STATE/install.conf.vorher"
 bash "$APP/install.sh" --yes >/dev/null
+diff "$STATE/install.conf.vorher" "$STATE/install.conf" | sed 's/^/    conf: /' || true
 after=$(sum)
 [ "$before" = "$after" ] || { echo "  geändert:"; diff <(echo "$before") <(echo "$after") | sed 's/^/    /' || true; }
 check "Dateien unverändert" test "$before" = "$after"
