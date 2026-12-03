@@ -20,7 +20,7 @@ import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
 import { loadConfig, ConfigError } from "./config.ts";
-import { imagePath } from "./images.ts";
+import { imagePath, imageName } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spawn } from "./jobs.ts";
@@ -774,7 +774,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (f.size > MAX_IMG) return fail(413, "Bild ist größer als 25 MB");
     mkdirSync(IMG_DIR, { recursive: true });
     const ext = f.type.split("/")[1].replace("jpeg", "jpg");
-    const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`);
+    const path = join(IMG_DIR, imageName(ext));
     await Bun.write(path, f);
     return json({ path });
   }
@@ -1350,7 +1350,7 @@ export const server = Bun.serve({
         const name = (f as any).name || "datei";
         if (/^image\/(png|jpeg|gif|webp|heic|heif)$/.test(f.type) && f.size <= MAX_IMG) {
           mkdirSync(IMG_DIR, { recursive: true });
-          const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}-${files.length}.${f.type.split("/")[1].replace("jpeg", "jpg")}`);
+          const path = join(IMG_DIR, imageName(f.type.split("/")[1].replace("jpeg", "jpg")));
           await Bun.write(path, f); files.push({ path, name, img: true });
         } else files.push({ path: await saveUpload(UPLOAD_DIR, f as any), name, img: false });
       }
