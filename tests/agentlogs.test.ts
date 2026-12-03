@@ -145,6 +145,11 @@ test("Codex ohne Hook: neueste Sitzung im selben Ordner nach Prozessstart, fremd
   expect(guessCodexSession(start, "/w/p", new Set(), home, now)).toBe(D);
   expect(guessCodexSession(start, "/w/p", new Set([D]), home, now)).toBe(B);
   expect(guessCodexSession(start, "/w/leer", new Set(), home, now)).toBeNull();
+  // Zwei Fenster im selben Ordner: der Fenstertitel ("Name | Ordner") entscheidet über den Namen aus session_index.jsonl
+  writeFileSync(join(home, "session_index.jsonl"), [L({ id: B, thread_name: "Tests reparieren" }), L({ id: D, thread_name: "Readme schreiben" })].join("\n") + "\n");
+  expect(guessCodexSession(start, "/w/p", new Set(), home, now, "Tests reparieren | p")).toBe(B);
+  expect(guessCodexSession(start, "/w/p", new Set(), home, now, "Readme schreiben | p")).toBe(D);
+  expect(guessCodexSession(start, "/w/p", new Set(), home, now, "Unbekannt | p")).toBe(D);
 });
 
 test("Codex-Abo: neueste rate_limits, nach Fensterlänge zugeordnet, abgelaufene Fenster weg", () => {

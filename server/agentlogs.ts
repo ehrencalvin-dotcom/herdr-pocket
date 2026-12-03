@@ -339,10 +339,23 @@ function rolloutHead(f: string): { cwd: string; at: number } | null {
     const r = { cwd: JSON.parse('"' + cwd + '"'), at }; heads.set(f, r); return r;
   } catch { return null; }
 }
-export function guessCodexSession(procStart: number, cwd: string, taken: Set<string>, home = codexHome(), now = Date.now()): string | null {
+// Codex benennt jede Unterhaltung (session_index.jsonl) und setzt den Namen als Fenstertitel ("Name | Ordner").
+// Passt der Titel des Fensters zu genau einem Namen, ist die Zuordnung eindeutig; sonst die neueste Sitzung.
+let names: { mtime: number; map: Map<string, string> } | null = null;
+export function codexThreadNames(home = codexHome()): Map<string, string> {
+  const f = join(home, "session_index.jsonl");
+  let mtime = 0; try { mtime = statSync(f).mtimeMs; } catch { return new Map(); }
+  if (names && names.mtime === mtime) return names.map;
+  const map = new Map<string, string>();
+  try { for (const l of readFileSync(f, "utf8").split("\n")) { try { const o = JSON.parse(l); if (o.id && o.thread_name) map.set(o.id, String(o.thread_name)); } catch {} } } catch {}
+  names = { mtime, map };
+  return map;
+}
+export function guessCodexSession(procStart: number, cwd: string, taken: Set<string>, home = codexHome(), now = Date.now(), title = ""): string | null {
   if (!procStart || !cwd) return null;
   const root = join(home, "sessions");
   let best: { sid: string; at: number } | null = null;
+  const cands: string[] = [];
   // Tagesordner vom Prozessstart bis heute (UTC und Ortszeit können sich um einen Tag unterscheiden)
   for (let d = procStart - 86400_000; d <= now + 86400_000; d += 86400_000) {
     const x = new Date(d), dir = join(root, String(x.getFullYear()), String(x.getMonth() + 1).padStart(2, "0"), String(x.getDate()).padStart(2, "0"));
@@ -352,20 +365,27 @@ export function guessCodexSession(procStart: number, cwd: string, taken: Set<str
       if (!sid || taken.has(sid)) continue;
       const h = rolloutHead(join(dir, f));
       if (!h || h.cwd !== cwd || h.at < procStart - 5000) continue;
+      cands.push(sid);
       if (!best || h.at > best.at) best = { sid, at: h.at };
     }
+  }
+  const name = title.split(" | ")[0].trim();
+  if (name && cands.length > 1) {
+    const nm = codexThreadNames(home);
+    const hit = cands.filter(c => nm.get(c) === name);
+    if (hit.length === 1) return hit[0];
   }
   return best?.sid ?? null;
 }
 // Für den Poller: höchstens alle 5 s je Fenster nachsehen
 const guessAt = new Map<string, { at: number; sid: string | null }>();
-export function codexSessionFallback(a: { id: string; kind: string; cwd: string }, all: { id: string; sessionId: string | null }[], now = Date.now()): string | null {
+export function codexSessionFallback(a: { id: string; kind: string; cwd: string; title?: string }, all: { id: string; sessionId: string | null }[], now = Date.now()): string | null {
   if (a.kind !== "codex") return null;
   const c = guessAt.get(a.id);
   if (c && now - c.at < 5000) return c.sid;
   const p = codexProcs().find(x => x.pane === a.id);
   const taken = new Set(all.filter(x => x.id !== a.id && x.sessionId).map(x => x.sessionId!));
-  const sid = p ? guessCodexSession(p.start, a.cwd, taken, codexHome(), now) : null;
+  const sid = p ? guessCodexSession(p.start, a.cwd, taken, codexHome(), now, a.title || "") : null;
   guessAt.set(a.id, { at: now, sid });
   return sid;
 }
