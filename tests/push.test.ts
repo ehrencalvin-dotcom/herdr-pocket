@@ -54,3 +54,23 @@ test("Push auf Englisch: nur der feste Teil wird übersetzt, der Projektname ble
   expect(p.body).toBe("Approval needed");
   expect(pushPayload({ id: "w1:p1", project: "x" } as any, "done", "de").title).toBe("x ist fertig");
 });
+
+test("pushPayload: Freigabe mit Befehl und Knöpfen, wenn gewünscht", async () => {
+  const { pushPayload } = await import("../server/push.ts");
+  const d = { hash: "h1", kind: "permission", detail: "npm test " + "x".repeat(300) } as any;
+  const p = pushPayload({ id: "w1:p1", project: "app" } as any, "blocked", "de", d, true);
+  expect(p.hash).toBe("h1");
+  expect(p.actions).toBe(true);
+  expect(p.body.startsWith("npm test")).toBe(true);
+  expect(p.body.length).toBeLessThanOrEqual(160);
+});
+
+test("pushPayload: ohne Befehl in der Mitteilung keine Knöpfe (nicht blind freigeben), Fragen nie mit Knöpfen", async () => {
+  const { pushPayload } = await import("../server/push.ts");
+  const d = { hash: "h1", kind: "permission", detail: "rm -rf geheim" } as any;
+  const p = pushPayload({ id: "w1:p1", project: "app" } as any, "blocked", "de", d, false);
+  expect(p.actions).toBeFalsy();
+  expect(JSON.stringify(p)).not.toContain("geheim");
+  const q = pushPayload({ id: "w1:p1", project: "app" } as any, "blocked", "de", { hash: "h2", kind: "question", detail: "Welche Farbe?" } as any, true);
+  expect(q.actions).toBeFalsy();
+});

@@ -1,6 +1,6 @@
 // herdr App: HTTP-API, WebSocket und statische Dateien.
 import { DialogWatch } from "./dialogwatch.ts";
-import { usageView } from "./usage.ts";
+import { usageView, limitAlerts } from "./usage.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
 import { versionPage } from "./assets.ts";
@@ -476,7 +476,7 @@ const lastMtime = new Map<string, number>();
 const lastSid = new Map<string, string>();
 setInterval(() => {
   const um = (() => { try { return statSync(join(STATE_DIR, "usage.json")).mtimeMs; } catch { return 0; } })();
-  if (um !== usageMtime) { usageMtime = um; scheduleState(); }
+  if (um !== usageMtime) { usageMtime = um; scheduleState(); usageAlerts(); }
   // Codex-Abo: steht in der neuesten Verlaufsdatei, bei Änderung neu senden
   if ((FEATURES.kinds || []).includes("codex")) { const cu = JSON.stringify(codexUsage()); if (cu !== codexUsageKey) { codexUsageKey = cu; scheduleState(); } }
   const tm = tipMtimeNow();
@@ -1283,7 +1283,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail !== false }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
     setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }
@@ -1402,12 +1402,29 @@ export const server = Bun.serve({
   },
 });
 
+// Abo fast aufgebraucht (80 und 95 Prozent): einmal je Fenster eine Push-Nachricht, gemerkt in usage-alerts.json
+function usageAlerts() {
+  if (!settings.notify.blocked) return;
+  const r = limitAlerts(usageView(readJson("usage.json", null)), readJson<string[]>("usage-alerts.json", []));
+  writeJson("usage-alerts.json", r.sent);
+  for (const al of r.alerts) {
+    const at = new Date(al.resetsAt).toLocaleTimeString(L() === "en" ? "en-GB" : "de-DE", { hour: "2-digit", minute: "2-digit", weekday: al.win === "week" ? "short" : undefined });
+    pushHub.notifyAll({ title: `${tr("Claude-Abo fast aufgebraucht", L())}: ${al.pct} %`, body: `${tr(al.win === "five" ? "5-Stunden-Fenster" : "Wochenlimit", L())}, ${tr("wird zurückgesetzt um", L())} ${at}`, pane: "" }).catch(e => console.error("Push:", e));
+  }
+}
+
 // Web Push
 const vapidKey = setupVapid(/^https:/.test(ORIGIN) ? ORIGIN : "mailto:herdr-app@localhost");
 const pushHub = new PushHub();
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date())) return;
-  pushHub.notifyAll(pushPayload(a, to, L())).catch(e => console.error("Push:", e));
+  if (to !== "blocked") { pushHub.notifyAll(pushPayload(a, to, L())).catch(e => console.error("Push:", e)); return; }
+  // Freigabe: den Dialog kurz abwarten (erscheint oft erst nach dem Statuswechsel), damit Befehl und Knöpfe mitkommen
+  void (async () => {
+    let d: Awaited<ReturnType<typeof actions.dialog>> | null = null;
+    for (let i = 0; i < 4 && !d; i++) { d = await actions.dialog(a.id).catch(() => null); if (!d) await Bun.sleep(400); }
+    await pushHub.notifyAll(pushPayload(a, to, L(), d, settings.notify.detail !== false));
+  })().catch(e => console.error("Push:", e));
 });
 extraRoutes.push(async (req, url) => {
   if (req.method === "GET" && url.pathname === "/api/push/key") return json({ key: vapidKey, subscribed: pushHub.count() });

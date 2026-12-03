@@ -3,8 +3,9 @@ import { tr, type Lang } from "./i18n.ts";
 import webpush from "web-push";
 import { readJson, writeJson, STATE_DIR, type Settings } from "./store.ts";
 import type { Status } from "./model.ts";
+import type { Dialog } from "./prompt.ts";
 
-export type Payload = { title: string; body: string; pane: string };
+export type Payload = { title: string; body: string; pane: string; hash?: string; actions?: boolean };
 type Sub = { endpoint: string; keys: { p256dh: string; auth: string } };
 type Sender = (sub: Sub, data: string) => Promise<unknown>;
 
@@ -43,9 +44,16 @@ export class PushHub {
 }
 
 const PUSH_TEXT: Record<string, string> = { blocked: "wartet auf dich", done: "ist fertig", working: "arbeitet" };
-// Nur Projekt und Status, nie Sitzungstitel oder Befehle
-export function pushPayload(a: { id: string; project: string }, to: Status, lang: Lang = "de"): Payload {
-  return { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id };
+// Projekt und Status, nie Sitzungstitel. Bei einer Freigabe auf Wunsch (Einstellung notify.detail) der Befehl, gekürzt,
+// und dann Knöpfe Erlauben/Ablehnen; ohne sichtbaren Befehl keine Knöpfe, damit niemand blind freigibt.
+export function pushPayload(a: { id: string; project: string }, to: Status, lang: Lang = "de", d?: Dialog | null, detail = false): Payload {
+  const p: Payload = { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id };
+  if (to === "blocked" && d && detail) {
+    const text = (d.detail || d.question || "").replace(/\s+/g, " ").trim();
+    if (text) p.body = text.length > 160 ? text.slice(0, 159) + "…" : text;
+    if (d.kind === "permission" && text) { p.hash = d.hash; p.actions = true; }
+  }
+  return p;
 }
 
 // VAPID-Schlüssel einmal erzeugen und behalten
