@@ -36,6 +36,8 @@ beforeAll(() => {
       const J = (d: any) => Response.json(d);
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname === "/api/update") return J(UPD);
+      if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
+      if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
       if (u.pathname === "/api/settings/features") {
         if (req.method === "PUT") { if (body && Array.isArray(body.kinds)) FEAT.features.kinds = body.kinds; for (const k of ["telegram", "answers"]) if (body && typeof body[k] === "boolean") { if (k === "answers") FEAT.answers = { state: body[k] ? "an" : "aus", agents: { claude: body[k] ? "an" : "aus", opencode: body[k] ? "an" : "aus" } }; else (FEAT.features as any)[k] = body[k]; } }
@@ -2219,6 +2221,21 @@ test("Nicht eingerichtete Bausteine sind ausgeblendet: Agents, Telegram, Browser
   } finally { st.features = was; st.browser = wb; }
 });
 
+test("Ohne Claude: Aufträge-Tab und Optimieren ausgeblendet", async () => {
+  const st = STATE as any, was = st.features;
+  st.features = { kinds: ["codex", "opencode"], localModel: "", telegram: true, mail: false, search: true, gh: true };
+  try {
+    const w = await boot();
+    const d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    expect([...d.querySelectorAll('[data-tab="jobs"]')].every((b: any) => b.hidden)).toBe(true);
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(d.querySelector("[data-optimize]")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { st.features = was; }
+});
+
 test("Einstellungen Funktionen: an- und abschalten, nicht Installiertes grau", async () => {
   const w = await openSettings();
   const d = w.document;
@@ -2293,4 +2310,23 @@ test("Zitieren: ganze Antwort oder markierter Teil landet als Zitat im Eingabefe
     expect(ta.value.length).toBeLessThan(700);
     await w.happyDOM.abort(); w.close();
   } finally { quickFeed = null; }
+});
+
+test("Fehler melden: Formular, Vorschau mit dem gesendeten Text, dann melden", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  (d.querySelector("[data-report]") as any).click();
+  (d.getElementById("rpTitle") as any).value = "Titel";
+  (d.getElementById("rpText") as any).value = "Es geht etwas nicht";
+  calls.length = 0;
+  (d.querySelector("[data-report-preview]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/report/preview")!.body).toEqual({ title: "Titel", text: "Es geht etwas nicht", diag: true });
+  expect(d.querySelector(".rp-body")!.textContent).toContain("Diagnose");
+  expect(d.querySelector("[data-report-send]")!.textContent).toBe("Jetzt melden");
+  (d.querySelector("[data-report-send]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.some(c => c.p === "/api/report" && c.m === "POST")).toBe(true);
+  expect(d.querySelector(".report")).toBeNull();
+  await w.happyDOM.abort(); w.close();
 });

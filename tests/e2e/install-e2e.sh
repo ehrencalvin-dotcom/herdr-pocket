@@ -40,11 +40,11 @@ section "Vorbereitung"
 sudo loginctl enable-linger "$(id -un)"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
 wait_for 30 systemctl --user show-environment || { echo "Benutzer-systemd startet nicht"; exit 1; }
-mkdir -p "$STATE" "$HOME/src/e2e"; chmod 700 "$STATE"
+mkdir -p "$STATE" "$HOME/projekte/e2e"; chmod 700 "$STATE"
 git config --global user.email e2e@example.com; git config --global user.name e2e
 # Claude ohne Rückfragen beim ersten Start: Einrichtung und Ordner-Vertrauen vorab bestätigt
 CL="$HOME/.claude.json"; [ -s "$CL" ] || echo '{}' > "$CL"
-jq --arg d "$HOME/src/e2e" '.hasCompletedOnboarding = true | .projects[$d].hasTrustDialogAccepted = true' "$CL" > "$CL.tmp" && mv "$CL.tmp" "$CL"
+jq --arg d "$HOME/projekte/e2e" '.hasCompletedOnboarding = true | .projects[$d].hasTrustDialogAccepted = true' "$CL" > "$CL.tmp" && mv "$CL.tmp" "$CL"
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then systemctl --user set-environment CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN"; echo "  Claude-Token für die Agents gesetzt"; fi
 cat > "$STATE/install.conf" <<EOF
 AG_CLAUDE=j
@@ -53,6 +53,7 @@ AG_OPENCODE=j
 LOCAL_MODEL='Testmodell 1B'
 ACCESS=vpn
 PORT=$PORT
+PROJECTS=~/projekte
 HOST=127.0.0.1
 ORIGIN=$BASE
 BROWSER=j
@@ -112,7 +113,7 @@ check "Einstellungen Funktionen per API" sh -c "curl -fsS -H 'X-Herdr-App: 1' $B
 section "Prüfen: Shell-Agent über die App"
 P=$(api POST /api/agents '{"project":"e2e","shell":true,"newSpace":"e2e"}' | jq -r .pane || true)
 check "Shell gestartet ($P)" test -n "$P" -a "$P" != null
-check "Shell im Zustand sichtbar" wait_for 20 sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.shells | map(.cwd) | index(\"$HOME/src/e2e\") != null'"
+check "Shell im Zustand sichtbar" wait_for 20 sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.shells | map(.cwd) | index(\"$HOME/projekte/e2e\") != null'"
 
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
   section "Prüfen: echter Claude-Agent"
@@ -124,21 +125,30 @@ else
 fi
 
 section "Wiederholung ohne Änderung (idempotent)"
-sum() { sha256sum "$HOME/.config/systemd/user/$UNIT" "$F" "$HOME/.claude/CLAUDE.md" "$HOME/.claude/settings.json" "$STATE/install.conf" 2>/dev/null | awk '{print $1}' | tr '\n' ' '; }
+IDEM_FILES=("$HOME/.config/systemd/user/$UNIT" "$F" "$HOME/.claude/CLAUDE.md" "$HOME/.claude/settings.json" "$STATE/install.conf"
+  "$HOME/.codex/AGENTS.md" "$HOME/.codex/config.toml" "$HOME/.config/opencode/AGENTS.md" "$HOME/.config/opencode/opencode.json")
+sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null; }
 before=$(sum)
 bash "$APP/install.sh" --yes >/dev/null
-check "Dateien unverändert" test "$before" = "$(sum)"
+after=$(sum)
+[ "$before" = "$after" ] || { echo "  geändert:"; diff <(echo "$before") <(echo "$after") | sed 's/^/    /'; }
+check "Dateien unverändert" test "$before" = "$after"
 check "App läuft weiter" wait_for 30 health
 
 section "Update aus der App (mit Neustart über systemd)"
 ORIG=$(mktemp -d)/origin.git
 git init -q --bare -b main "$ORIG"
+# Der CI-Checkout steht auf einem Feature-Branch oder losgelöst: für den Test auf main stellen
+git -C "$APP" checkout -q -B main
 git -C "$APP" push -q "$ORIG" HEAD:main
 git -C "$APP" remote set-url origin "$ORIG"
-TMPC=$(mktemp -d); git clone -q "$ORIG" "$TMPC/c"
+git -C "$APP" fetch -q origin && git -C "$APP" branch -q -u origin/main
+check "App-Ordner sauber vor dem Update" sh -c "[ -z \"\$(git -C '$APP' status --porcelain --untracked-files=no)\" ]"
+TMPC=$(mktemp -d); git clone -q -b main "$ORIG" "$TMPC/c"
 echo "e2e $(date -Iseconds)" > "$TMPC/c/docs/e2e-update.txt"
 git -C "$TMPC/c" add . && git -C "$TMPC/c" commit -qm "E2E: neuer Stand" && git -C "$TMPC/c" push -q origin HEAD:main
 NEW=$(git -C "$TMPC/c" rev-parse HEAD)
+api POST /api/update/check | jq -c '{branch, behind, ahead, dirty, blocker, error}' | sed 's/^/  /'
 check "Update erkannt" bash -c "api POST /api/update/check | jq -e '.available and .behind == 1 and .blocker == null'"
 PID=$(systemctl --user show -p MainPID --value "$UNIT")
 check "Update angestoßen" bash -c "api POST /api/update/apply | jq -e '.restarting'"

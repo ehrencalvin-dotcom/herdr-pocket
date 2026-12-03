@@ -43,6 +43,9 @@ import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
+import { redact, prepare, submit, ghReady, newIssueUrl, ReportError } from "./bugreport.ts";
+import { hostname, userInfo } from "os";
+import { githubRepo } from "./update.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
@@ -56,6 +59,8 @@ const ORIGIN = CFG.origin;
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
 const MAX_IMG = 25 * 1024 * 1024;
+// Ordner, in dem die Projekte liegen (ein Unterordner je Projekt). ~ am Anfang wird aufgelöst.
+const PROJECTS_ROOT = (process.env.HERDR_APP_PROJECTS || "~/src").replace(/^~(?=$|\/)/, homedir());
 const UPLOAD_DIR = process.env.HERDR_APP_UPLOAD_DIR || join(STATE_DIR, "uploads");
 // Sprachnachrichten: Anbieter aus den Einstellungen der App, sonst Groq mit dem Schlüssel aus dieser Datei (je Anfrage frisch gelesen)
 const GROQ_KEY_FILE = process.env.HERDR_APP_GROQ_KEY_FILE;
@@ -66,6 +71,41 @@ const TOOL_ENV = { ...process.env, PATH: toolPath(homedir(), process.env.PATH ||
 const whichTool = (c: string) => Bun.which(c, { PATH: TOOL_ENV.PATH });
 let FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
 const APP_ROOT = join(import.meta.dir, "..");
+
+// Letzte Warnungen und Fehler des Servers für Fehlermeldungen (nur im Speicher)
+const LOG_RING: string[] = [];
+for (const lvl of ["warn", "error"] as const) {
+  const orig = console[lvl].bind(console);
+  console[lvl] = (...a: any[]) => {
+    try { LOG_RING.push(new Date().toISOString().slice(0, 19) + " " + lvl + " " + a.map(x => x instanceof Error ? (x.stack || x.message) : typeof x === "string" ? x : JSON.stringify(x)).join(" ").slice(0, 1500)); } catch {}
+    if (LOG_RING.length > 60) LOG_RING.shift();
+    orig(...a);
+  };
+}
+const REDACT_CTX = { home: homedir(), user: (() => { try { return userInfo().username; } catch { return ""; } })(), host: hostname() };
+const REPORT_REPO = process.env.HERDR_APP_REPORT_REPO || "essendyx/herdr-pocket";
+async function reportRepo(): Promise<string> {
+  const r = await exec(["git", "-C", APP_ROOT, "remote", "get-url", "origin"], { timeoutMs: 5000 });
+  return (r.code === 0 && githubRepo(r.out)) || REPORT_REPO;
+}
+async function diagnostics(ua: string): Promise<string> {
+  const v = async (cmd: string[]) => { const w = whichTool(cmd[0]); if (!w) return "fehlt"; const r = await exec([w, ...cmd.slice(1)], { timeoutMs: 8000 }); return (r.out || r.err).trim().split("\n")[0].slice(0, 80) || "?"; };
+  const git = async (a: string[]) => (await exec(["git", "-C", APP_ROOT, ...a], { timeoutMs: 5000 })).out.trim();
+  const os = (() => { try { return (readFileSync("/etc/os-release", "utf8").match(/^PRETTY_NAME="?([^"\n]*)/m) || [])[1] || ""; } catch { return ""; } })();
+  const lines = [
+    "App: " + (await git(["rev-parse", "--short", "HEAD"])) + " (" + (await git(["rev-parse", "--abbrev-ref", "HEAD"])) + ")",
+    "System: " + [os, process.platform, process.arch].filter(Boolean).join(", ") + ", Bun " + Bun.version,
+    "herdr: " + await v(["herdr", "--version"]),
+    ...await Promise.all(FEATURES.kinds.map(async k => k + ": " + await v([k, "--version"]))),
+    "Funktionen: " + JSON.stringify(FEATURES),
+    "Zugang: " + (process.env.CF_ACCESS_TEAM_DOMAIN ? "cloudflare" : process.env.HERDR_APP_AUTH === "none" ? "vpn" : process.env.HERDR_APP_DEV ? "lokal" : "?"),
+    "Browser des Nutzers: " + ua.slice(0, 200),
+    "",
+    "Letzte Warnungen und Fehler des Servers:",
+    ...(LOG_RING.length ? LOG_RING.slice(-30) : ["(keine)"]),
+  ];
+  return lines.join("\n");
+}
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
 let update: UpdateInfo | null = null, updateErr = "", updateBusy = false;
 const updateView = () => ({ ...(update || {}), error: updateErr || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 });
@@ -605,6 +645,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     return new Response(Bun.file(f), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name), "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
   }
   // ---------- Gespräch ----------
+  // Diese Funktionen laufen über "claude -p": ohne eingeschaltetes Claude klar ablehnen statt mit einem Prozessfehler
+  if (req.method === "POST" && !FEATURES.kinds.includes("claude") && (/^\/api\/talk\//.test(p) || ["/api/jobs", "/api/optimize", "/api/jobs/optimize", "/api/brief/summarize"].includes(p) || /^\/api\/jobs\/[^/]+\/run$/.test(p)))
+    return fail(409, "Braucht Claude Code, das ist unter Einstellungen, Funktionen nicht eingeschaltet");
   if (req.method === "POST" && (r = m(/^\/api\/talk\/([^/]+)$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
@@ -718,6 +761,18 @@ async function route(req: Request, url: URL): Promise<Response> {
   // ---------- Speicher ----------
   // ---------- Update aus GitHub ----------
   if (req.method === "GET" && p === "/api/update") return json(updateView());
+  // ---------- Fehler melden ----------
+  if (req.method === "POST" && (p === "/api/report/preview" || p === "/api/report")) {
+    const b = await body();
+    try {
+      const diag = b.diag ? await diagnostics(String(req.headers.get("user-agent") || "")) : undefined;
+      const gh = FEATURES.gh ? whichTool("gh") : null;
+      const prep = prepare({ title: String(b.title || ""), text: String(b.text || ""), diag }, await reportRepo(), REDACT_CTX, await ghReady(exec, gh));
+      if (p === "/api/report/preview" || prep.via === "web") return json({ ...prep, url: prep.via === "web" ? newIssueUrl(prep.repo, prep.title, prep.body) : undefined });
+      const issue = await submit(exec, gh!, prep);
+      return json({ ...prep, created: true, url: issue });
+    } catch (e: any) { if (e instanceof ReportError) return fail(e.status, e.message); return fail(500, e?.message || String(e)); }
+  }
   if (req.method === "POST" && p === "/api/update/check") { await runUpdateCheck(); return json(updateView()); }
   if (req.method === "POST" && p === "/api/update/apply") {
     if (updateBusy) return fail(409, "Update läuft schon");
@@ -809,20 +864,21 @@ async function route(req: Request, url: URL): Promise<Response> {
     return new Response(Bun.file(f), { headers: { "content-type": "image/" + ext, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
   }
   if (req.method === "GET" && p === "/api/projects") {
-    const root = join(homedir(), "src");
+    const root = PROJECTS_ROOT;
+    try { mkdirSync(root, { recursive: true }); } catch {}
     const dirs = readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith(".")).map(d => d.name).sort((x, y) => x.localeCompare(y, "de"));
-    return json({ root, projects: dirs });
+    return json({ root, shown: root.startsWith(homedir() + "/") ? "~" + root.slice(homedir().length) : root, projects: dirs });
   }
   if (req.method === "POST" && p === "/api/agents") {
     const b = await body();
     let name = String(b.project || "");
     if (b.newProject) {
-      try { name = createProject(join(homedir(), "src"), String(b.newProject)); }
+      try { name = createProject(PROJECTS_ROOT, String(b.newProject)); }
       catch (e) { if (e instanceof ProjectError) return fail(e.status, e.message); throw e; }
       if (b.newSpace === true) b.newSpace = name;
     }
     if (!/^[^/\\]+$/.test(name) || name.startsWith(".")) return fail(400, "Projekt ungültig");
-    const cwd = join(homedir(), "src", name);
+    const cwd = join(PROJECTS_ROOT, name);
     try { if (!statSync(cwd).isDirectory()) throw 0; } catch { return fail(404, "Projektordner fehlt"); }
     const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model: b.model, effort: b.effort, prompt: b.prompt, shell: !!b.shell, agent: b.agent ? String(b.agent) : "claude" });
     return json({ pane });

@@ -875,3 +875,9 @@ input, textarea, select { font-size: 16px !important; }
 /* Zitieren an jeder Antwort: dezent, beim Überfahren deutlich */
 .msg-text .quotebtn { opacity: 0.55; }
 .msg-text .quotebtn:hover, .msg-text .quotebtn:focus-visible { opacity: 1; }
+
+/* Fehler melden */
+.report .rp-body { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: 12.5px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0; }
+.report .rp-title { font-weight: 600; }
+.report .rp-diag { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; color: var(--muted); margin: 4px 0 8px; }
+.report textarea { resize: vertical; min-height: 110px; }

@@ -105,6 +105,8 @@
   const KIND_NAME = { claude: "Claude", codex: "Codex", opencode: "Lokale KI" };
   // Eingerichtete Bausteine vom Server (features.json oder Erkennung); ohne Angabe gilt alles als da (ältere Server)
   const feat = () => S.features || { kinds: ["claude", "codex", "opencode"], localModel: "", telegram: true, mail: true, search: true, gh: true };
+  // Aufträge, Optimierer, Zusammenfassung und Gespräch laufen über "claude -p": ohne Claude ausgeblendet
+  const hasClaude = () => feat().kinds.includes("claude");
   const localName = () => "Lokale KI" + (feat().localModel ? " · " + feat().localModel : "");
   const KIND_LONG = { codex: "Codex · ChatGPT-Abo", get opencode() { return localName(); } };
   const isClaude = a => !a.kind || a.kind === "claude";
@@ -729,7 +731,7 @@
           '<span class="bm">' + esc(bits) + '</span>' + (txt ? '<span class="bx' + (x.summary ? " ai" : "") + '">' + esc(txt) + '</span>' : "") +
           (x.commits.length ? '<span class="bc">' + x.commits.slice(0, 3).map(c => '<span>' + esc(c) + '</span>').join("") + '</span>' : "") + '</button>';
       }).join("") + '</div><div class="btnrow bbtns">' +
-        (it.some(x => !x.summary) ? '<button type="button" class="btn" data-brief-sum' + (briefBusy ? " disabled" : "") + '>' + (briefBusy ? "Fasst zusammen …" : "Kurz zusammenfassen") + '</button>' : "") +
+        (hasClaude() && it.some(x => !x.summary) ? '<button type="button" class="btn" data-brief-sum' + (briefBusy ? " disabled" : "") + '>' + (briefBusy ? "Fasst zusammen …" : "Kurz zusammenfassen") + '</button>' : "") +
         '<button type="button" class="btn primary" data-brief-seen>Gelesen</button></div>';
     }
     return h + '</div>';
@@ -1002,7 +1004,7 @@
         '<div class="composer gutter">' +
           '<div class="keys">' +
             (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '">' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
-            '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von Claude verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>' +
+            (!hasClaude() ? "" : '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von Claude verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>') +
             '<select class="optsel" data-optmodel aria-label="Modell zum Optimieren"' + (optBusy === a.id ? " disabled" : "") + '>' + OPT_MODELS.map(([k, l]) => '<option value="' + k + '"' + (optModel === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select>' +
             (optUndo && optUndo.key === a.id && optBusy !== a.id ? '<button type="button" data-optimize-undo>↶ Rückgängig</button>' : "") +
             '<button type="button" data-key="Enter">⏎ Enter</button><button type="button" data-key="Esc">Esc</button><button type="button" data-key="/compact">/compact</button><button type="button" data-key="/clear">/clear</button>' +
@@ -1110,6 +1112,8 @@
       '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
+      '<div class="gh">Fehler melden</div>' +
+      '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report>Melden</button></div></div>' +
       '<div class="gh">Update</div>' +
       '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
       '<div class="gh">Funktionen</div>' +
@@ -1218,7 +1222,7 @@
     if (!v || !v.model) return '<div class="row"><div class="lbl">Lade …</div></div>';
     return '<div class="row col">' +
       '<div class="lbl">Live-Gespräch mit einem Agent<small>Kopfhörer-Knopf im Chat. Claude denkt (über dein Abo), die Stimme kommt von ' + (v.keyHint ? "einem OpenAI-kompatiblen Dienst, Schlüssel " + esc(v.keyHint) : "der Browser-Stimme, solange kein Schlüssel hinterlegt ist") + '.</small></div>' +
-      '<div class="field"><label>Claude im Gespräch</label><div class="chips">' + [["haiku", "Haiku: am schnellsten"], ["sonnet", "Sonnet"], ["opus", "Opus: am klügsten"]].map(([k, l]) => '<button type="button" data-tts-model="' + k + '" aria-pressed="' + (v.talkModel === k) + '">' + l + '</button>').join("") + '</div></div>' +
+      (!hasClaude() ? "" : '<div class="field"><label>Claude im Gespräch</label><div class="chips">' + [["haiku", "Haiku: am schnellsten"], ["sonnet", "Sonnet"], ["opus", "Opus: am klügsten"]].map(([k, l]) => '<button type="button" data-tts-model="' + k + '" aria-pressed="' + (v.talkModel === k) + '">' + l + '</button>').join("") + '</div></div>') +
       '<div class="field"><label>Stimme</label><div class="chips">' + TTS_VOICES.map(k => '<button type="button" data-tts-voice="' + k + '" aria-pressed="' + (v.voice === k) + '">' + k + '</button>').join("") + '</div></div>' +
       field("tBase", "Adresse (OpenAI-kompatibel)", v.baseUrl, ' inputmode="url"') +
       field("tModel", "Sprachmodell", v.model) +
@@ -1421,16 +1425,16 @@
       '<div class="hint">' + (busy ? "Der Agent arbeitet gerade. Änderungen gehen erst, wenn er fertig ist." : "Modell und Effort starten die Sitzung kurz neu, der Verlauf bleibt. Gilt nur für diesen Agent.") + '</div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-close-btn style="flex:1">Fertig</button></div></div></div>';
   }
-  let projects = [];
+  let projects = [], projRoot = "~/src";
   async function openSheet() {
-    if (!projects.length) { try { projects = (await API.get("/api/projects")).projects; } catch (_) {} }
+    if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Space nur vorbelegen, wenn man gerade in einem steckt; sonst "ohne"
     const sp = state.list === "spaces" && state.space ? state.space : (byId(state.agent) ? byId(state.agent).ws : "");
     const inSp = S.agents.find(a => a.ws === sp) || S.shells.find(x => x.ws === sp);
     const pp = inSp ? (inSp.project || inSp.cwd.split("/").pop()) : projects[0];
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Neuer Agent"><div class="grab"></div><h2>Neuer Agent</h2>' +
       '<div class="field"><label for="np">Projekt</label><select id="np">' + projects.map(p => '<option' + (p === pp ? " selected" : "") + '>' + esc(p) + '</option>').join("") + '<option value="__new__">+ Neues Projekt …</option></select>' +
-        '<div class="newspace" id="newProjectBox"><input id="newProjectName" placeholder="Name des Projekts, z. B. mein-tool" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner ~/src/&lt;Name&gt; an. Erlaubt: Buchstaben, Ziffern, Punkt, - und _.</div></div></div>' +
+        '<div class="newspace" id="newProjectBox"><input id="newProjectName" placeholder="Name des Projekts, z. B. mein-tool" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner ' + esc(projRoot) + '/&lt;Name&gt; an. Erlaubt: Buchstaben, Ziffern, Punkt, - und _.</div></div></div>' +
       '<div class="field"><label for="nws">Space (optional)</label><select id="nws">' +
         '<option value=""' + (sp ? "" : " selected") + '>Ohne: eigener Space mit Projektnamen</option>' +
         S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
@@ -1464,6 +1468,35 @@
       '<div class="stack">' + btns.map((b, i) => '<button type="button" class="btn ' + (b.kind || "") + '" data-act="' + i + '">' + esc(b.l) + '</button>').join("") + '</div></div></div>';
   }
   const closeSheet = () => { $("#sheetHost").innerHTML = ""; };
+
+  // Fehler melden: Formular, dann Vorschau des geschwärzten Texts, dann senden (gh) oder GitHub-Seite öffnen
+  let report = { title: "", text: "", diag: true, prev: null, busy: false };
+  function reportHTML() {
+    const r = report, p = r.prev;
+    return '<div class="sheet-wrap" data-close><div class="sheet gutter report" role="dialog" aria-label="Fehler melden"><div class="grab"></div><h2>Fehler melden</h2>' +
+      (p ? '<div class="hint">' + (p.via === "gh" ? "Wird mit deinem GitHub-Konto als Issue in " + esc(p.repo) + " angelegt." : "Öffnet GitHub mit dieser Meldung, dort nur noch auf „Create“ tippen (" + esc(p.why || "") + ").") + ' Öffentlich sichtbar.</div>' +
+          '<div class="field"><label>Titel</label><div class="rp-title">' + esc(p.title) + '</div></div>' +
+          '<div class="field"><label>Text, wie er gesendet wird</label><pre class="rp-body">' + esc(p.body) + '</pre></div>' +
+          '<div class="stack"><button type="button" class="btn primary" data-report-send' + (r.busy ? " disabled" : "") + '>' + (r.busy ? "Sende …" : p.via === "gh" ? "Jetzt melden" : "Auf GitHub öffnen") + '</button>' +
+          '<button type="button" class="btn" data-report-edit>Zurück und ändern</button></div>'
+        : '<div class="field"><label for="rpTitle">Titel</label><input id="rpTitle" maxlength="200" placeholder="Kurz: was geht nicht?" value="' + esc(r.title) + '"></div>' +
+          '<div class="field"><label for="rpText">Was ist passiert?</label><textarea id="rpText" rows="6" placeholder="Was hast du gemacht, was hast du erwartet, was kam stattdessen?">' + esc(r.text) + '</textarea></div>' +
+          '<label class="rp-diag"><input type="checkbox" id="rpDiag"' + (r.diag ? " checked" : "") + '> Diagnosedaten anhängen (App-Stand, System, Versionen, eingeschaltete Funktionen, letzte Serverfehler)</label>' +
+          '<div class="stack"><button type="button" class="btn primary" data-report-preview' + (r.busy ? " disabled" : "") + '>' + (r.busy ? "Bereite vor …" : "Vorschau") + '</button></div>') +
+      '</div></div>';
+  }
+  const paintReport = () => { $("#sheetHost").innerHTML = reportHTML(); };
+  function readReport() { const t = $("#rpTitle"), x = $("#rpText"), d = $("#rpDiag"); if (t) report.title = t.value; if (x) report.text = x.value; if (d) report.diag = d.checked; }
+  async function reportStep(send) {
+    readReport(); report.busy = true; paintReport();
+    try {
+      const r = await API.post(send ? "/api/report" : "/api/report/preview", { title: report.title, text: report.text, diag: report.diag });
+      if (send && r.created) { report = { title: "", text: "", diag: true, prev: null, busy: false }; closeSheet(); toast("Gemeldet, danke: " + r.url); return; }
+      if (send && r.url) { window.open(r.url, "_blank", "noopener"); report = { title: "", text: "", diag: true, prev: null, busy: false }; closeSheet(); return; }
+      report.prev = r;
+    } catch (e) { toast(e.message); }
+    report.busy = false; paintReport();
+  }
   function showUndo(text, fn) {
     $("#undoText").textContent = text; undoFn = fn; $("#undo").hidden = false;
     clearTimeout(undoT); undoT = setTimeout(() => { $("#undo").hidden = true; undoFn = null; }, 10000);
@@ -1491,7 +1524,7 @@
       app.dataset.mview = isDesk() ? "main" : "list";
       $("#listScroll").scrollTop = 0;
     } else {
-      if (t === "browser" && !S.browser) return;
+      if ((t === "browser" && !S.browser) || (t === "jobs" && !hasClaude())) return;
       state.tab = t;
       app.dataset.mview = "main";
       if (t === "activity") { loadActivity(); if (state.actView === "costs") loadCosts(); }
@@ -1586,6 +1619,7 @@
     const on = state.tab === "browser" && !!S.browser;
     app.dataset.tab = state.tab;
     document.querySelectorAll("[data-browser-only]").forEach(b => { b.hidden = !S.browser; });
+    document.querySelectorAll("[data-claude-only]").forEach(b => { b.hidden = !hasClaude(); });
 
     const fr = $("#browserFrame");
     if (!on) { if (fr.firstChild) fr.innerHTML = ""; return; }
@@ -2257,6 +2291,10 @@
       if (ta && u && u.key === state.agent) { ta.value = u.text; autoGrow(ta); drafts[u.key] = u.text; store.set("drafts", drafts); }
       renderMain(); return;
     }
+    if (t.hasAttribute("data-report")) { report.prev = null; paintReport(); return; }
+    if (t.hasAttribute("data-report-preview") && !t.disabled) { reportStep(false); return; }
+    if (t.hasAttribute("data-report-send") && !t.disabled) { reportStep(true); return; }
+    if (t.hasAttribute("data-report-edit")) { report.prev = null; paintReport(); return; }
     if (t.hasAttribute("data-upd-check") && !t.disabled) { t.disabled = true; API.post("/api/update/check").then(setUpd).catch(e => { toast(e.message); loadUpd(); }); return; }
     if (t.hasAttribute("data-upd-apply") && !t.disabled) { applyUpd(); return; }
     if (t.dataset.feat && integ.feat && !t.disabled) {
@@ -2493,7 +2531,7 @@
     if (state.agent && !byId(state.agent) && prev.agents.some(a => a.id === state.agent)) { if (!isDesk()) app.dataset.mview = "list"; state.agent = null; }
     // Tipp im offenen Agent neu aufgetaucht oder verschwunden: Karte nachladen
     if (state.agent) { const o = prev.agents.find(a => a.id === state.agent), n = byId(state.agent); if (n && (o ? o.tip && o.tip.line : null) !== (n.tip ? n.tip.line : null)) loadFeed(state.agent); }
-    if (state.tab === "browser" && !S.browser) { setTab(state.list); return; }
+    if ((state.tab === "browser" && !S.browser) || (state.tab === "jobs" && !hasClaude())) { setTab(state.list); return; }
     renderConn(); renderList(); renderBrowser();
     const a = byId(state.agent);
     const pa = prev.agents.find(x => x.id === state.agent);

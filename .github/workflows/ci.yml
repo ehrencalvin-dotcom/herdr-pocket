@@ -31,8 +31,28 @@ jobs:
       - run: bun test
       - name: Shell-Skripte prüfen
         run: |
-          bash -n install.sh tests/e2e/install-e2e.sh bin/usage-statusline.sh
-          shellcheck -S error install.sh tests/e2e/install-e2e.sh
+          bash -n install.sh tests/e2e/install-e2e.sh tests/e2e/pkg-e2e.sh bin/usage-statusline.sh
+          shellcheck -S error install.sh tests/e2e/install-e2e.sh tests/e2e/pkg-e2e.sh
+
+  pakete:
+    name: Pakete auf ${{ matrix.image }}
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "fedora:41", "archlinux:latest", "opensuse/tumbleweed:latest"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Grundwerkzeuge für den Checkout
+        run: |
+          if command -v apt-get; then apt-get -qq update && apt-get -qq install -y git >/dev/null
+          elif command -v dnf; then dnf -y -q install git-core
+          elif command -v pacman; then pacman -Sy --noconfirm --needed git >/dev/null
+          elif command -v zypper; then zypper -n -q install git-core; fi
+      - uses: actions/checkout@v5
+      - run: bash tests/e2e/pkg-e2e.sh
 
   install:
     name: Installation von Grund auf

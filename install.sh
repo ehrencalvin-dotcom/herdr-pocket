@@ -80,13 +80,29 @@ on() { [ "${!1:-n}" = j ]; }
 npm_g() { npm i -g "$@" >/dev/null 2>&1 || npm i -g --prefix "$HOME/.local" "$@" >/dev/null; hash -r; }
 have() { command -v "$1" >/dev/null 2>&1; }
 need_sudo() { [ -n "${SUDO_OK:-}" ] && return; sudo -v || die "sudo wird gebraucht"; SUDO_OK=1; }
-apt_ok() { have apt-get; }
-apt_install() { # apt_install paket...
-  local miss=()
-  for p in "$@"; do dpkg -s "$p" >/dev/null 2>&1 || miss+=("$p"); done
+# Paketverwaltung: apt (Debian, Ubuntu), dnf (Fedora, RHEL), pacman (Arch), zypper (openSUSE)
+PM=""; for c in apt-get dnf pacman zypper; do have $c && { PM=$c; break; }; done
+apt_ok() { [ "$PM" = apt-get ]; }
+pkg_name() { # Debian-Name des Pakets in den Namen der jeweiligen Verwaltung übersetzen
+  case "$PM:$1" in
+    dnf:iproute2|zypper:iproute2) echo iproute ;;
+    pacman:gh|zypper:gh) echo github-cli ;;
+    *) echo "$1" ;;
+  esac
+}
+pkg_has() { case $PM in apt-get) dpkg -s "$1" >/dev/null 2>&1 ;; dnf|zypper) rpm -q "$1" >/dev/null 2>&1 ;; pacman) pacman -Qi "$1" >/dev/null 2>&1 ;; *) return 1 ;; esac; }
+apt_install() { # apt_install paket... (Debian-Namen, werden übersetzt)
+  local miss=() p n
+  for p in "$@"; do n=$(pkg_name "$p"); pkg_has "$n" || miss+=("$n"); done
   [ ${#miss[@]} = 0 ] && return
-  if ! apt_ok; then warn "Bitte selbst installieren: ${miss[*]}"; return; fi
-  need_sudo; sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${miss[@]}" >/dev/null
+  if [ -z "$PM" ]; then warn "Keine bekannte Paketverwaltung, bitte selbst installieren: ${miss[*]}"; return; fi
+  need_sudo
+  case $PM in
+    apt-get) sudo apt-get -qq update && sudo DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${miss[@]}" >/dev/null ;;
+    dnf) sudo dnf -y -q install "${miss[@]}" >/dev/null ;;
+    pacman) sudo pacman -S --needed --noconfirm "${miss[@]}" >/dev/null ;;
+    zypper) sudo zypper -n -q install "${miss[@]}" >/dev/null ;;
+  esac || die "Pakete ließen sich nicht installieren: ${miss[*]}"
   ok "installiert: ${miss[*]}"
 }
 write_if_changed() { # write_if_changed datei modus  (Inhalt von stdin), gibt 0 zurück, wenn geändert
@@ -99,6 +115,11 @@ write_if_changed() { # write_if_changed datei modus  (Inhalt von stdin), gibt 0 
 # ---------- Gespeicherte Antworten ----------
 mkdir -p "$STATE"; chmod 700 "$STATE"
 # shellcheck disable=SC1090
+# Voraussetzungen vor den Fragen prüfen
+[ "$(uname -s)" = Linux ] || die "Läuft nur unter Linux (mit systemd). macOS und Windows werden noch nicht unterstützt, unter Windows geht WSL2 mit systemd."
+have systemctl || die "systemd fehlt: die App und herdr laufen als systemd-Benutzerdienste"
+[ -n "$PM" ] || warn "Keine bekannte Paketverwaltung (apt, dnf, pacman, zypper): fehlende Pakete musst du selbst installieren"
+ARCH=$(uname -m)
 [ -f "$CONF" ] && . "$CONF"
 # Was in der App unter Einstellungen, Funktionen umgeschaltet wurde, gilt als neue Vorgabe (sonst drehte ein zweiter Lauf es zurück)
 if [ -f "$CONF" ] && [ -s "$STATE/features.json" ] && command -v jq >/dev/null; then
@@ -133,6 +154,7 @@ echo "   cloudflare = Cloudflare Tunnel mit Access (unterwegs, empfohlen)"
 echo "   vpn        = nur im eigenen Netz oder VPN (Tailscale, WireGuard), ohne Anmeldung"
 echo "   lokal      = nur auf diesem Rechner zum Ausprobieren"
 choose ACCESS "Zugang" cloudflare vpn lokal
+ask PROJECTS "Ordner mit deinen Projekten (je Projekt ein Unterordner, ~ erlaubt)" "~/src"
 ask PORT "Port der App" 7683
 case "$ACCESS" in
   lokal) HOST=127.0.0.1; ORIGIN="http://127.0.0.1:$PORT" ;;
@@ -150,7 +172,8 @@ case "$ACCESS" in
 esac
 
 echo " Wählbare Bausteine"
-yesno BROWSER "Browser für die Agents (Chrome im Docker-Container, im Tab Browser sichtbar)" n
+if [ "$ARCH" = x86_64 ]; then yesno BROWSER "Browser für die Agents (Chrome im Docker-Container, im Tab Browser sichtbar)" n
+else BROWSER=n; echo "  Browser für die Agents: auf $ARCH nicht verfügbar (Chrome gibt es für Linux nur auf x86_64)"; fi
 yesno VOICE "Sprachnachrichten über Groq Whisper (sonst Diktat des Handys)" n
 on VOICE && secret GROQ_NEW "Groq-API-Key"
 yesno TELEGRAM "Telegram für Ergebnisse von Aufträgen (Bot-Token und Chat in den Einstellungen der App)" n
@@ -168,14 +191,13 @@ else FIREWALL=n; fi
 # Antworten speichern (ohne Schlüssel)
 {
   echo "# herdr-pocket install.sh, $(date -Iseconds)"
-  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS USAGE GH SEARCH FIREWALL FW_FROM; do
+  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS USAGE GH SEARCH FIREWALL FW_FROM; do
     printf '%s=%q\n' "$v" "${!v:-}"
   done
 } | write_if_changed "$CONF" 600 && ok "Antworten gespeichert: $CONF" || true
 
 # ---------- Grundlagen ----------
 step "Grundlagen"
-have systemctl || die "systemd fehlt"
 USER=${USER:-$(id -un)}
 if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then need_sudo; sudo loginctl enable-linger "$USER"; ok "Dienste laufen auch ohne Anmeldung (linger)"; else ok "linger an"; fi
 # Ohne Anmeldesitzung (z. B. im CI) fehlen XDG_RUNTIME_DIR und der Bus des Benutzer-systemd: setzen und kurz warten
@@ -252,7 +274,9 @@ else
 fi
 (cd "$APP" && bun install --frozen-lockfile >/dev/null) && ok "App in $APP, Pakete installiert"
 
-ENV_LINES=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "PATH=$RUN_PATH")
+PROJ_DIR=${PROJECTS/#\~/$HOME}
+mkdir -p "$PROJ_DIR" && ok "Projektordner $PROJ_DIR"
+ENV_LINES=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "HERDR_APP_PROJECTS=$PROJ_DIR" "PATH=$RUN_PATH")
 case "$ACCESS" in
   cloudflare)
     [ -n "$ORIGIN" ] && [ -n "$CF_TEAM" ] && [ -n "$CF_EMAIL" ] || die "Für Cloudflare fehlen Adresse, Team oder E-Mail"
@@ -330,6 +354,7 @@ if on GH; then
       curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli.gpg >/dev/null
       echo "deb [signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
       apt_install gh
+    elif [ -n "$PM" ]; then apt_install gh
     else warn "gh selbst installieren"; fi
   fi
   have gh && { gh auth status >/dev/null 2>&1 && ok "gh angemeldet" || TODO+=("GitHub anmelden: gh auth login"); }
@@ -369,13 +394,18 @@ mcp_browser() { # mcp_browser on|off
   # Claude Code
   if have claude; then
     if [ "$mode" = on ] && on AG_CLAUDE; then
-      if claude mcp get browser 2>/dev/null | grep -q "$MCP_PKG"; then ok "Claude: MCP-Server browser aktuell"
+      cur=$(claude mcp get browser 2>/dev/null || true)
+      if printf '%s' "$cur" | grep -qF "$MCP_PKG"; then ok "Claude: MCP-Server browser aktuell"
+      elif [ -n "$cur" ] && ! printf '%s' "$cur" | grep -qF "$HOME/.cache/playwright-mcp"; then warn "Claude: es gibt schon einen eigenen MCP-Server namens browser, nicht verändert"
       else
         claude mcp remove --scope user browser >/dev/null 2>&1 || true
         mkdir -p "$HOME/.cache/playwright-mcp"
         claude mcp add --scope user browser -- npx "${MCP_ARGS[@]}" >/dev/null && ok "Claude: MCP-Server browser eingetragen"
       fi
-    else claude mcp remove --scope user browser >/dev/null 2>&1 && ok "Claude: MCP-Server browser entfernt" || true; fi
+    # nur den eigenen Eintrag entfernen (Kennzeichen: unser Ausgabeordner), einen selbst eingerichteten nicht
+    elif claude mcp get browser 2>/dev/null | grep -qF "$HOME/.cache/playwright-mcp"; then
+      claude mcp remove --scope user browser >/dev/null 2>&1 && ok "Claude: MCP-Server browser entfernt" || true
+    fi
   fi
   # Codex: ~/.codex/config.toml, Tabelle [mcp_servers.browser]
   f="${CODEX_HOME:-$HOME/.codex}/config.toml"
@@ -396,7 +426,7 @@ mcp_browser() { # mcp_browser on|off
       if [ "$new" = "$(jq . "$f")" ]; then ok "opencode: MCP-Server browser aktuell"
       else cp "$f" "$f.bak-herdr-pocket"; printf '%s\n' "$new" > "$f"; ok "opencode: MCP-Server browser eingetragen"; fi
     fi
-  elif [ -s "$f" ] && jq -e '.mcp.browser' "$f" >/dev/null 2>&1; then
+  elif [ -s "$f" ] && jq -e --arg o "$HOME/.cache/playwright-mcp" '.mcp.browser.command | index($o)' "$f" >/dev/null 2>&1; then
     cp "$f" "$f.bak-herdr-pocket"; jq 'del(.mcp.browser)' "$f.bak-herdr-pocket" > "$f"; ok "opencode: MCP-Server browser entfernt"
   fi
 }
@@ -404,8 +434,17 @@ mcp_browser() { # mcp_browser on|off
 # Browser
 if on BROWSER; then
   if ! have docker; then
-    apt_ok || die "Docker bitte selbst installieren"
     need_sudo; . /etc/os-release
+    case $PM in
+      apt-get) ;;
+      dnf) curl -fsSL https://get.docker.com | sudo sh >/dev/null ;;
+      pacman) apt_install docker docker-compose ;;
+      zypper) apt_install docker docker-compose ;;
+      *) die "Docker bitte selbst installieren" ;;
+    esac
+    [ "$PM" != apt-get ] && sudo systemctl enable --now docker >/dev/null 2>&1
+  fi
+  if ! have docker && apt_ok; then
     sudo install -d -m 755 /etc/apt/keyrings
     curl -fsSL "https://download.docker.com/linux/$ID/gpg" | sudo tee /etc/apt/keyrings/docker.asc >/dev/null
     echo "deb [signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
@@ -465,7 +504,8 @@ EOF
   rules browser "$APP/install/claude-md/browser.md" j
   ENV_LINES+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:7684")
   TODO+=("Im Tab Browser der App einmal bei den Seiten anmelden, die die Agents nutzen sollen")
-elif [ "$PREV_BROWSER" = j ]; then
+else
+  # Abgewählt: alles entfernen, was davon im System steht (auch wenn die Antwortdatei es nicht mehr weiß)
   have docker && [ -f "$BROWSER_DIR/compose.yaml" ] && { need_sudo; sudo docker compose -f "$BROWSER_DIR/compose.yaml" down >/dev/null 2>&1 && ok "Chrome-Container gestoppt (Profil bleibt in $BROWSER_DIR)"; }
   mcp_browser off
   rules browser "" n
@@ -473,6 +513,7 @@ fi
 
 # Firewall
 FW_NFT=/etc/nftables.d/herdr-pocket.nft
+NFT=$(PATH="$PATH:/usr/sbin:/sbin" command -v nft || echo /usr/sbin/nft)
 if on FIREWALL; then
   need_sudo
   rules="table inet herdr_pocket {
@@ -486,11 +527,11 @@ if on FIREWALL; then
   if [ "$(sudo cat "$FW_NFT" 2>/dev/null)" != "$rules" ]; then
     sudo install -d -m 755 /etc/nftables.d
     printf '%s\n' "$rules" | sudo tee "$FW_NFT" >/dev/null
-    printf '[Unit]\nDescription=Firewall herdr-pocket (Port %s)\nAfter=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=-/usr/sbin/nft delete table inet herdr_pocket\nExecStart=/usr/sbin/nft -f %s\nExecStop=/usr/sbin/nft delete table inet herdr_pocket\n\n[Install]\nWantedBy=multi-user.target\n' "$PORT" "$FW_NFT" | sudo tee /etc/systemd/system/herdr-pocket-fw.service >/dev/null
+    printf '[Unit]\nDescription=Firewall herdr-pocket (Port %s)\nAfter=network-pre.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStartPre=-%s delete table inet herdr_pocket\nExecStart=%s -f %s\nExecStop=%s delete table inet herdr_pocket\n\n[Install]\nWantedBy=multi-user.target\n' "$PORT" "$NFT" "$NFT" "$FW_NFT" "$NFT" | sudo tee /etc/systemd/system/herdr-pocket-fw.service >/dev/null
     sudo systemctl daemon-reload; sudo systemctl enable herdr-pocket-fw.service >/dev/null 2>&1; sudo systemctl restart herdr-pocket-fw.service
     ok "Firewall: Port $PORT nur für $FW_FROM"
   else ok "Firewall aktuell"; fi
-elif [ "$PREV_FIREWALL" = j ]; then
+elif [ -f /etc/systemd/system/herdr-pocket-fw.service ] || [ "$PREV_FIREWALL" = j ]; then
   need_sudo; sudo systemctl disable --now herdr-pocket-fw.service >/dev/null 2>&1 || true
   sudo rm -f /etc/systemd/system/herdr-pocket-fw.service "$FW_NFT"; sudo systemctl daemon-reload; ok "Firewall entfernt"
 fi
