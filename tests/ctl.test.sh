@@ -9,7 +9,7 @@ cat > "$T/bin/docker" <<'X'
 #!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 # Neustart der App beendet die App: ihr Ergebnis muss vorher dastehen
-case "$*" in *"up -d app"*|*"restart app"*|*"restart herdr app"*) [ -f "$CTL_DIR/result.json" ] && echo "ergebnis-vorher" >> "$FAKE_LOG" ;; esac
+case "$*" in *"up -d"*|*"restart app"*) [ -f "$CTL_DIR/result.json" ] && echo "ergebnis-vorher" >> "$FAKE_LOG" ;; esac
 case "$*" in *"$FAKE_FAIL"*) [ -n "$FAKE_FAIL" ] && exit 1 ;; esac
 exit 0
 X
@@ -18,7 +18,7 @@ export PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FAKE_FAIL="" CTL_DIR="$T/ctl" POCKE
 FAIL=0
 check() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FEHL $name"; FAIL=1; fi; }
 reset() { : > "$T/log"; rm -f "$T/ctl/"*; printf 'POCKET_TAG=sha-1111111\nPORT=7683\n' > "$T/pocket/.env"; : > "$T/pocket/compose.yaml"; FAKE_FAIL=""; }
-req() { printf '%s' "$1" > "$T/ctl/request.json"; sh "$CTL" --once >/dev/null 2>&1; }
+req() { printf '%s' "$1" > "$T/ctl/request.json"; ${CTL_SHELL:-sh} "$CTL" --once >/dev/null 2>&1; }
 res() { cat "$T/ctl/result.json" 2>/dev/null; }
 logged() { grep -qF -- "$1" "$T/log"; }
 nolog() { [ ! -s "$T/log" ]; }
@@ -34,7 +34,8 @@ reset; req '{"id":"a1b2c3d5","cmd":"update-app","tag":"sha-abc1234"}'
 check "update-app setzt POCKET_TAG" grep -qx 'POCKET_TAG=sha-abc1234' "$T/pocket/.env"
 check "update-app behält andere Werte" grep -qx 'PORT=7683' "$T/pocket/.env"
 check "update-app pull" logged "pull app"
-check "update-app up" logged "up -d app"
+# nur die App: ohne --no-deps legt Compose auch herdr mit dem neuen Image an und beendet alle Sitzungen
+check "update-app up nur app" logged "up -d --no-deps app"
 check "update-app ok" has '"ok":true'
 check "update-app Ergebnis vor dem Neustart" logged "ergebnis-vorher"
 
@@ -70,13 +71,22 @@ check "restart-herdr bei arbeitendem Agent abgelehnt" has 'Ein Agent arbeitet no
 check "restart-herdr bei arbeitendem Agent ohne docker" nolog
 
 reset; req '{"id":"a1b2c3e4","cmd":"restart-herdr"}'
-check "restart-herdr startet herdr und app neu" logged "restart herdr app"
+# neu anlegen statt restart, damit herdr den Tag aus .env bekommt; danach die App, die am Prozessraum von herdr hängt
+check "restart-herdr legt herdr neu an" logged "up -d --no-deps --force-recreate herdr"
+check "restart-herdr legt danach die App neu an" bash -c "grep -n -- '--force-recreate' '$T/log' | tail -1 | grep -q 'force-recreate app'"
 check "restart-herdr Ergebnis vor dem Neustart" logged "ergebnis-vorher"
+
+# Mehrzeilige Aufträge: zeilenweise Prüfung darf nicht reichen, .env bleibt heil
+reset; req "$(printf '{"id":"aaaaaaaa","cmd":"update-app","tag":"latest"}\n"tag":"x/y"')"
+check "mehrzeiliger Auftrag ohne docker" nolog
+check "mehrzeiliger Auftrag: .env unverändert" grep -qx 'PORT=7683' "$T/pocket/.env"
+check "mehrzeiliger Auftrag abgelehnt" has 'Ungültiger Auftrag'
+check "Ergebnis ist eine Zeile" test "$(wc -l < "$T/ctl/result.json")" = 1
 
 reset; req '{"id":"a1b2c3e5","cmd":"restart-browser"}'
 check "restart-browser" logged "restart browser"
 
-reset; sh "$CTL" --once >/dev/null 2>&1
+reset; ${CTL_SHELL:-sh} "$CTL" --once >/dev/null 2>&1
 check "alive wird geschrieben" test -f "$T/ctl/alive"
 check "ohne Auftrag kein docker" nolog
 

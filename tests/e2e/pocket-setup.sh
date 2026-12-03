@@ -8,7 +8,7 @@ IMAGE=${IMAGE:-herdr-pocket:test}
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 H="$TMP/home/alex"; S="$H/.config/herdr-app"; mkdir -p "$S"
 U=$(id -u); G=$(id -g); FAIL=0
-run() { docker run --rm -e POCKET_UID="$U" -e POCKET_GID="$G" -e POCKET_HOME="$H" -v "$H:$H" "$IMAGE" "$@"; }
+run() { docker run --rm -e POCKET_CONF_WINS="${CONF_WINS:-}" -e POCKET_UID="$U" -e POCKET_GID="$G" -e POCKET_HOME="$H" -v "$H:$H" "$IMAGE" "$@"; }
 check() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FEHL $name"; FAIL=1; fi; }
 has() { grep -qF -- "$2" "$1" 2>/dev/null || { echo "     '$2' fehlt in $1"; return 1; }; }
 hasnt() { ! grep -qF -- "$2" "$1" 2>/dev/null || { echo "     '$2' steht noch in $1"; return 1; }; }
@@ -36,7 +36,7 @@ mkdir -p "$H/.claude"; echo '{"hooks":{"Stop":[{"hooks":[{"type":"command","comm
 run setup > "$TMP/l1" 2>&1; c=$?
 check "erster Lauf endet mit 0" test $c = 0 || tail -20 "$TMP/l1"
 check "Claude Code installiert" run shell -c 'claude --version' >/dev/null 2>&1
-check "Integrationen current" bash -c "run() { docker run --rm -e POCKET_UID=$U -e POCKET_GID=$G -e POCKET_HOME=$H -v $H:$H $IMAGE \"\$@\"; }; s=\$(run shell -c 'herdr integration status'); for k in claude codex opencode; do echo \"\$s\" | grep -q \"^\$k: current\" || { echo \"     \$k nicht current\"; exit 1; }; done"
+check "Integrationen current" bash -c "run() { docker run --rm -e POCKET_CONF_WINS="${CONF_WINS:-}" -e POCKET_UID=$U -e POCKET_GID=$G -e POCKET_HOME=$H -v $H:$H $IMAGE \"\$@\"; }; s=\$(run shell -c 'herdr integration status'); for k in claude codex opencode; do echo \"\$s\" | grep -q \"^\$k: current\" || { echo \"     \$k nicht current\"; exit 1; }; done"
 for f in .claude/CLAUDE.md .codex/AGENTS.md .config/opencode/AGENTS.md; do
   check "Antwortknöpfe-Regel in $f" has "$H/$f" "<!-- herdr-pocket:antworten:start -->"
   check "Browser-Regel in $f" has "$H/$f" "<!-- herdr-pocket:browser:start -->"
@@ -48,9 +48,12 @@ check "Statuszeile" bash -c "jq -r .statusLine.command '$H/.claude/settings.json
 check "eigener Hook bleibt" has "$H/.claude/settings.json" "eigener-hook"
 check "features.json" bash -c "jq -e '.kinds == [\"claude\",\"codex\",\"opencode\"] and .localModel == \"Qwen Test\" and .browser == true' '$S/features.json' >/dev/null"
 
+# Vertrauen für die Codex-Hooks (setzt man in Codex von Hand): darf kein Lauf antasten
+printf '\n[projects."/tmp/vertraut"]\ntrust_level = "trusted"\n' >> "$H/.codex/config.toml"
 before=$(sums)
 run setup > "$TMP/l2" 2>&1
 check "zweiter Lauf ändert nichts" bash -c '[ "$1" = "$2" ] || { diff <(echo "$1") <(echo "$2") | head; exit 1; }' _ "$before" "$(sums)"
+check "Vertrauen für Codex bleibt" has "$H/.codex/config.toml" 'trust_level = "trusted"'
 
 # Von Hand eingetragene Antwortknöpfe-Regel (ohne Markierung) wird nicht gedoppelt
 H2="$TMP/home/bea"; mkdir -p "$H2/.config/herdr-app" "$H2/.claude"
@@ -60,11 +63,15 @@ cp -a "$H/.local" "$H2/" 2>/dev/null
 docker run --rm -e POCKET_UID="$U" -e POCKET_GID="$G" -e POCKET_HOME="$H2" -v "$H2:$H2" "$IMAGE" setup >/dev/null 2>&1
 check "Regel von Hand nicht gedoppelt" hasnt "$H2/.claude/CLAUDE.md" "herdr-pocket:antworten:start"
 
-# Abwählen: Codex aus, Browser aus
+# Beim Start von herdr gilt, was in der App umgeschaltet wurde (features.json): opencode in der App aus
+jq '.kinds -= ["opencode"]' "$S/features.json" > "$TMP/f" && cp "$TMP/f" "$S/features.json"
+run setup > "$TMP/l3a" 2>&1
+check "App-Schalter gilt beim Start: opencode-Regel weg" hasnt "$H/.config/opencode/AGENTS.md" "herdr-pocket:antworten:start"
+
+# Abwählen im Assistenten (install.sh setzt POCKET_CONF_WINS=1): Codex aus, Browser aus, opencode wieder an
 sed -i 's/^AG_CODEX=j/AG_CODEX=n/; s/^BROWSER=j/BROWSER=n/' "$S/install.conf"
 echo "# eigene Zeile" >> "$H/.codex/AGENTS.md"
-rm -f "$S/features.json"
-run setup > "$TMP/l3" 2>&1
+CONF_WINS=1 run setup > "$TMP/l3" 2>&1
 check "Codex abgewählt: Regel weg" hasnt "$H/.codex/AGENTS.md" "herdr-pocket:antworten:start"
 check "Codex abgewählt: eigene Zeile bleibt" has "$H/.codex/AGENTS.md" "# eigene Zeile"
 check "Browser abgewählt: Codex-MCP weg" hasnt "$H/.codex/config.toml" "# herdr-pocket:browser:start"

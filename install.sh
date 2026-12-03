@@ -102,6 +102,17 @@ ARCH=$(uname -m)
 mkdir -p "$STATE"; chmod 700 "$STATE"
 # shellcheck disable=SC1090
 [ -f "$CONF" ] && . "$CONF"
+# Was in der App unter Einstellungen, Funktionen umgeschaltet wurde, gilt als neue Vorgabe (sonst drehte ein zweiter Lauf es zurück)
+if [ -f "$CONF" ] && [ -s "$STATE/features.json" ] && command -v jq >/dev/null; then
+  fj() { jq -r "$1" "$STATE/features.json" 2>/dev/null; }
+  yn() { case "$1" in true) echo j ;; false) echo n ;; *) echo "$2" ;; esac; }
+  if [ "$(fj '.kinds | type')" = array ]; then
+    for k in claude codex opencode; do v=n; [ "$(fj ".kinds | index(\"$k\") != null")" = true ] && v=j; printf -v "AG_${k^^}" '%s' "$v"; done
+  fi
+  [ "$(fj '.localModel | type')" = string ] && LOCAL_MODEL=$(fj .localModel)
+  TELEGRAM=$(yn "$(fj .telegram)" "${TELEGRAM:-}"); MAIL=$(yn "$(fj .mail)" "${MAIL:-}")
+  SEARCH=$(yn "$(fj .search)" "${SEARCH:-}"); GH=$(yn "$(fj .gh)" "${GH:-}"); AGENT_TIPS=$(yn "$(fj .agentTips)" "${AGENT_TIPS:-}")
+fi
 [ $YES = 1 ] && [ ! -f "$CONF" ] && die "--yes braucht einen früheren Lauf mit gespeicherten Antworten"
 
 printf '%sInstallationsassistent herdr-pocket (Docker)%s\n' "$B" "$N"
@@ -241,9 +252,12 @@ DOCKER_AGENTS=${POCKET_DOCKER:-$(case "$(envval COMPOSE_FILE)" in *compose.docke
 files="$D/compose.yaml"; [ -n "$SRCDIR" ] && files="$files:$D/compose.dev.yaml"; [ "$DOCKER_AGENTS" = 1 ] && files="$files:$D/compose.docker.yaml"
 profiles=""; on BROWSER && profiles="browser"; [ "$CF_ON" = j ] && profiles="${profiles:+$profiles,}cloudflare"
 mkdir -p "$D" "$STATE/ctl"; chmod 700 "$D" "$STATE/ctl"
+CTL_NEW=n
 for f in compose.yaml compose.dev.yaml compose.docker.yaml ctl.sh; do
-  write_if_changed "$D/$f" 644 < "$SRC/docker/$f" && ok "$f aktualisiert" || true
+  if write_if_changed "$D/$f" 644 < "$SRC/docker/$f"; then ok "$f aktualisiert"; [ "$f" = ctl.sh ] && CTL_NEW=j; fi
 done
+# Ordner, die Compose schreibgeschützt einhängt: anlegen, sonst legt Docker sie als root an
+mkdir -p "$BROWSER_DIR/custom-services"
 {
   echo "# herdr-pocket: von install.sh geschrieben"
   echo "COMPOSE_PROJECT_NAME=$PROJECT"
@@ -293,11 +307,13 @@ EOF
   TODO+=("Im Tab Browser der App einmal bei den Seiten anmelden, die die Agents nutzen sollen")
 fi
 
-dc() { docker compose --progress quiet -p "$PROJECT" --project-directory "$D" "$@"; }
+# Compose nimmt Variablen der Shell vor .env: die eigenen Umgebungsvariablen dürfen .env nicht überdecken
+dc() { env -u POCKET_TAG -u POCKET_IMAGE -u POCKET_HOME -u POCKET_SRC -u POCKET_UID -u POCKET_GID -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PROJECT_NAME \
+  docker compose --progress quiet -p "$PROJECT" --project-directory "$D" "$@"; }
 if [ "${POCKET_PULL:-1}" = 1 ]; then dc pull -q >/dev/null 2>&1 && ok "Images geladen ($IMAGE:$TAG)" || warn "Laden der Images ging nicht, nutze die vorhandenen"; fi
 
 # Einrichtung im Container (Claude Code, Integrationen, Regeln, MCP, features.json), danach Schlüssel der App
-dc run --rm --no-deps -T herdr setup || warn "Einrichtung im Container mit Fehlern, Ausgabe oben"
+dc run --rm --no-deps -T -e POCKET_CONF_WINS=1 herdr setup || warn "Einrichtung im Container mit Fehlern, Ausgabe oben"
 if [ -n "${APP_PW_NEW:-}" ]; then
   printf '%s\n' "$APP_PW_NEW" | dc run --rm --no-deps -T app shell -c 'cd "${POCKET_APP_DIR:-/opt/herdr-pocket}" && bun server/authcli.ts passwort' >/dev/null \
     && ok "Passwort der App gesetzt" || die "Passwort ließ sich nicht setzen (mindestens 10 Zeichen)"
@@ -318,6 +334,7 @@ fi
 dc up -d --remove-orphans >/dev/null 2>&1 || die "Start ging nicht: docker compose -p $PROJECT --project-directory $D up -d"
 ok "Dienste laufen (Projekt $PROJECT)"
 dc restart app >/dev/null 2>&1 || true
+[ "$CTL_NEW" = j ] && { dc restart ctl >/dev/null 2>&1 && ok "Steuerdienst mit neuer ctl.sh gestartet" || warn "Steuerdienst ließ sich nicht neu starten"; }
 for _ in $(seq 1 60); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && break; sleep 1; done
 if curl -fsS -m 3 "http://$HOST:$PORT/api/health" >/dev/null 2>&1; then ok "App antwortet auf http://$HOST:$PORT/api/health"
 else warn "App antwortet nicht. Protokoll: docker compose -p $PROJECT --project-directory $D logs app"; fi

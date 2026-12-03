@@ -18,8 +18,9 @@ mkdir -p "$STATE"; chmod 700 "$STATE"
 [ -f "$CONF" ] || { warn "$CONF fehlt, nichts einzurichten (install.sh auf dem Host ausführen)"; exit 0; }
 # shellcheck disable=SC1090
 . "$CONF"
-# Was in der App unter Einstellungen, Funktionen umgeschaltet wurde, gilt (wie beim alten Installer)
-if [ -s "$STATE/features.json" ]; then
+# Was in der App unter Einstellungen, Funktionen umgeschaltet wurde, gilt beim Start von herdr. Läuft die Einrichtung
+# aus install.sh (POCKET_CONF_WINS=1), gelten die Antworten im Assistenten, die dort die App-Schalter als Vorgabe hatten.
+if [ -s "$STATE/features.json" ] && [ "${POCKET_CONF_WINS:-}" != 1 ]; then
   fj() { jq -r "$1" "$STATE/features.json" 2>/dev/null; }
   yn() { case "$1" in true) echo j ;; false) echo n ;; *) echo "$2" ;; esac; }
   if [ "$(fj '.kinds | type')" = array ]; then

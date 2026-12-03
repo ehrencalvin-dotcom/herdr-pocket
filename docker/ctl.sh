@@ -9,6 +9,9 @@ CTL_DIR=${CTL_DIR:-/ctl}
 POCKET_DIR=${POCKET_DIR:?POCKET_DIR fehlt}
 P=${COMPOSE_PROJECT_NAME:-herdr-pocket}
 REQ="$CTL_DIR/request.json"
+NL='
+'
+CR=$(printf '\r')
 ENVF="$POCKET_DIR/.env"
 dc() { docker compose -p "$P" --project-directory "$POCKET_DIR" --env-file "$ENVF" "$@"; }   # Dateien aus COMPOSE_FILE in .env
 
@@ -23,6 +26,8 @@ handle() {
   size=$(wc -c < "$REQ")
   if [ "$size" -gt 1024 ]; then rm -f "$REQ"; result "" false "Ungültiger Auftrag"; return 0; fi
   body=$(cat "$REQ"); rm -f "$REQ"
+  # Eine Zeile, sonst nichts: grep, cut und sed arbeiten zeilenweise und ließen weitere Zeilen durch
+  case "$body" in *"$NL"*|*"$CR"*) result "" false "Ungültiger Auftrag"; return 0 ;; esac
   # Genau diese Form, sonst nichts: keine weiteren Felder, keine Sonderzeichen
   if ! printf '%s' "$body" | grep -Eqx '\{"id":"[0-9a-f-]{8,64}","cmd":"(restart-app|restart-herdr|restart-browser|update-app)"(,"tag":"[^"]{0,80}")?\}'; then
     id=$(printf '%s' "$body" | grep -Eo '"id":"[0-9a-f-]{8,64}"' | head -1 | cut -d'"' -f4)
@@ -41,14 +46,17 @@ handle() {
     restart-herdr)
       if [ -e "$CTL_DIR/busy" ]; then result "$id" false "Ein Agent arbeitet noch"; return 0; fi
       result "$id" true "Agents starten neu"
-      dc restart herdr app >/dev/null 2>&1 || echo "ctl: Neustart von herdr ging nicht" >&2 ;;
+      # neu anlegen (nicht restart), damit herdr den Tag aus .env bekommt; danach die App, die am Prozessraum von herdr hängt
+      dc up -d --no-deps --force-recreate herdr >/dev/null 2>&1 || echo "ctl: Neustart von herdr ging nicht" >&2
+      dc up -d --no-deps --force-recreate app >/dev/null 2>&1 || echo "ctl: Neustart der App ging nicht" >&2 ;;
     update-app)
       if ! printf '%s' "$tag" | grep -Eqx 'sha-[0-9a-f]{7,40}|latest'; then result "$id" false "Ungültiger Tag"; return 0; fi
       old=$(sed -n 's/^POCKET_TAG=//p' "$ENVF" | head -1)
-      set_tag "$tag"
+      set_tag "$tag" || { result "$id" false "Update auf $tag ging nicht, alter Stand bleibt"; return 0; }
       if ! dc pull app >/dev/null 2>&1; then set_tag "$old"; result "$id" false "Update auf $tag ging nicht, alter Stand bleibt"; return 0; fi
       result "$id" true "Aktualisiert auf $tag, die App startet neu"
-      if ! dc up -d app >/dev/null 2>&1; then set_tag "$old"; dc up -d app >/dev/null 2>&1; echo "ctl: Start mit $tag ging nicht, zurück auf $old" >&2; fi ;;
+      # --no-deps: sonst legt Compose auch herdr mit dem neuen Image an und beendet alle Sitzungen
+      if ! dc up -d --no-deps app >/dev/null 2>&1; then set_tag "$old"; dc up -d --no-deps app >/dev/null 2>&1; echo "ctl: Start mit $tag ging nicht, zurück auf $old" >&2; fi ;;
   esac
 }
 
@@ -56,7 +64,8 @@ set_tag() {
   tmp="$ENVF.tmp.$$"
   if grep -q '^POCKET_TAG=' "$ENVF"; then sed "s/^POCKET_TAG=.*/POCKET_TAG=$1/" "$ENVF" > "$tmp"
   else { cat "$ENVF"; echo "POCKET_TAG=$1"; } > "$tmp"; fi
-  chmod 600 "$tmp"; mv -f "$tmp" "$ENVF"
+  # nie eine kaputte .env einsetzen
+  if [ -s "$tmp" ] && grep -qx "POCKET_TAG=$1" "$tmp"; then chmod 600 "$tmp"; mv -f "$tmp" "$ENVF"; else rm -f "$tmp"; return 1; fi
 }
 
 mkdir -p "$CTL_DIR"

@@ -34,8 +34,10 @@ jobs:
         run: |
           bash -n install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh bin/usage-statusline.sh
           shellcheck -S error install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh
-      - name: Steuerdienst ctl
-        run: bash tests/ctl.test.sh
+      - name: Steuerdienst ctl (dash und busybox wie im Container docker:27-cli)
+        run: |
+          bash tests/ctl.test.sh
+          docker run --rm -v "$PWD:/r" -w /r docker:27-cli sh -c 'apk add -q bash >/dev/null && bash tests/ctl.test.sh'
 
   docker:
     name: Docker ${{ matrix.os }}

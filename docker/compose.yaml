@@ -16,6 +16,9 @@ x-pocket: &pocket
     POCKET_HOME: ${POCKET_HOME}
   volumes:
     - ${POCKET_HOME}:${POCKET_HOME}
+    # Schreibschutz für alles, was ctl (Docker-Socket) oder der Browser (root) ausführt: sonst hätten Agents Root auf dem Host
+    - ${POCKET_DIR}:${POCKET_DIR}:ro
+    - ${BROWSER_DIR}/custom-services:${BROWSER_DIR}/custom-services:ro
 
 services:
   herdr:

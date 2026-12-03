@@ -18,6 +18,7 @@ cleanup() {
   if [ -n "${KEEP:-}" ]; then echo "bleibt stehen: $T, Projekt $P"; return; fi
   dc down --remove-orphans >/dev/null 2>&1
   docker rm -f "reg-$P" >/dev/null 2>&1
+  [ -n "${IMG:-}" ] && docker rmi "$IMG:sha-$COMMIT" "$IMG:sha-e2e0002" >/dev/null 2>&1
   rm -rf -- "$T" 2>/dev/null
 }
 trap cleanup EXIT
@@ -52,7 +53,8 @@ USAGE=n
 GH=j
 SEARCH=j
 C
-inst() { PATH="$T/bin:$PATH" POCKET_HOME="$H" POCKET_PROJECT="$P" POCKET_IMAGE="$IMG" POCKET_TAG="sha-$COMMIT" bash "$REPO/install.sh" --yes; }
+inst() { PATH="$T/bin:$PATH" POCKET_HOME="$H" POCKET_PROJECT="$P" POCKET_IMAGE="$IMG" POCKET_TAG="$TAGV" bash "$REPO/install.sh" --yes; }
+TAGV="sha-$COMMIT"   # später leer: install.sh behält dann den Tag aus .env (nach einem Update)
 
 inst > "$T/i1.log" 2>&1; c=$?
 check "install.sh endet mit 0" test $c = 0; [ $c = 0 ] || tail -30 "$T/i1.log"
@@ -67,6 +69,14 @@ if [ "${E2E_BROWSER:-n}" = j ]; then
   cdp() { for _ in $(seq 1 120); do curl -fsS -m 3 http://127.0.0.1:9222/json/version 2>/dev/null | grep -q Browser && return 0; sleep 2; done; return 1; }
   check "Browser: DevTools-Port antwortet" cdp
 fi
+
+# Agents (in herdr und app) dürfen Compose, .env und ctl.sh nicht ändern: sonst Root auf dem Host über ctl
+for svc in herdr app; do
+  for f in compose.yaml .env ctl.sh; do
+    check "$svc darf $f nicht schreiben" bash -c "! docker compose -p '$P' --project-directory '$D' exec -T $svc pocket-entry shell -c 'echo x >> \"$D/$f\"' 2>/dev/null"
+  done
+done
+check "ctl.sh unverändert" cmp -s "$D/ctl.sh" "$REPO/docker/ctl.sh"
 
 # Sitzung anlegen, dann App über ctl neu starten: die Sitzung bleibt
 in_herdr 'herdr workspace create --cwd /tmp --label e2e' >/dev/null
@@ -90,6 +100,25 @@ check "update-app auf denselben Tag ok" grep -q '"ok":true' <<< "$r"
 sleep 3
 check "App nach update-app gesund" wait_health 60
 
+# Update auf einen anderen Stand: nur die App bekommt das neue Image, herdr läuft weiter
+printf 'FROM %s\nLABEL e2e.zweiter=1\n' "$IMG:sha-$COMMIT" | docker build -q -t "$IMG:sha-e2e0002" - >/dev/null
+docker push -q "$IMG:sha-e2e0002" >/dev/null 2>&1
+started() { docker inspect -f '{{.State.StartedAt}}' "$(dc ps -q "$1")"; }
+image_of() { docker inspect -f '{{.Config.Image}}' "$(dc ps -q "$1")"; }
+h1=$(started herdr)
+r=$(ctl a0000003 update-app sha-e2e0002)
+check "update-app auf neuen Tag ok" grep -q '"ok":true' <<< "$r"
+sleep 5; wait_health 60 >/dev/null
+check "App läuft mit neuem Tag" test "$(image_of app)" = "$IMG:sha-e2e0002"
+check "herdr nicht neu gestartet beim App-Update" test "$(started herdr)" = "$h1"
+r=$(ctl a0000004 restart-herdr)
+check "restart-herdr ok" grep -q '"ok":true' <<< "$r"
+for _ in $(seq 1 60); do [ "$(image_of herdr 2>/dev/null)" = "$IMG:sha-e2e0002" ] && break; sleep 1; done
+check "Agents neu starten holt das neue Image" test "$(image_of herdr)" = "$IMG:sha-e2e0002"
+check "App nach restart-herdr gesund" wait_health 90
+
+TAGV=""
+
 # Alles neu starten (wie nach einem Neustart des Rechners)
 dc restart >/dev/null 2>&1
 check "nach Neustart aller Dienste gesund" wait_health 90
@@ -98,12 +127,16 @@ check "nach Neustart aller Dienste gesund" wait_health 90
 conf_sums() { (cd "$D" && sha256sum .env app.env compose*.yaml ctl.sh 2>/dev/null); }
 before=$(conf_sums)
 inst > "$T/i2.log" 2>&1; c=$?
-check "zweiter Lauf endet mit 0" test $c = 0
+check "zweiter Lauf endet mit 0" test $c = 0; [ $c = 0 ] || tail -20 "$T/i2.log"
 check "zweiter Lauf ändert .env und Compose nicht" test "$before" = "$(conf_sums)"
 
 # Abwählen wirkt
-sed -i 's/^ANSWERS=j/ANSWERS=n/' "$S/install.conf"; rm -f "$S/features.json"
+# opencode in der App abgeschaltet (features.json): der Assistent übernimmt das als Vorgabe und dreht es nicht zurück
+sed -i 's/^ANSWERS=j/ANSWERS=n/' "$S/install.conf"
+jq '.kinds -= ["opencode"]' "$S/features.json" > "$T/f.json" && cp "$T/f.json" "$S/features.json"
 inst > "$T/i3.log" 2>&1
 check "Antwortknöpfe abgewählt: Regel weg" bash -c "! grep -qF 'herdr-pocket:antworten:start' '$H/.claude/CLAUDE.md'"
+check "App-Schalter bleibt: opencode aus" bash -c "jq -e '.kinds | index(\"opencode\") == null' '$S/features.json' >/dev/null"
+check "App-Schalter in install.conf übernommen" grep -qx 'AG_OPENCODE=n' "$S/install.conf"
 
 exit $FAIL
