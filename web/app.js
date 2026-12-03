@@ -252,42 +252,51 @@
   // Karten und Listen
   // Nadel zum An- und Abheften, direkt auf der Karte
   function pinHTML(a) {
-    return '<span class="pintg" role="button" tabindex="0" ' + (a.sleeping ? 'data-pin-session="' + esc(a.sessionId) + '"' : 'data-pin-agent="' + esc(a.id) + '"') +
-      ' aria-pressed="' + !!a.pinned + '" title="' + (a.pinned ? "Nicht mehr anheften" : "Anheften") + '">' + PIN_SVG + '</span>';
+    return '<button type="button" class="pintg" ' + (a.sleeping ? 'data-pin-session="' + esc(a.sessionId) + '"' : 'data-pin-agent="' + esc(a.id) + '"') +
+      ' aria-pressed="' + !!a.pinned + '" title="' + (a.pinned ? "Nicht mehr anheften" : "Anheften") + '" aria-label="' + (a.pinned ? "Nicht mehr anheften" : "Anheften") + '">' + PIN_SVG + '</button>';
   }
+  // Karten: ein div mit einem Knopf über die ganze Fläche (öffnen bzw. aufwecken) und daneben eigenen Knöpfen
+  // (Nadel, Erlauben, Ablehnen ...), statt Knöpfen im Knopf. Beschriftet über Titel und Zeile darunter.
+  const cardId = id => "c" + hashStr(String(id));
   // Schlafender Agent: gestrichelt und ausgegraut, Tippen weckt ihn auf und öffnet den Chat
   function sleepCardHTML(a, inGroup) {
     const cfg = [a.model ? modelName(a.model).split(" ")[0] : "", a.effort ? EFF[a.effort] || a.effort : ""].filter(Boolean).join(" · ");
-    return '<button type="button" class="card sleeping" data-wake="' + esc(a.sessionId) + '" title="Schläft, tippen zum Aufwecken">' +
-      (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
+    const cid = cardId(a.id);
+    return '<div class="card sleeping" data-card="' + esc(a.id) + '">' +
+      '<button type="button" class="cardhit" data-wake="' + esc(a.sessionId) + '" title="Schläft, tippen zum Aufwecken" aria-labelledby="' + cid + 't ' + cid + 'm"></button>' +
+      (inGroup ? "" : '<span class="proj" data-noi18n>' + esc(a.project) + '</span>') +
       '<span class="dot sleep"></span>' +
-      '<span class="title">' + esc(a.title || a.project) + '</span>' +
+      '<span class="title" id="' + cid + 't">' + esc(a.title || a.project) + '</span>' +
       '<span class="time">' + pinHTML(a) + esc(ago(a.lastActive || a.sleptAt)) + '</span>' +
-      '<span class="meta"><b class="zz">Schläft</b> · ' + esc(S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span>' +
-      '<span class="cfgmini forget" data-forget="' + esc(a.sessionId) + '" title="Aus der Liste entfernen">Entfernen</span></button>';
+      '<span class="meta" id="' + cid + 'm"><b class="zz">Schläft</b> · <span data-noi18n>' + esc(S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span></span>' +
+      '<button type="button" class="cfgmini forget" data-forget="' + esc(a.sessionId) + '" title="Aus der Liste entfernen">Entfernen</button></div>';
   }
   function cardHTML(a, inGroup) {
     if (a.sleeping) return sleepCardHTML(a, inGroup);
-    const st = shown(a);
-    const cur = state.agent === a.id && isDesk() ? ' aria-current="true"' : "";
+    const st = shown(a), cid = cardId(a.id);
+    const cur = state.agent === a.id && isDesk();
     let ask = "";
     if (a.status === "blocked" && a.dialog && a.dialog.kind === "question") {
-      ask = '<div class="ask"><code>' + esc(a.dialog.question) + '</code><div class="btnrow"><span class="btn primary">Beantworten</span></div></div>';
+      ask = '<div class="ask"><code>' + esc(a.dialog.question) + '</code><div class="btnrow"><button type="button" class="btn primary" data-agent="' + esc(a.id) + '">' + esc(I18N.t("Beantworten")) + '</button></div></div>';
+    } else if (a.status === "blocked" && a.dialog && a.dialog.kind === "trust") {
+      // Ordner vertrauen: im Chat entscheiden, dort steht, was es bedeutet
+      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question || "") + '</code><div class="btnrow"><button type="button" class="btn primary" data-agent="' + esc(a.id) + '">' + esc(I18N.t("Diesem Ordner vertrauen?")) + '</button></div></div>';
     } else if (a.status === "blocked" && a.dialog) {
       const hh = ' data-hash="' + esc(a.dialog.hash) + '"';
-      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question) + '</code>' + autoBlockHTML(a.dialog) + '<div class="btnrow"><span class="btn primary" data-approve="' + esc(a.id) + '"' + hh + '>Erlauben</span><span class="btn" data-deny="' + esc(a.id) + '"' + hh + '>Ablehnen</span></div></div>';
+      ask = '<div class="ask"><code>' + esc(a.dialog.detail || a.dialog.question) + '</code>' + autoBlockHTML(a.dialog) + '<div class="btnrow"><button type="button" class="btn primary" data-approve="' + esc(a.id) + '"' + hh + '>' + esc(I18N.t("Erlauben")) + '</button><button type="button" class="btn" data-deny="' + esc(a.id) + '"' + hh + '>' + esc(I18N.t("Ablehnen")) + '</button></div></div>';
     }
-    return '<button type="button" class="card' + (a.status === "blocked" ? " is-blocked" : "") + '" data-agent="' + esc(a.id) + '"' + cur + '>' +
-      (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
+    return '<div class="card' + (a.status === "blocked" ? " is-blocked" : "") + (cur ? " cur" : "") + '" data-card="' + esc(a.id) + '">' +
+      '<button type="button" class="cardhit" data-agent="' + esc(a.id) + '"' + (cur ? ' aria-current="true"' : "") + ' aria-labelledby="' + cid + 't ' + cid + 's"></button>' +
+      (inGroup ? "" : '<span class="proj" data-noi18n>' + esc(a.project) + '</span>') +
       '<span class="dot ' + esc(st) + '"></span>' +
-      '<span class="title">' + (a.tip ? '<span class="tipmark" title="Offener Tipp">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
-      '<span class="time">' + pinHTML(a) + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span>' +
-      '<span class="meta">' + esc(wsLabel(a.ws)) + '</span>' +
+      '<span class="title" id="' + cid + 't">' + (a.tip ? '<span class="tipmark" title="' + esc(I18N.t("Offener Tipp")) + '">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
+      '<span class="time">' + pinHTML(a) + '<span id="' + cid + 's">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span></span>' +
+      '<span class="meta" data-noi18n>' + esc(wsLabel(a.ws)) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
-      (usesBrowser(a) && S.browser ? '<span class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</span>' : "") +
-      previewsOf(a).slice(0, 1).map(p => '<span class="bmark pmark" data-preview="' + Number(p.port) + '" title="Dev-Server ansehen">Vorschau :' + Number(p.port) + '</span>').join("") +
-      ask + '</button>';
+      (usesBrowser(a) && S.browser ? '<button type="button" class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</button>' : "") +
+      previewsOf(a).slice(0, 1).map(p => '<button type="button" class="bmark pmark" data-preview="' + Number(p.port) + '" title="Dev-Server ansehen">Vorschau :' + Number(p.port) + '</button>').join("") +
+      ask + '</div>';
   }
 
   function shellHTML(x) {
@@ -320,8 +329,9 @@
   function renderList() {
     const c = { blocked: 0, working: 0, done: 0, idle: 0 };
     S.agents.forEach(a => c[shown(a)]++);
-    $("#counts").innerHTML = ["blocked", "working", "done", "idle"].map(s =>
+    const countsHTML = ["blocked", "working", "done", "idle"].map(s =>
       '<button type="button" class="count" data-filter="' + s + '" aria-pressed="' + (state.filter === s) + '"><span class="dot ' + s + '"></span><span class="n">' + c[s] + '</span>' + SHORT[s] + '</button>').join("");
+    keepFocus($("#counts"), () => { if ($("#counts").innerHTML !== countsHTML) $("#counts").innerHTML = countsHTML; });
     // Abo-Verbrauch wie im Entwurf: 5 Stunden und Woche, mit Zeitpunkt des Zurücksetzens
     const U = S.usage, qw = (label, w) => {
       if (!w) return "";
@@ -400,7 +410,7 @@
       if (!all.length) h += '<div class="empty">' + (q || state.filter ? 'Kein Agent passt.' : "Gerade läuft kein Agent. Starte einen mit dem Plus.") + '</div>';
       h += tsearchHTML();
     }
-    $("#listBody").innerHTML = h;
+    keepFocus($("#listBody"), () => { $("#listBody").innerHTML = h; });
   }
 
   // Bildpfade in eigenen Nachrichten wie in der Konsole als [Bild N] zeigen
@@ -2528,6 +2538,11 @@
     copyText(c.textContent);
   });
   // Klicks
+  // Tipp auf eine Karte außerhalb ihrer Knöpfe: wie der Knopf über die ganze Fläche
+  document.addEventListener("click", e => {
+    const c = e.target.closest && e.target.closest("[data-card]");
+    if (c && !e.target.closest("button, a")) { const h = c.querySelector(".cardhit"); if (h) h.click(); }
+  });
   document.addEventListener("click", e => {
     const t = e.target.closest("[data-cfgfor], [data-pin-agent], [data-pin-session], [data-forget], button, [data-approve], [data-deny], [data-close], [data-open-browser], [data-preview]");
     if (!t) return;
@@ -2601,7 +2616,7 @@
       API.put(path, { pinned: on }).then(refreshState).catch(err => { a.pinned = !on; renderList(); toast(err.message); });
       return;
     }
-    if (t.dataset.wake) { wake(t.dataset.wake, t); return; }
+    if (t.dataset.wake) { wake(t.dataset.wake, t.closest(".card") || t); return; }
     if (t.dataset.forget) {
       e.stopPropagation();
       const x = sleepers().find(y => y.sessionId === t.dataset.forget); if (!x) return;

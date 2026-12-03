@@ -547,7 +547,7 @@ test("Angeheftete Agents stehen oben in eigenem Abschnitt", async () => {
   expect(first.textContent).toContain("Angeheftet");
   const cards = [...d.querySelectorAll("#listBody .card")];
   expect(cards.length).toBe(2);
-  expect(cards[0].getAttribute("data-agent")).toBe("w1:p2");
+  expect(cards[0].getAttribute("data-card")).toBe("w1:p2");
   expect(cards[0].querySelector('.pintg[aria-pressed="true"]')).not.toBeNull();
   await w.happyDOM.abort(); w.close();
 });
@@ -1101,16 +1101,16 @@ test("Agent im Browser: Kennzeichen auf der Karte, Tippen öffnet den Browser", 
   const d = w.document;
   FakeWS.last!.push({ type: "state", data: withBrowser(true) });
   await new Promise(r => setTimeout(r, 20));
-  const card = d.querySelector('[data-agent="w1:p2"]')!;
+  const card = d.querySelector('[data-card="w1:p2"]')!;
   expect(card.querySelector(".bmark")).not.toBeNull();
-  expect(d.querySelector('[data-agent="w1:p1"] .bmark')).toBeNull();
+  expect(d.querySelector('[data-card="w1:p1"] .bmark')).toBeNull();
   (card.querySelector(".bmark") as any).click();
   await new Promise(r => setTimeout(r, 20));
   expect(d.getElementById("app")!.dataset.tab).toBe("browser");
   // Länger als 3 Minuten her: kein Kennzeichen mehr
   FakeWS.last!.push({ type: "state", data: withBrowser(true, Date.now() - 4 * 60 * 1000) });
   await new Promise(r => setTimeout(r, 20));
-  expect(d.querySelector('[data-agent="w1:p2"] .bmark')).toBeNull();
+  expect(d.querySelector('[data-card="w1:p2"] .bmark')).toBeNull();
   expect(d.getElementById("browserHead")!.textContent).toContain("kein Agent");
   await w.happyDOM.abort(); w.close();
 });
@@ -1175,7 +1175,7 @@ test("Freigabe mit Countdown: Uhr läuft lokal herunter, in Karte und Liste", as
   try {
     const w = await boot();
     const d = w.document;
-    expect(d.querySelector('.card[data-agent="w1:p1"] .autoblock')!.textContent).toContain("0:38");
+    expect(d.querySelector('.card[data-card="w1:p1"] .autoblock')!.textContent).toContain("0:38");
     (d.querySelector('[data-agent="w1:p1"]') as any).click();
     await new Promise(r => setTimeout(r, 100));
     const cd = d.querySelector(".feed .perm .autoblock") as any;
@@ -1615,7 +1615,8 @@ test("Schlafende Agents stehen gestrichelt in der normalen Liste, nach letzter N
   await new Promise(r => setTimeout(r, 20));
   expect([...d.querySelectorAll("#listBody .section-h")].some(x => x.textContent!.includes("Schlafend"))).toBe(false);
   const cards = [...d.querySelectorAll("#listBody .card")];
-  const iOld = cards.findIndex(c => c.getAttribute("data-wake") === "s9"), iNew = cards.findIndex(c => c.getAttribute("data-wake") === "s8");
+  const wk = (c: any) => c.querySelector("[data-wake]")?.getAttribute("data-wake");
+  const iOld = cards.findIndex(c => wk(c) === "s9"), iNew = cards.findIndex(c => wk(c) === "s8");
   expect(iNew).toBeGreaterThanOrEqual(0);
   expect(iNew).toBeLessThan(iOld);
   const card = cards[iOld];
@@ -1631,7 +1632,7 @@ test("Schlafende Agents stehen gestrichelt in der normalen Liste, nach letzter N
   expect(d.querySelector("[data-wake]")).toBeNull();
   (d.querySelector('[data-filter="working"]') as any).click();
   calls.length = 0;
-  (d.querySelector('#listBody [data-wake="s9"] .title') as any).click();
+  (d.querySelector('#listBody .cardhit[data-wake="s9"]')!.closest(".card")!.querySelector(".title") as any).click();
   await new Promise(r => setTimeout(r, 100));
   expect(calls.find(c => c.p === "/api/sleeping/s9/wake")?.m).toBe("POST");
   expect(d.querySelector("#app")!.getAttribute("data-mview")).toBe("main");
@@ -1765,9 +1766,9 @@ test("Vorschau: Knopf an Karte und im Chat, öffnet den Dev-Server im Rahmen, Sc
   const d = w.document;
   FakeWS.last!.push({ type: "state", data: { ...STATE, previews: [{ port: 5173, host: "127.0.0.1", name: "node", cwd: "/home/alex/src/idlegame" }] } });
   await new Promise(r => setTimeout(r, 20));
-  const mark = d.querySelector('[data-agent="w1:p2"] .pmark') as any;
+  const mark = d.querySelector('[data-card="w1:p2"] .pmark') as any;
   expect(mark.textContent).toBe("Vorschau :5173");
-  expect(d.querySelector('[data-agent="w1:p1"] .pmark')).toBeNull();
+  expect(d.querySelector('[data-card="w1:p1"] .pmark')).toBeNull();
   mark.click();
   expect(d.querySelector(".pview iframe")!.getAttribute("src")).toBe("/preview/5173/");
   // Antippen der Marke öffnet nicht zusätzlich den Chat
@@ -1885,7 +1886,7 @@ test("Kosten auch in der rechten Spalte und über den Verbrauch eines Agents err
   expect(d.querySelector('#sideSeg [data-sideview="costs"]')!.getAttribute("aria-pressed")).toBe("true");
   (d.querySelector('#sideSeg [data-sideview="tl"]') as any).click();
   expect(d.getElementById("sideCosts")!.hidden).toBe(true);
-  (d.querySelector('.card[data-agent="w1:p2"]') as any).click();
+  (d.querySelector('.card[data-card="w1:p2"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
   (d.querySelector("[data-usage]") as any).click();
   (d.querySelector("#sheetHost [data-open-costs]") as any).click();
@@ -3326,5 +3327,20 @@ test("Einstellungen: Neuzeichnen anderer Gruppen lässt ungespeicherte Eingaben 
   await tick(100);
   expect((d.getElementById("tKey") as any).value).toBe("");
   expect((d.getElementById("vModel") as any).value).toBe("mein-modell");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Listenkarten: keine Knöpfe im Knopf, Nadel und Freigabe sind echte Knöpfe, Fokus bleibt beim Neuzeichnen", async () => {
+  const w = await boot();
+  const d = w.document;
+  expect(d.querySelectorAll("#listBody button button, #listBody button [role=button]").length).toBe(0);
+  expect(d.querySelector("#listBody [data-pin-agent]")!.tagName).toBe("BUTTON");
+  expect(d.querySelector("#listBody [data-approve]")!.tagName).toBe("BUTTON");
+  const pin = d.querySelector('#listBody [data-pin-agent="w1:p2"]') as any;
+  pin.focus();
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => ({ ...a, lastActive: Date.now() })) } });
+  await tick(30);
+  expect((d.activeElement as any).getAttribute("data-pin-agent")).toBe("w1:p2");
+  expect(d.activeElement).not.toBe(pin);
   await w.happyDOM.abort(); w.close();
 });
