@@ -431,9 +431,9 @@
     return out + esc(s.slice(last));
   }
   function showImage(path) {
-    $("#sheetHost").innerHTML = '<div class="lightbox" role="dialog" aria-label="Bild"><img alt="Angehängtes Bild" src="/api/image?path=' + encodeURIComponent(path) + '"><span class="lbx" aria-hidden="true">✕</span></div>';
+    $("#sheetHost").innerHTML = '<div class="lightbox" role="dialog" aria-label="Bild"><img alt="Angehängtes Bild" src="/api/image?path=' + encodeURIComponent(path) + '"><button type="button" class="lbx" data-close-btn aria-label="Schließen">✕</button></div>';
     const img = $("#sheetHost .lightbox img");
-    if (img) img.onerror = () => { const l = $("#sheetHost .lightbox"); if (l) l.innerHTML = '<div class="lbmiss">Bild nicht mehr vorhanden</div><span class="lbx" aria-hidden="true">✕</span>'; };
+    if (img) img.onerror = () => { const l = $("#sheetHost .lightbox"); if (l) l.innerHTML = '<div class="lbmiss">Bild nicht mehr vorhanden</div><button type="button" class="lbx" data-close-btn aria-label="Schließen">✕</button>'; };
   }
   // Platzhalter [Bild N] und [Datei N] im Eingabefeld als Ganzes löschen (Backspace dahinter oder Entf davor)
   function delImgToken(ta, back) {
@@ -1897,7 +1897,56 @@
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="' + esc(title) + '"><div class="grab"></div><h2>' + esc(title) + '</h2>' + (text ? '<div class="hint">' + esc(text) + '</div>' : "") +
       '<div class="stack">' + btns.map((b, i) => '<button type="button" class="btn ' + (b.kind || "") + '" data-act="' + i + '">' + esc(b.l) + '</button>').join("") + '</div></div></div>';
   }
-  const closeSheet = () => { $("#sheetHost").innerHTML = ""; };
+  const closeSheet = () => { $("#sheetHost").innerHTML = ""; sheetChanged(); };
+
+  // Dialoge (Sheets, Lightbox, Vorschau, Live-Gespräch, Einrichtungsassistent): Fokus hinein und beim Schließen zurück,
+  // Tab bleibt im Dialog, Escape schließt, alles dahinter ist inert (auch für Screenreader weg). Toast und Rückgängig bleiben.
+  const modals = [];
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])';
+  function setInert() {
+    const tops = modals.map(m => m.el);
+    [...document.body.children, ...app.children].forEach(e => {
+      if (e === app || /^(SCRIPT|STYLE)$/.test(e.tagName) || e.id === "toast" || e.id === "undo") return;
+      const on = modals.length > 0 && !tops.some(t => e === t || e.contains(t));
+      if (on) e.setAttribute("inert", ""); else e.removeAttribute("inert");
+    });
+  }
+  function focusInto(el) {
+    const d = el.querySelector('[role="dialog"]') || el;
+    if (d.contains(document.activeElement) && document.activeElement !== document.body) return;
+    if (!d.hasAttribute("tabindex") && !d.matches(FOCUSABLE)) d.setAttribute("tabindex", "-1");
+    try { d.focus({ preventScroll: true }); } catch (_) {}
+  }
+  function openModal(el, close) {
+    const m = { el, close, prev: document.activeElement, prevSel: focusSel(document.activeElement) };
+    modals.push(m); setInert(); focusInto(el);
+    return () => {
+      const i = modals.indexOf(m); if (i < 0) return;
+      modals.splice(i, 1); setInert();
+      let t = m.prev && m.prev.isConnected && m.prev !== document.body ? m.prev : m.prevSel ? document.querySelector(m.prevSel) : null;
+      if (t && !t.closest("[inert]")) try { t.focus({ preventScroll: true }); } catch (_) {}
+    };
+  }
+  document.addEventListener("keydown", e => {
+    const m = modals[modals.length - 1]; if (!m) return;
+    if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); m.close(); return; }
+    if (e.key !== "Tab") return;
+    const f = [...m.el.querySelectorAll(FOCUSABLE)].filter(x => !x.closest("[hidden]"));
+    if (!f.length) { e.preventDefault(); return; }
+    const a = document.activeElement, i = f.indexOf(a);
+    if (!m.el.contains(a) || (e.shiftKey && i <= 0)) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+    else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+  }, true);
+  // Sheets landen in #sheetHost (auch aus jobs.js): Inhalt da heißt Dialog offen
+  let sheetRelease = null;
+  function sheetChanged() {
+    const host = $("#sheetHost"), d = host.firstElementChild;
+    host.querySelectorAll('[role="dialog"]').forEach(x => x.setAttribute("aria-modal", "true"));
+    if (d && !sheetRelease) sheetRelease = openModal(host, () => { if (host.querySelector(".pview")) closePreview(); else closeSheet(); });
+    else if (d) focusInto(host);
+    else if (sheetRelease) { const r = sheetRelease; sheetRelease = null; r(); }
+  }
+  new MutationObserver(sheetChanged).observe($("#sheetHost"), { childList: true });
 
   // Fehler melden oder Idee vorschlagen: Formular, dann Vorschau des geschwärzten Texts, dann senden (gh) oder GitHub-Seite öffnen
   const newReport = kind => ({ kind, title: "", text: "", diag: kind !== "idea", prev: null, busy: false });
@@ -3110,7 +3159,7 @@
   // Name und Abo der Hintergrund-KI (Aufträge, Live-Gespräch): Claude, Codex oder eigene API
   const aiName = () => ({ claude: "Claude", codex: "Codex" })[aiProv()] || "die KI";
   const aiPlan = () => ({ claude: "dein Claude-Abo", codex: "dein ChatGPT-Abo", opencode: "deine lokale KI", openai: "deine eigene API" })[aiProv()] || "deine Hintergrund-KI";
-  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  window.HerdrUI = { API, esc, modal: openModal, focusSel, features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {

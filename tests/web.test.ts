@@ -3344,3 +3344,82 @@ test("Listenkarten: keine Knöpfe im Knopf, Nadel und Freigabe sind echte Knöpf
   expect(d.activeElement).not.toBe(pin);
   await w.happyDOM.abort(); w.close();
 });
+
+// ---------- Dialoge ----------
+const keyDown = (w: any, el: any, k: string, shift = false) => el.dispatchEvent(new w.KeyboardEvent("keydown", { key: k, shiftKey: shift, bubbles: true, cancelable: true }));
+test("Sheets: Fokus hinein, Hintergrund inert, Escape schließt und gibt den Fokus zurück", async () => {
+  const w = await boot();
+  const d = w.document;
+  const fab = d.querySelector(".fab") as any;
+  fab.focus();
+  fab.click();
+  await tick(80);
+  const dlg = d.querySelector('#sheetHost [role="dialog"]') as any;
+  expect(dlg.getAttribute("aria-modal")).toBe("true");
+  expect(d.getElementById("sheetHost")!.contains(d.activeElement)).toBe(true);
+  expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(true);
+  expect(d.querySelector(".tabbar")!.hasAttribute("inert")).toBe(true);
+  expect(d.getElementById("toast")!.hasAttribute("inert")).toBe(false);
+  // Tab aus dem letzten Element springt zum ersten
+  const f = [...dlg.querySelectorAll("button:not([disabled]), select, textarea, input")] as any[];
+  f[f.length - 1].focus();
+  keyDown(w, f[f.length - 1], "Tab");
+  expect(dlg.contains(d.activeElement)).toBe(true);
+  keyDown(w, d.activeElement, "Escape");
+  await tick(20);
+  expect(d.getElementById("sheetHost")!.innerHTML).toBe("");
+  expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(false);
+  expect(d.activeElement).toBe(fab);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Lightbox hat einen echten Schließen-Knopf", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-img]") as any).click();
+  const b = d.querySelector(".lightbox button.lbx") as any;
+  expect(b).not.toBeNull();
+  expect(b.getAttribute("aria-label")).toBe("Schließen");
+  b.click();
+  await tick(10);
+  expect(d.querySelector(".lightbox")).toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Einrichtungsassistent: App dahinter inert, Escape heißt später, Fokus bleibt bei Abfragen", async () => {
+  setupReset(true);
+  try {
+    const w = await boot();
+    const d = w.document;
+    await tick(100);
+    const wiz = () => d.querySelector(".setupwiz") as any;
+    expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(true);
+    // Shift+Tab von der Überschrift bleibt im Assistenten
+    keyDown(w, d.activeElement, "Tab", true);
+    expect(wiz().contains(d.activeElement)).toBe(true);
+    (wiz().querySelector("[data-setup-next]") as any).click();
+    await tick();
+    (wiz().querySelector("[data-setup-skip]") as any).click();
+    await tick();
+    SETUP.next.codex = { state: "waiting", url: "https://auth.openai.com/codex/device", code: "HPIL-UOYJZ" };
+    (wiz().querySelector("[data-login-start]") as any).click();
+    await tick(80);
+    const cp = wiz().querySelector("[data-login-copy]") as any;
+    cp.focus();
+    const live = wiz().querySelector(".sw-stage");
+    SETUP.next.codex = { state: "waiting", url: "https://auth.openai.com/codex/device", code: "ABCD-EFGH" };
+    await tick(120);
+    expect(wiz().querySelector("[data-login-codebox]")!.textContent).toContain("ABCD-EFGH");
+    expect((d.activeElement as any).hasAttribute("data-login-copy")).toBe(true);
+    expect(wiz().querySelector(".sw-stage")).toBe(live);
+    calls.length = 0;
+    keyDown(w, d.activeElement, "Escape");
+    await tick(30);
+    expect(wiz()).toBeNull();
+    expect(calls.some(c => c.p === "/api/setup/done")).toBe(true);
+    expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(false);
+    await w.happyDOM.abort(); w.close();
+  } finally { SETUP = null; }
+});

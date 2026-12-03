@@ -106,15 +106,15 @@
 
   function panelHTML(p) {
     const a = acct(p), l = login(p);
-    if (isLoggedIn(p)) return '<div class="sw-panel ok sw-pop"><span class="sw-bigcheck">' + ICON.check + '</span><div class="sw-pt"><b>Angemeldet' + (who(p) ? ' als</b> <b class="sw-who" data-noi18n>' + esc(who(p)) + '</b>' : '</b>') + '<span>' + INFO[p].name + ' ist bereit.</span></div></div>';
-    if (!a.installed) return '<div class="sw-panel info"><div class="sw-pt"><b>' + INFO[p].name + ' ist auf diesem Server nicht installiert.</b><span>Mit install.sh lässt es sich nachrüsten. Diesen Schritt kannst du überspringen.</span></div></div>';
+    if (isLoggedIn(p)) return '<div class="sw-panel ok sw-pop"><span class="sw-bigcheck">' + ICON.check + '</span><div class="sw-pt"><b>Angemeldet' + (who(p) ? ' als</b> <b class="sw-who" data-noi18n>' + esc(who(p)) + '</b>' : '</b>') + '<span>' + esc(I18N.t("{name} ist bereit.", { name: INFO[p].name })) + '</span></div></div>';
+    if (!a.installed) return '<div class="sw-panel info"><div class="sw-pt"><b>' + esc(I18N.t("{name} ist auf diesem Server nicht installiert.", { name: INFO[p].name })) + '</b><span>Mit install.sh lässt es sich nachrüsten. Diesen Schritt kannst du überspringen.</span></div></div>';
     const st = l ? l.state : null;
     if (st === "starting") return spinner("Anmeldung wird vorbereitet …");
     if (st === "verifying") return spinner("Code wird geprüft …");
     if (st === "waiting" && l.needsCode) {
       return howto([
-        ["Anmeldeseite öffnen", "Melde dich mit deinem Claude-Konto an und erlaube den Zugriff.", '<div class="sw-row">' + openBtn(l.url) + '</div>'],
-        ["Code einfügen", "Claude zeigt danach einen Code an. Kopiere ihn und füge ihn hier ein.",
+        ["Anmeldeseite öffnen", I18N.t("Melde dich mit deinem {name}-Konto an und erlaube den Zugriff.", { name: INFO[p].name }), '<div class="sw-row">' + openBtn(l.url) + '</div>'],
+        ["Code einfügen", I18N.t("{name} zeigt danach einen Code an. Kopiere ihn und füge ihn hier ein.", { name: INFO[p].name }),
           '<form class="sw-codeform" data-login-form><input data-login-code type="text" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" placeholder="Code einfügen" aria-label="Code von der Anmeldeseite"><button type="submit" class="btn primary sw-btn" data-login-submit>Bestätigen</button></form>'],
       ]);
     }
@@ -179,20 +179,42 @@
       (ready ? '<button type="button" class="btn primary sw-btn" data-setup-next>Weiter</button>' : '<button type="button" class="btn ghost sw-btn" data-setup-skip>Überspringen</button>');
   }
 
+  // Element über sein erstes data-Attribut wiederfinden (Fokus über ein Neuzeichnen retten)
+  function selOf(el) {
+    if (!el || !el.attributes) return null;
+    for (const a of el.attributes) if (a.name.startsWith("data-") && a.name !== "data-noi18n") return el.tagName.toLowerCase() + "[" + a.name + '="' + String(a.value).replace(/["\\]/g, "\\$&") + '"]';
+    return el.id ? "#" + el.id : null;
+  }
+  // focus: neuer Schritt (alles neu, Fokus auf die Überschrift). Sonst (Abfrage, Antwort vom Server) nur die geänderten
+  // Teile tauschen: Fokus, Eingaben und die Live-Region bleiben, Ansagen kommen zuverlässig.
   function render(focus) {
     if (!W) return;
     const all = steps(), s = all[W.idx];
     const keep = W.root.querySelector("[data-login-code]");
     const kept = keep ? keep.value : null, hadFocus = !!keep && document.activeElement === keep;
+    const ae = document.activeElement, fsel = !focus && ae && W.root.contains(ae) && ae !== keep ? selOf(ae) : null;
     const pct = Math.round((W.idx / (all.length - 1)) * 100);
-    W.root.innerHTML = '<div class="sw-card">' + sideHTML() +
+    const html = '<div class="sw-card">' + sideHTML() +
       '<section class="sw-main"><div class="sw-progress" aria-hidden="true"><span style="width:' + pct + '%"></span></div>' +
-      '<div class="sw-top"><div class="sw-kicker">Schritt ' + (W.idx + 1) + ' / ' + all.length + '</div>' +
+      '<div class="sw-top"><div class="sw-kicker">' + esc(I18N.t("Schritt {n} / {m}", { n: W.idx + 1, m: all.length })) + '</div>' +
       (s !== "welcome" && s !== "finish" ? '<button type="button" class="sw-later" data-setup-later>Später einrichten</button>' : "") + '</div>' +
       '<div class="sw-body' + (focus ? " sw-enter" : "") + '">' + (s === "welcome" ? welcomeHTML() : s === "finish" ? finishHTML() : stepHTML(s)) + '</div>' +
       '<footer class="sw-actions">' + actionsHTML() + '</footer></section></div>';
+    let patched = false;
+    if (!focus && W.shown === s && W.root.firstElementChild) {
+      const tpl = document.createElement("div"); tpl.innerHTML = html;
+      const parts = [".sw-side", ".sw-stage", ".sw-actions"];
+      const ok = parts.every(q => !!W.root.querySelector(q) === !!tpl.querySelector(q)) && (W.root.querySelector(".sw-stage") || W.root.querySelector(".sw-body").innerHTML === tpl.querySelector(".sw-body").innerHTML);
+      if (ok) {
+        for (const q of parts) { const o = W.root.querySelector(q), n = tpl.querySelector(q); if (o && n && o.innerHTML !== n.innerHTML) o.innerHTML = n.innerHTML; }
+        patched = true;
+      }
+    }
+    if (!patched) W.root.innerHTML = html;
+    W.shown = s;
     const inp = W.root.querySelector("[data-login-code]");
-    if (inp && kept !== null) { inp.value = kept; if (hadFocus) inp.focus(); }
+    if (inp && kept !== null && inp !== keep) { inp.value = kept; if (hadFocus) inp.focus(); }
+    if (fsel && !W.root.contains(document.activeElement)) { const n = W.root.querySelector(fsel); if (n) try { n.focus({ preventScroll: true }); } catch (_) {} }
     if (focus) { const h = W.root.querySelector("#swTitle"); if (h) try { h.focus({ preventScroll: true }); } catch (_) {} }
     poll();
   }
@@ -228,29 +250,35 @@
     }, POLL());
   }
 
-  async function startLogin(p) {
+  // Ein Klick zur Zeit: Doppeltipp startet keine zweite Anmeldung
+  async function once(fn) {
+    if (!W || W.busy) return;
+    const w = W; w.busy = true;
+    try { await fn(); } finally { w.busy = false; }
+  }
+  const startLogin = p => once(async () => {
     W.err = null;
     try { W.data.logins[p] = await api.post("/api/setup/login/" + p); }
-    catch (e) { W.err = e.message; }
+    catch (e) { if (W) W.err = e.message; }
     render(false);
-  }
+  });
 
-  async function submitCode(p) {
+  const submitCode = p => once(async () => {
     const inp = W.root.querySelector("[data-login-code]");
     const code = inp ? inp.value.trim() : "";
     if (!code) { if (inp) inp.focus(); return; }
     W.err = null;
     try { W.data.logins[p] = await api.post("/api/setup/login/" + p + "/code", { code }); }
-    catch (e) { W.err = e.message; }
+    catch (e) { if (W) W.err = e.message; }
     render(false);
-  }
+  });
 
-  async function browserOn() {
+  const browserOn = () => once(async () => {
     W.err = null;
     try { W.data.browser = await api.post("/api/browser/power", { on: true }); }
-    catch (e) { W.err = e.message; }
+    catch (e) { if (W) W.err = e.message; }
     render(false);
-  }
+  });
 
   // Nach dem Schließen in den Tab Browser; die App kennt ihn erst, wenn ihr Zustand den eingeschalteten Browser zeigt
   function openBrowserTab(tries) {
@@ -273,9 +301,10 @@
     if (!W) return;
     clearTimeout(W.timer);
     for (const p of W.data.steps) cancelActive(p);
-    const root = W.root;
+    const root = W.root, release = W.release;
     W = null;
     root.remove();
+    if (release) release();
     document.documentElement.classList.remove("sw-open");
     if (markDone) await api.post("/api/setup/done").catch(() => {});
   }
@@ -309,7 +338,8 @@
       close(true).then(() => {
         const tab = document.querySelector('.tabbar [data-tab="settings"]');
         if (tab) tab.click();
-        setTimeout(() => { const g = document.getElementById(id); if (g) g.scrollIntoView({ behavior: "smooth", block: "start" }); }, 300);
+        // Gruppe nicht da oder versteckt (z. B. ohne eigene Anmeldung): oben in den Einstellungen bleiben
+        setTimeout(() => { const g = document.getElementById(id); if (g && !g.closest("[hidden]")) g.scrollIntoView({ behavior: "smooth", block: "start" }); }, 300);
       });
     }
   }
@@ -323,18 +353,13 @@
     root.setAttribute("aria-labelledby", "swTitle");
     root.addEventListener("click", onClick);
     root.addEventListener("submit", e => { if (W && e.target.matches("[data-login-form]")) { e.preventDefault(); submitCode(steps()[W.idx]); } });
-    root.addEventListener("keydown", e => {
-      if (e.key !== "Tab") return;
-      // Fokus bleibt im Assistenten
-      const f = [...root.querySelectorAll("a[href],button:not([disabled]),input")];
-      if (!f.length) return;
-      if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
-      else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
-    });
     document.body.appendChild(root);
     document.documentElement.classList.add("sw-open");
     W = { data: { ...data, logins: { ...(data.logins || {}) } }, idx: 0, skipped: new Set(), timer: null, root, err: null };
     render(true);
+    // Dialog der App: Fokusfalle, Escape (wie „Später einrichten“), App dahinter inert, Fokus danach zurück
+    const ui = window.HerdrUI;
+    W.release = ui && ui.modal ? ui.modal(root, () => close(true)) : null;
   }
 
   async function load(force) {
