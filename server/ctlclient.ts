@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, renameSync, readFileSync, statSync } from "fs
 import { join } from "path";
 import { randomBytes } from "crypto";
 
-export type CtlCmd = "update-app" | "restart-app" | "restart-herdr" | "restart-browser";
+export type CtlCmd = "update-app" | "restart-app" | "restart-herdr" | "restart-browser" | "browser-on" | "browser-off";
 const TAG = /^(sha-[0-9a-f]{7,40}|latest)$/;
 
 export function ctlAvailable(stateDir: string, now = Date.now()): boolean {

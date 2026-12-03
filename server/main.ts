@@ -59,6 +59,7 @@ import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable } from "./ctlclient.ts";
+import { BrowserPower, PowerError } from "./browserpower.ts";
 import { Accounts, AccountError, ACCOUNT_PROVIDERS, type AccountProvider } from "./accounts.ts";
 import { setupSteps, setupDone, markSetupDone, shouldShow } from "./setup.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
@@ -138,11 +139,34 @@ setInterval(runUpdateCheck, 30 * 60_000);
 const accounts = new Accounts({ env: TOOL_ENV, home: homedir() });
 async function setupView() {
   const steps = setupSteps(FEATURES);
-  const acc = await Promise.all(steps.map(p => accounts.status(p)));
+  const [acc, browser] = await Promise.all([Promise.all(steps.map(p => accounts.status(p))), browserView()]);
   const done = setupDone(STATE_DIR);
-  return { show: shouldShow(done, acc), done, steps, accounts: acc, logins: Object.fromEntries(steps.map(p => [p, accounts.view(p)])) };
+  return { show: shouldShow(done, acc), done, steps, accounts: acc, logins: Object.fromEntries(steps.map(p => [p, accounts.view(p)])), browser };
 }
-const featureView = () => ({ docker: DOCKER, features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
+// Browser für die Agents aus der App an- und abschalten (nur im Docker-Betrieb: ctl startet den Chrome-Container)
+const cdpReady = async () => { try { return (await fetch("http://127.0.0.1:" + (process.env.CDP_PORT || "9222") + "/json/version", { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; } };
+const power = DOCKER ? new BrowserPower({
+  stateDir: STATE_DIR,
+  // Der Download von Chrome (etwa 1,5 GB) kann bei langsamer Leitung dauern
+  ctl: cmd => ctlRequest(STATE_DIR, cmd, undefined, 30 * 60_000),
+  ready: cdpReady,
+  after: async on => {
+    saveFeatures(STATE_DIR, { browser: on });
+    FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
+    // Einrichtung wie beim Start von herdr: trägt den MCP-Server browser bei Claude, Codex und opencode ein bzw. aus
+    const r = await run(["pocket-setup"], 5 * 60_000);
+    if (r.code !== 0) console.log("pocket-setup: " + r.out.slice(-500));
+    scheduleState();
+  },
+}) : null;
+async function browserView() {
+  const x64 = process.arch === "x64";
+  const available = !!DOCKER && x64 && !!BROWSER;
+  const reason = !DOCKER ? "Nur mit der Docker-Installation" : !x64 ? "Chrome gibt es für Linux nur auf x86_64" : !BROWSER ? "install.sh erneut ausführen, dann lässt sich der Browser hier einschalten" : null;
+  const on = available && FEATURES.browser;
+  return { docker: !!DOCKER, available, reason, on, running: on ? await cdpReady() : false, job: power?.job() ?? null, ctl: !!DOCKER && ctlAvailable(STATE_DIR) };
+}
+const featureView = () => ({ docker: DOCKER, browserJob: power?.job() ?? null, browserX64: process.arch === "x64", features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
   try {
     const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -960,6 +984,16 @@ async function route(req: Request, url: URL): Promise<Response> {
   // Einrichtungsassistent: Stand der Konten, Anmeldung über die CLIs, „fertig“ merkt sich der Server
   if (req.method === "GET" && p === "/api/setup") return json(await setupView());
   if (req.method === "POST" && p === "/api/setup/done") { markSetupDone(STATE_DIR); return json({ ok: true }); }
+  if (req.method === "GET" && p === "/api/browser/power") return json(await browserView());
+  if (req.method === "POST" && p === "/api/browser/power") {
+    const v = await browserView();
+    if (!power || !v.available) return fail(409, v.reason || "Nicht verfügbar");
+    if (!v.ctl) return fail(503, "Der Steuerdienst ctl läuft nicht");
+    const b = await body();
+    if (typeof b?.on !== "boolean") return fail(400, "on fehlt");
+    try { power.start(b.on); } catch (e) { if (e instanceof PowerError) return fail(e.status, e.message); throw e; }
+    return json(await browserView());
+  }
   const lm = p.match(/^\/api\/setup\/login\/([a-z]+)(\/code)?$/);
   if (lm) {
     const prov = lm[1] as AccountProvider;

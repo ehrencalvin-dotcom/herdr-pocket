@@ -191,3 +191,15 @@
 @keyframes sw-rot { to { transform: rotate(360deg); } }
 @keyframes sw-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent); } 100% { box-shadow: 0 0 0 12px transparent; } }
 @media (prefers-reduced-motion: reduce) { .setupwiz, .sw-card, .sw-enter, .sw-pop { animation: none; } .sw-spin, .sw-pulse { animation-duration: 2.4s; } }
+
+/* Browser-Schritt */
+.sw-logo.browser { background: linear-gradient(140deg, #3b82c4, #1f5f9e); }
+.sw-power { display: flex; flex-direction: column; gap: 12px; }
+.sw-bar { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.sw-bar span { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width .5s ease; }
+.sw-bar.indet span { animation: sw-indet 1.4s ease-in-out infinite; }
+.sw-facts { list-style: none; margin: 0 0 22px; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.sw-facts li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.45; }
+.sw-facts svg { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--done); }
+@keyframes sw-indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .sw-bar.indet span { animation-duration: 3s; } }

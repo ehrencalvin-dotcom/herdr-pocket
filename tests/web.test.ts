@@ -40,6 +40,7 @@ beforeAll(() => {
       calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body });
       const J = (d: any) => Response.json(d);
       if (u.pathname.startsWith("/api/setup")) { const r = setupApi(req.method, u.pathname, body); if (r) return J(r); }
+      if (u.pathname === "/api/browser/power") { const r = browserApi(req.method, body); if (r) return J(r); }
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname === "/api/update") return J(UPD);
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
@@ -183,7 +184,7 @@ function setupReset(show = true) {
 }
 function setupApi(m: string, p: string, body: any) {
   if (!SETUP) return null;
-  if (p === "/api/setup") return { show: SETUP.show, done: SETUP.done, steps: SETUP.steps, accounts: SETUP.accounts, logins: SETUP.logins };
+  if (p === "/api/setup") return { show: SETUP.show, done: SETUP.done, steps: SETUP.steps, accounts: SETUP.accounts, logins: SETUP.logins, browser: SETUP.browser };
   if (p === "/api/setup/done") { SETUP.done = true; SETUP.show = false; return { ok: true }; }
   const mm = p.match(/^\/api\/setup\/login\/(\w+)(\/code)?$/);
   if (!mm) return null;
@@ -194,6 +195,13 @@ function setupApi(m: string, p: string, body: any) {
   else if (m === "DELETE") SETUP.logins[prov] = { ...SETUP.logins[prov], state: "cancelled" };
   else if (m === "GET" && SETUP.next[prov]) { SETUP.logins[prov] = { ...SETUP.logins[prov], ...SETUP.next[prov] }; delete SETUP.next[prov]; }
   return SETUP.logins[prov];
+}
+// Browser für die Agents: SETUP.browser ist die Ansicht des Servers, SETUP.next.browser der nächste Abruf
+function browserApi(m: string, body: any) {
+  if (!SETUP || !SETUP.browser) return null;
+  if (m === "POST") SETUP.browser = { ...SETUP.browser, job: { on: !!body?.on, phase: body?.on ? "pull" : "stop", percent: null, error: null, startedAt: 1, endedAt: null } };
+  else if (SETUP.next.browser) { SETUP.browser = { ...SETUP.browser, ...SETUP.next.browser }; delete SETUP.next.browser; }
+  return SETUP.browser;
 }
 const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
 let LANG = "de";
@@ -2987,4 +2995,101 @@ test("Einrichtungsassistent erscheint nicht, wenn alles eingerichtet ist; in den
     expect(d.querySelector(".setupwiz")).not.toBeNull();
     await w.happyDOM.abort(); w.close();
   } finally { SETUP = null; }
+});
+
+test("Einrichtungsassistent: Browser für die Agents einrichten, Fortschritt, dann im Browser anmelden", async () => {
+  setupReset(true);
+  SETUP.browser = { docker: true, available: true, reason: null, on: false, running: false, job: null, ctl: true };
+  try {
+    const w = await boot();
+    const d = w.document;
+    await tick(100);
+    const wiz = () => d.querySelector(".setupwiz") as any;
+    // Willkommen, drei Konten, Browser, Abschluss
+    expect(wiz().querySelectorAll("[data-step-item]").length).toBe(6);
+    expect(wiz().textContent).toContain("Optional");
+    (wiz().querySelector("[data-setup-next]") as any).click(); await tick();
+    (wiz().querySelector("[data-setup-skip]") as any).click(); await tick();
+    (wiz().querySelector("[data-setup-skip]") as any).click(); await tick();
+    (wiz().querySelector("[data-setup-next]") as any).click(); await tick();
+    expect(wiz().querySelector("h2")!.textContent).toContain("Browser für die Agents");
+    expect(wiz().querySelector("[data-setup-skip]")).not.toBeNull();
+    calls.length = 0;
+    (wiz().querySelector("[data-browser-on]") as any).click();
+    await tick();
+    expect(calls.find(c => c.m === "POST" && c.p === "/api/browser/power")!.body).toEqual({ on: true });
+    expect(wiz().textContent).toContain("Chrome wird heruntergeladen");
+    // Während des Downloads darf man weitergehen
+    expect(wiz().querySelector("[data-setup-next]")).not.toBeNull();
+    SETUP.next.browser = { job: { on: true, phase: "pull", percent: 42, error: null } };
+    await tick(120);
+    expect(wiz().querySelector('[role="progressbar"]')!.getAttribute("aria-valuenow")).toBe("42");
+    SETUP.next.browser = { on: true, running: true, job: { on: true, phase: "done", percent: null, error: null } };
+    await tick(120);
+    expect(wiz().textContent).toContain("Der Browser läuft");
+    expect(wiz().querySelector("[data-setup-browser]")).not.toBeNull();
+    (wiz().querySelector("[data-setup-next]") as any).click(); await tick();
+    expect(wiz().textContent).toContain("Eingeschaltet");
+    calls.length = 0;
+    (wiz().querySelector(".sw-tile[data-setup-browser]") as any).click();
+    await tick();
+    expect(calls.some(c => c.m === "POST" && c.p === "/api/setup/done")).toBe(true);
+    expect(wiz()).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { SETUP = null; }
+});
+
+test("Einrichtungsassistent: Browser-Fehler mit neuem Versuch; ohne x86_64 nur ein Hinweis; ohne Docker kein Schritt", async () => {
+  setupReset(true);
+  SETUP.browser = { docker: true, available: true, reason: null, on: false, running: false, job: { on: true, phase: "failed", percent: null, error: "Chrome ließ sich nicht herunterladen" }, ctl: true };
+  try {
+    let w = await boot();
+    let d = w.document;
+    await tick(100);
+    const wiz = () => d.querySelector(".setupwiz") as any;
+    for (let i = 0; i < 4; i++) { ((wiz().querySelector("[data-setup-next]") || wiz().querySelector("[data-setup-skip]")) as any).click(); await tick(); }
+    expect(wiz().querySelector("[role=alert]")!.textContent).toContain("Chrome ließ sich nicht herunterladen");
+    expect(wiz().querySelector("[data-browser-on]")!.textContent).toContain("Erneut versuchen");
+    await w.happyDOM.abort(); w.close();
+
+    setupReset(true);
+    SETUP.browser = { docker: true, available: false, reason: "Chrome gibt es für Linux nur auf x86_64", on: false, running: false, job: null, ctl: true };
+    w = await boot(); d = w.document; await tick(100);
+    for (let i = 0; i < 4; i++) { ((wiz().querySelector("[data-setup-next]") || wiz().querySelector("[data-setup-skip]")) as any).click(); await tick(); }
+    expect(wiz().textContent).toContain("nur auf x86_64");
+    expect(wiz().querySelector("[data-browser-on]")).toBeNull();
+    expect(wiz().querySelector("[data-setup-next]")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+
+    setupReset(true);
+    SETUP.browser = { docker: false, available: false, reason: "Nur mit der Docker-Installation", on: false, running: false, job: null, ctl: false };
+    w = await boot(); d = w.document; await tick(100);
+    expect(wiz().querySelectorAll("[data-step-item]").length).toBe(5);
+    await w.happyDOM.abort(); w.close();
+  } finally { SETUP = null; }
+});
+
+test("Einstellungen im Docker-Betrieb: Schalter Browser lädt und startet Chrome über die App", async () => {
+  const keep = JSON.parse(JSON.stringify(FEAT));
+  Object.assign(FEAT, { docker: "image", browserX64: true, browserJob: null });
+  FEAT.features.browser = false; FEAT.avail.browser = true;
+  setupReset(false);
+  SETUP.browser = { docker: true, available: true, reason: null, on: false, running: false, job: null, ctl: true };
+  try {
+    const w = await openSettings();
+    const d = w.document;
+    const sw = () => d.getElementById("featGroup")!.querySelector('[data-feat="browser"]') as any;
+    expect(d.getElementById("featGroup")!.textContent).toContain("etwa 1,5 GB");
+    expect(sw().disabled).toBe(false);
+    calls.length = 0;
+    sw().click();
+    await tick(100);
+    expect(calls.find(c => c.m === "POST" && c.p === "/api/browser/power")!.body).toEqual({ on: true });
+    expect(calls.some(c => c.m === "PUT" && c.p === "/api/settings/features")).toBe(false);
+    await w.happyDOM.abort(); w.close();
+  } finally {
+    SETUP = null;
+    for (const k of Object.keys(FEAT)) delete (FEAT as any)[k];
+    Object.assign(FEAT, keep);
+  }
 });

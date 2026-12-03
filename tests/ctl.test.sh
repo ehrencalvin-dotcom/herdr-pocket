@@ -14,10 +14,12 @@ case "$*" in *"$FAKE_FAIL"*) [ -n "$FAKE_FAIL" ] && exit 1 ;; esac
 exit 0
 X
 chmod +x "$T/bin/docker"
+# Rechnerarchitektur fälschen: Chrome gibt es nur auf x86_64
+printf '#!/bin/sh\necho "${FAKE_ARCH:-x86_64}"\n' > "$T/bin/uname"; chmod +x "$T/bin/uname"
 export PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FAKE_FAIL="" CTL_DIR="$T/ctl" POCKET_DIR="$T/pocket" COMPOSE_PROJECT_NAME=testpocket
 FAIL=0
 check() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FEHL $name"; FAIL=1; fi; }
-reset() { : > "$T/log"; rm -f "$T/ctl/"*; printf 'POCKET_TAG=sha-1111111\nPORT=7683\n' > "$T/pocket/.env"; : > "$T/pocket/compose.yaml"; FAKE_FAIL=""; }
+reset() { : > "$T/log"; rm -f "$T/ctl/"*; printf 'POCKET_TAG=sha-1111111\nPORT=7683\nCOMPOSE_PROFILES=cloudflare\nBROWSER_IMAGE=lscr.io/linuxserver/chrome:158.0-ls141\n' > "$T/pocket/.env"; : > "$T/pocket/compose.yaml"; FAKE_FAIL=""; export FAKE_ARCH=x86_64; }
 req() { printf '%s' "$1" > "$T/ctl/request.json"; ${CTL_SHELL:-sh} "$CTL" --once >/dev/null 2>&1; }
 res() { cat "$T/ctl/result.json" 2>/dev/null; }
 logged() { grep -qF -- "$1" "$T/log"; }
@@ -85,6 +87,46 @@ check "Ergebnis ist eine Zeile" test "$(wc -l < "$T/ctl/result.json")" = 1
 
 reset; req '{"id":"a1b2c3e5","cmd":"restart-browser"}'
 check "restart-browser" logged "restart browser"
+
+# Browser an- und abschalten aus der App: Image laden, Profil in .env, Container starten bzw. entfernen
+reset; req '{"id":"b1b2c3d4","cmd":"browser-on"}'
+check "browser-on lädt das Image aus .env" logged "pull lscr.io/linuxserver/chrome:158.0-ls141"
+check "browser-on setzt das Profil" grep -qx 'COMPOSE_PROFILES=cloudflare,browser' "$T/pocket/.env"
+check "browser-on startet nur den Browser" logged "--profile browser up -d --no-deps browser"
+check "browser-on behält andere Werte" grep -qx 'POCKET_TAG=sha-1111111' "$T/pocket/.env"
+check "browser-on ok" has '"ok":true'
+check "browser-on schreibt Fortschritt" grep -q '^phase start' "$T/ctl/browser.log"
+
+reset; req '{"id":"b1b2c3d5","cmd":"browser-on"}'; req '{"id":"b1b2c3d6","cmd":"browser-on"}'
+check "browser-on zweimal: Profil einmal" grep -qx 'COMPOSE_PROFILES=cloudflare,browser' "$T/pocket/.env"
+
+reset; FAKE_FAIL="pull lscr"; req '{"id":"b1b2c3d7","cmd":"browser-on"}'
+check "Download scheitert: Ergebnis false" has '"ok":false'
+check "Download scheitert: Profil unverändert" grep -qx 'COMPOSE_PROFILES=cloudflare' "$T/pocket/.env"
+check "Download scheitert: kein up" bash -c "! grep -q 'up -d' '$T/log'"
+
+reset; FAKE_FAIL="up -d --no-deps browser"; req '{"id":"b1b2c3d8","cmd":"browser-on"}'
+check "Start scheitert: Ergebnis false" has '"ok":false'
+check "Start scheitert: Profil zurück" grep -qx 'COMPOSE_PROFILES=cloudflare' "$T/pocket/.env"
+
+reset; FAKE_ARCH=aarch64; req '{"id":"b1b2c3d9","cmd":"browser-on"}'
+check "ARM: ohne docker" nolog
+check "ARM: abgelehnt" has 'x86_64'
+
+reset; sed -i 's#^BROWSER_IMAGE=.*#BROWSER_IMAGE=evil;rm -rf /#' "$T/pocket/.env"; req '{"id":"b1b2c3e1","cmd":"browser-on"}'
+check "ungültiges Image ohne docker" nolog
+check "ungültiges Image abgelehnt" has '"ok":false'
+
+reset; sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=browser,cloudflare/' "$T/pocket/.env"; req '{"id":"b1b2c3e2","cmd":"browser-off"}'
+check "browser-off entfernt den Container" logged "--profile browser rm -sf browser"
+check "browser-off nimmt das Profil heraus" grep -qx 'COMPOSE_PROFILES=cloudflare' "$T/pocket/.env"
+check "browser-off ok" has '"ok":true'
+
+reset; sed -i 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=browser/' "$T/pocket/.env"; req '{"id":"b1b2c3e3","cmd":"browser-off"}'
+check "browser-off: letztes Profil weg" grep -qx 'COMPOSE_PROFILES=' "$T/pocket/.env"
+
+reset; sed -i '/^COMPOSE_PROFILES=/d' "$T/pocket/.env"; req '{"id":"b1b2c3e4","cmd":"browser-on"}'
+check "browser-on ohne Profilzeile legt sie an" grep -qx 'COMPOSE_PROFILES=browser' "$T/pocket/.env"
 
 reset; ${CTL_SHELL:-sh} "$CTL" --once >/dev/null 2>&1
 check "alive wird geschrieben" test -f "$T/ctl/alive"

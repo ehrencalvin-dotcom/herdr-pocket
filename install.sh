@@ -112,6 +112,7 @@ if [ -f "$CONF" ] && [ -s "$STATE/features.json" ] && command -v jq >/dev/null; 
   [ "$(fj '.localModel | type')" = string ] && LOCAL_MODEL=$(fj .localModel)
   TELEGRAM=$(yn "$(fj .telegram)" "${TELEGRAM:-}"); MAIL=$(yn "$(fj .mail)" "${MAIL:-}")
   SEARCH=$(yn "$(fj .search)" "${SEARCH:-}"); GH=$(yn "$(fj .gh)" "${GH:-}"); AGENT_TIPS=$(yn "$(fj .agentTips)" "${AGENT_TIPS:-}")
+  BROWSER=$(yn "$(fj .browser)" "${BROWSER:-}")
 fi
 [ $YES = 1 ] && [ ! -f "$CONF" ] && die "--yes braucht einen früheren Lauf mit gespeicherten Antworten"
 
@@ -168,8 +169,10 @@ if [ "${LOGIN:-}" = passwort ]; then
 fi
 
 echo " Wählbare Bausteine"
-if [ "$ARCH" = x86_64 ]; then yesno BROWSER "Browser für die Agents (Chrome im Docker-Container, im Tab Browser sichtbar)" n
-else BROWSER=n; echo "   Browser für die Agents: auf $ARCH nicht verfügbar (Chrome gibt es für Linux nur auf x86_64)"; fi
+# Browser für die Agents: keine Frage mehr, er wird in der App eingeschaltet (Einrichtungsassistent oder Einstellungen).
+# Hier nur vorbereiten (auf x86_64); ein schon eingeschalteter Browser bleibt an.
+if [ "$ARCH" = x86_64 ]; then BROWSER=${BROWSER:-n}; BROWSER_PREP=j
+else BROWSER=n; BROWSER_PREP=n; fi
 yesno VOICE "Sprachnachrichten über Groq Whisper (sonst Diktat des Handys)" n
 on VOICE && secret GROQ_NEW "Groq-API-Key"
 yesno TELEGRAM "Telegram für Ergebnisse von Aufträgen (Bot-Token und Chat in den Einstellungen der App)" n
@@ -235,7 +238,7 @@ if on MAIL && [ -n "${SMTP_HOST:-}" ]; then
   case "$SMTP_FROM" in *@*.*) ;; *) die "Absender-Adresse für E-Mail fehlt oder ist ungültig" ;; esac
   sec=starttls; [ "$SMTP_PORT" = 465 ] && sec=tls; [ "$SMTP_PORT" = 25 ] && sec=none
 fi
-on BROWSER && APP_ENV+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:${BROWSER_PORT:-7684}")
+on BROWSER_PREP && APP_ENV+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:${BROWSER_PORT:-7684}")
 on TELEGRAM && { [ -s "$STATE/telegram.key" ] || TODO+=("Telegram: Bot bei @BotFather anlegen, Token und Gruppen-ID in der App eintragen (Einstellungen, Telegram)"); }
 
 # ---------- Compose ----------
@@ -279,7 +282,7 @@ mkdir -p "$BROWSER_DIR/custom-services"
 } | write_if_changed "$D/.env" 600 && ok ".env geschrieben" || ok ".env unverändert"
 printf '%s\n' "${APP_ENV[@]}" | write_if_changed "$D/app.env" 600 && ok "app.env geschrieben" || ok "app.env unverändert"
 
-if on BROWSER; then
+if on BROWSER_PREP; then
   mkdir -p "$BROWSER_DIR/config/.config/google-chrome" "$BROWSER_DIR/custom-services"
   write_if_changed "$BROWSER_DIR/custom-services/cdp-forward" 755 <<'EOF' || true
 #!/lsiopy/bin/python3
@@ -304,7 +307,7 @@ async def main():
     async with srv: await srv.serve_forever()
 asyncio.run(main())
 EOF
-  TODO+=("Im Tab Browser der App einmal bei den Seiten anmelden, die die Agents nutzen sollen")
+  on BROWSER && TODO+=("Im Tab Browser der App einmal bei den Seiten anmelden, die die Agents nutzen sollen")
 fi
 
 # Compose nimmt Variablen der Shell vor .env: die eigenen Umgebungsvariablen dürfen .env nicht überdecken

@@ -29,6 +29,8 @@ if [ -s "$STATE/features.json" ] && [ "${POCKET_CONF_WINS:-}" != 1 ]; then
   [ "$(fj '.localModel | type')" = string ] && LOCAL_MODEL=$(fj .localModel)
   TELEGRAM=$(yn "$(fj .telegram)" "${TELEGRAM:-}"); MAIL=$(yn "$(fj .mail)" "${MAIL:-}")
   SEARCH=$(yn "$(fj .search)" "${SEARCH:-}"); GH=$(yn "$(fj .gh)" "${GH:-}"); AGENT_TIPS=$(yn "$(fj .agentTips)" "${AGENT_TIPS:-}")
+  # Browser für die Agents: schaltet die App (Einrichtungsassistent, Einstellungen) samt Container
+  BROWSER=$(yn "$(fj .browser)" "${BROWSER:-}")
 fi
 PREV_USAGE=${USAGE:-n}; PREV_TIPS=${TIPS:-n}
 on AG_CLAUDE || on AG_CODEX || on AG_OPENCODE || { warn "kein Agent gewählt"; AG_CLAUDE=j; }

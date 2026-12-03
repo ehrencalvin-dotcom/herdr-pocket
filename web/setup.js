@@ -1,5 +1,6 @@
 // Einrichtungsassistent: erscheint beim ersten Besuch, solange ein gewähltes Konto (Claude, Codex, GitHub) fehlt.
-// Schritt für Schritt: Willkommen, je Konto eine Anmeldung über die CLI auf dem Server, Abschluss mit Übersicht.
+// Schritt für Schritt: Willkommen, je Konto eine Anmeldung über die CLI auf dem Server, im Docker-Betrieb der Browser
+// für die Agents (die App lädt Chrome und startet ihn), Abschluss mit Übersicht.
 // Der Server merkt sich „fertig“ (auch nach „Später“), in den Einstellungen lässt er sich wieder öffnen.
 (function () {
   const api = window.HerdrApi;
@@ -16,6 +17,7 @@
     ext: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg>',
     lock: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>',
+    browser: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9S9.4 5.6 12 3z"/></svg>',
     hello: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>',
   };
   const INFO = {
@@ -25,7 +27,11 @@
       desc: "Codex nutzt dein ChatGPT-Konto (Plus, Pro, Business oder Enterprise). Die Anmeldung gilt für alle Codex-Agents auf diesem Server." },
     gh: { name: "GitHub", title: "GitHub verbinden", short: "Pull Requests, CI und Fehlerberichte",
       desc: "Mit GitHub zeigt die App Pull Requests und den Stand der Tests, und Agents können Pull Requests anlegen." },
+    browser: { name: "Browser", title: "Browser für die Agents", short: "Chrome, den die Agents bedienen",
+      desc: "Ein eigener Chrome auf dem Server, den deine Agents bedienen können, etwa um Webseiten zu prüfen oder Formulare auszufüllen. Im Tab Browser siehst du live zu und kannst selbst eingreifen." },
   };
+  const BUSY = ["pull", "start", "connect", "stop"];
+  const PHASE = { pull: "Chrome wird heruntergeladen", start: "Chrome wird gestartet", connect: "Agents werden mit dem Browser verbunden", stop: "Browser wird ausgeschaltet" };
   const OPTIONAL = [
     ["tgGroup", "Telegram", "Ergebnisse von Aufträgen aufs Handy"],
     ["voiceGroup", "Spracheingabe", "Sprachnachrichten statt Tippen"],
@@ -35,7 +41,14 @@
 
   let W = null;   // { data, idx, skipped, timer, root, err }
 
-  const steps = () => ["welcome", ...W.data.steps, "finish"];
+  const B = () => W.data.browser || null;
+  const hasBrowserStep = () => !!(B() && B().docker);
+  const steps = () => ["welcome", ...W.data.steps, ...(hasBrowserStep() ? ["browser"] : []), "finish"];
+  const bJob = () => (B() && B().job) || null;
+  const bBusy = () => !!(bJob() && BUSY.includes(bJob().phase));
+  const bOn = () => !!(B() && B().on && !bBusy());
+  const isDone = s => s === "browser" ? bOn() : isLoggedIn(s);
+  const isOff = s => s === "browser" ? !(B() && B().available) : !acct(s).installed;
   const acct = p => W.data.accounts.find(a => a.provider === p) || { provider: p, installed: false, loggedIn: false, account: null };
   const login = p => (W.data.logins || {})[p] || null;
   const isLoggedIn = p => acct(p).loggedIn || !!(login(p) && login(p).state === "done");
@@ -58,22 +71,31 @@
         let cls = i === W.idx ? "cur" : i < W.idx ? "past" : "";
         let mark = String(i + 1);
         if (s !== "welcome" && s !== "finish") {
-          if (isLoggedIn(s)) { cls += " ok"; mark = ICON.check; } else if (W.skipped.has(s) || !acct(s).installed) { cls += " skip"; mark = ICON.skip; }
+          if (isDone(s)) { cls += " ok"; mark = ICON.check; } else if (W.skipped.has(s) || isOff(s)) { cls += " skip"; mark = ICON.skip; }
         } else if (i < W.idx) { cls += " ok"; mark = ICON.check; }
         return '<li data-step-item class="' + cls.trim() + '"' + (i === W.idx ? ' aria-current="step"' : "") + '><span class="sw-dot">' + mark + '</span><span class="sw-st"><b>' + label + '</b><small>' + sub + '</small></span></li>';
       }).join("") + '</ol>' +
       '<div class="sw-note">' + ICON.lock + '<span>Die Anmeldungen bleiben auf deinem Server. Die App sieht keine Passwörter.</span></div></aside>';
   }
 
+  function bChip() {
+    const b = B();
+    if (bBusy()) return '<span class="sw-chip todo"><span>Wird eingerichtet</span></span>';
+    if (bOn()) return '<span class="sw-chip ok">' + ICON.check + '<span>Eingeschaltet</span></span>';
+    if (!b.available) return '<span class="sw-chip off"><span>Nicht verfügbar</span></span>';
+    if (W.skipped.has("browser")) return '<span class="sw-chip off">' + ICON.skip + '<span>Übersprungen</span></span>';
+    return '<span class="sw-chip off"><span>Optional</span></span>';
+  }
   function accountList() {
-    return '<div class="sw-list">' + W.data.steps.map(p => '<div class="sw-acct"><span class="sw-logo ' + p + '">' + ICON[p] + '</span><span class="sw-an"><b>' + INFO[p].name + '</b><small>' + INFO[p].short + '</small></span>' + chip(p) + '</div>').join("") + '</div>';
+    const row = (p, c) => '<div class="sw-acct"><span class="sw-logo ' + p + '">' + ICON[p] + '</span><span class="sw-an"><b>' + INFO[p].name + '</b><small>' + INFO[p].short + '</small></span>' + c + '</div>';
+    return '<div class="sw-list">' + W.data.steps.map(p => row(p, chip(p))).join("") + (hasBrowserStep() ? row("browser", bChip()) : "") + '</div>';
   }
 
   function welcomeHTML() {
     return '<div class="sw-hero">' + ICON.hello + '</div>' +
       '<h2 id="swTitle" tabindex="-1">Willkommen bei herdr</h2>' +
       '<p class="sw-lead">In wenigen Schritten verbindest du die Konten, mit denen deine Agents arbeiten. Jede Anmeldung läuft über die offizielle Seite des Anbieters und dauert etwa eine Minute.</p>' +
-      (W.data.steps.length ? accountList() : '<p class="sw-muted">Für die gewählten Agents ist keine Anmeldung nötig.</p>');
+      (W.data.steps.length || hasBrowserStep() ? accountList() : '<p class="sw-muted">Für die gewählten Agents ist keine Anmeldung nötig.</p>');
   }
 
   function howto(items) {
@@ -108,7 +130,33 @@
     return err + '<div class="sw-start"><button type="button" class="btn primary sw-btn sw-lg" data-login-start>' + (st === "failed" ? "Erneut versuchen" : INFO[p].name + " anmelden") + '</button><span class="sw-muted">Die Anmeldeseite öffnet sich in einem neuen Tab.</span></div>';
   }
 
+  // Browser: einschalten (ctl lädt Chrome und startet ihn), Fortschritt, danach im Browser bei den eigenen Seiten anmelden
+  function browserPanelHTML() {
+    const b = B(), j = bJob();
+    if (!b.available) return '<div class="sw-panel info"><div class="sw-pt"><b>Der Browser ist hier nicht verfügbar.</b><span>' + esc(b.reason || "") + '</span></div></div>';
+    if (bBusy()) {
+      const pct = j.phase === "pull" && typeof j.percent === "number" ? j.percent : null;
+      return '<div class="sw-power"><div class="sw-wait"><span class="sw-spin" aria-hidden="true"></span><span><span>' + PHASE[j.phase] + ' …</span>' + (pct !== null ? ' <b data-noi18n>' + pct + ' %</b>' : "") + '</span></div>' +
+        '<div class="sw-bar' + (pct === null ? " indet" : "") + '" role="progressbar" aria-label="Fortschritt"' + (pct !== null ? ' aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100"' : "") + '><span style="width:' + (pct === null ? 35 : pct) + '%"></span></div>' +
+        '<span class="sw-muted">Chrome ist etwa 1,5 GB groß, das dauert je nach Leitung ein paar Minuten. Du kannst schon weitergehen, es läuft im Hintergrund weiter.</span></div>';
+    }
+    if (bOn()) {
+      return '<div class="sw-panel ok sw-pop"><span class="sw-bigcheck">' + ICON.check + '</span><div class="sw-pt"><b>Der Browser läuft</b><span>' + (b.running ? "Claude, Codex und opencode können ihn jetzt bedienen." : "Er ist eingeschaltet, antwortet aber gerade nicht. Gleich noch einmal versuchen.") + '</span></div></div>' +
+        '<div class="sw-sub">Noch ein Schritt</div>' +
+        howto([["Bei deinen Seiten anmelden", "Melde dich im Browser bei den Seiten an, die deine Agents nutzen sollen, etwa GitHub oder Google. Die Anmeldungen bleiben im Browser gespeichert.",
+          '<div class="sw-row"><button type="button" class="btn primary sw-btn" data-setup-browser>' + ICON.browser + '<span>Browser öffnen</span></button></div>']]);
+    }
+    const err = j && j.phase === "failed" && j.on ? '<div class="sw-alert" role="alert"><b>Einrichtung nicht gelungen</b><span data-noi18n>' + esc(j.error || "") + '</span></div>'
+      : W.err ? '<div class="sw-alert" role="alert"><b>Das hat nicht geklappt</b><span data-noi18n>' + esc(W.err) + '</span></div>' : "";
+    return err + '<ul class="sw-facts"><li>' + ICON.check + '<span>Eigener Chrome im Docker-Container, getrennt von deinem Rechner</span></li>' +
+      '<li>' + ICON.check + '<span>Automatisch verbunden mit Claude, Codex und opencode</span></li>' +
+      '<li>' + ICON.check + '<span>Jederzeit in den Einstellungen wieder auszuschalten</span></li></ul>' +
+      '<div class="sw-start"><button type="button" class="btn primary sw-btn sw-lg" data-browser-on>' + (j && j.phase === "failed" && j.on ? "Erneut versuchen" : "Browser einrichten") + '</button><span class="sw-muted">Lädt Chrome herunter (etwa 1,5 GB) und startet ihn.</span></div>';
+  }
+
   function stepHTML(p) {
+    if (p === "browser") return '<div class="sw-head"><span class="sw-logo lg browser">' + ICON.browser + '</span><div><h2 id="swTitle" tabindex="-1">' + INFO.browser.title + '</h2><p class="sw-lead">' + INFO.browser.desc + '</p></div></div>' +
+      '<div class="sw-stage" aria-live="polite">' + browserPanelHTML() + '</div>';
     return '<div class="sw-head"><span class="sw-logo lg ' + p + '">' + ICON[p] + '</span><div><h2 id="swTitle" tabindex="-1">' + INFO[p].title + '</h2><p class="sw-lead">' + INFO[p].desc + '</p></div></div>' +
       '<div class="sw-stage" aria-live="polite">' + panelHTML(p) + '</div>';
   }
@@ -117,15 +165,16 @@
     return '<div class="sw-hero ok sw-pop">' + ICON.check + '</div>' +
       '<h2 id="swTitle" tabindex="-1">Einrichtung abgeschlossen</h2>' +
       '<p class="sw-lead">So ist der Stand. Übersprungene Konten kannst du jederzeit in den Einstellungen nachholen.</p>' +
-      (W.data.steps.length ? accountList() : "") +
-      '<div class="sw-sub">Optional</div><div class="sw-tiles">' + OPTIONAL.map(o => '<button type="button" class="sw-tile" data-setup-goto="' + o[0] + '"><b>' + o[1] + '</b><small>' + o[2] + '</small></button>').join("") + '</div>';
+      (W.data.steps.length || hasBrowserStep() ? accountList() : "") +
+      '<div class="sw-sub">Optional</div><div class="sw-tiles">' +
+      (bOn() ? '<button type="button" class="sw-tile" data-setup-browser><b>Browser öffnen</b><small>Bei deinen Seiten anmelden</small></button>' : "") + OPTIONAL.map(o => '<button type="button" class="sw-tile" data-setup-goto="' + o[0] + '"><b>' + o[1] + '</b><small>' + o[2] + '</small></button>').join("") + '</div>';
   }
 
   function actionsHTML() {
     const s = steps()[W.idx];
     if (s === "welcome") return '<button type="button" class="btn ghost sw-btn" data-setup-later>Später einrichten</button><span class="sw-grow"></span><button type="button" class="btn primary sw-btn" data-setup-next>Einrichtung starten</button>';
     if (s === "finish") return '<span class="sw-grow"></span><button type="button" class="btn primary sw-btn sw-lg" data-setup-finish>Zur App</button>';
-    const ready = isLoggedIn(s) || !acct(s).installed;
+    const ready = s === "browser" ? bOn() || bBusy() || isOff(s) : isLoggedIn(s) || !acct(s).installed;
     return '<button type="button" class="btn ghost sw-btn" data-setup-back>Zurück</button><span class="sw-grow"></span>' +
       (ready ? '<button type="button" class="btn primary sw-btn" data-setup-next>Weiter</button>' : '<button type="button" class="btn ghost sw-btn" data-setup-skip>Überspringen</button>');
   }
@@ -148,9 +197,22 @@
     poll();
   }
 
-  // Laufende Anmeldung abfragen, bis sie fertig, gescheitert oder abgebrochen ist
+  // Laufende Anmeldung abfragen, bis sie fertig, gescheitert oder abgebrochen ist; den Browser, solange er umgeschaltet wird
   function poll() {
     clearTimeout(W.timer);
+    if (bBusy()) {
+      W.timer = setTimeout(async () => {
+        if (!W) return;
+        try {
+          const v = await api.get("/api/browser/power");
+          if (!W) return;
+          const before = JSON.stringify(B());
+          W.data.browser = v;
+          if (JSON.stringify(v) !== before) render(false); else poll();
+        } catch (e) { if (W) { W.err = e.message; render(false); } }
+      }, POLL());
+      return;
+    }
     const s = steps()[W.idx], l = login(s);
     if (!l || !ACTIVE.includes(l.state)) return;
     W.timer = setTimeout(async () => {
@@ -183,7 +245,24 @@
     render(false);
   }
 
+  async function browserOn() {
+    W.err = null;
+    try { W.data.browser = await api.post("/api/browser/power", { on: true }); }
+    catch (e) { W.err = e.message; }
+    render(false);
+  }
+
+  // Nach dem Schließen in den Tab Browser; die App kennt ihn erst, wenn ihr Zustand den eingeschalteten Browser zeigt
+  function openBrowserTab(tries) {
+    if (location.hash === "#browser") return;
+    const b = document.createElement("button");
+    b.type = "button"; b.hidden = true; b.setAttribute("data-open-browser", "");
+    document.body.appendChild(b); b.click(); b.remove();
+    if (location.hash !== "#browser" && tries > 0) setTimeout(() => openBrowserTab(tries - 1), 300);
+  }
+
   function cancelActive(p) {
+    if (p === "browser") return;   // der Browser läuft im Hintergrund weiter
     const l = login(p);
     if (l && ACTIVE.includes(l.state)) { W.data.logins[p] = { ...l, state: "cancelled" }; api.del("/api/setup/login/" + p).catch(() => {}); }
   }
@@ -211,7 +290,7 @@
   }
 
   function onClick(e) {
-    const t = e.target.closest("[data-setup-next],[data-setup-back],[data-setup-skip],[data-setup-later],[data-setup-finish],[data-setup-goto],[data-login-start],[data-login-copy],[data-login-open]");
+    const t = e.target.closest("[data-setup-next],[data-setup-back],[data-setup-skip],[data-setup-later],[data-setup-finish],[data-setup-goto],[data-setup-browser],[data-browser-on],[data-login-start],[data-login-copy],[data-login-open]");
     if (!t || !W) return;
     const s = steps()[W.idx];
     // Der Link öffnet die Seite selbst (neuer Tab); den Einmalcode gleich mitkopieren
@@ -222,6 +301,8 @@
     else if (t.matches("[data-setup-skip]")) { cancelActive(s); W.skipped.add(s); go(W.idx + 1); }
     else if (t.matches("[data-setup-later],[data-setup-finish]")) close(true);
     else if (t.matches("[data-login-start]")) startLogin(s);
+    else if (t.matches("[data-browser-on]")) browserOn();
+    else if (t.matches("[data-setup-browser]")) close(true).then(() => openBrowserTab(20));
     else if (t.matches("[data-login-copy]")) { const l = login(s); if (l && l.code) copy(l.code, t); }
     else if (t.matches("[data-setup-goto]")) {
       const id = t.dataset.setupGoto;

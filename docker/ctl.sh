@@ -1,8 +1,9 @@
 #!/bin/sh
 # Steuerdienst: der einzige Dienst mit dem Docker-Socket. Er führt nur feste Befehle aus, die die App
 # (oder ein Agent) als Datei $CTL_DIR/request.json ablegt:
-#   {"id":"<hex>","cmd":"restart-app"|"restart-herdr"|"restart-browser"|"update-app","tag":"sha-<hex>"|"latest"}
+#   {"id":"<hex>","cmd":"restart-app"|"restart-herdr"|"restart-browser"|"browser-on"|"browser-off"|"update-app","tag":"sha-<hex>"|"latest"}
 # Ergebnis in $CTL_DIR/result.json: {"id":"…","ok":true|false,"msg":"…","at":<ms>}. Lebenszeichen: $CTL_DIR/alive.
+# Fortschritt von browser-on und browser-off: $CTL_DIR/browser.log ("phase pull|start|stop", dazu die Ausgabe von docker pull).
 # Aufruf: ctl.sh (Schleife) oder ctl.sh --once (ein Durchlauf, für Tests)
 set -u
 CTL_DIR=${CTL_DIR:-/ctl}
@@ -29,7 +30,7 @@ handle() {
   # Eine Zeile, sonst nichts: grep, cut und sed arbeiten zeilenweise und ließen weitere Zeilen durch
   case "$body" in *"$NL"*|*"$CR"*) result "" false "Ungültiger Auftrag"; return 0 ;; esac
   # Genau diese Form, sonst nichts: keine weiteren Felder, keine Sonderzeichen
-  if ! printf '%s' "$body" | grep -Eqx '\{"id":"[0-9a-f-]{8,64}","cmd":"(restart-app|restart-herdr|restart-browser|update-app)"(,"tag":"[^"]{0,80}")?\}'; then
+  if ! printf '%s' "$body" | grep -Eqx '\{"id":"[0-9a-f-]{8,64}","cmd":"(restart-app|restart-herdr|restart-browser|browser-on|browser-off|update-app)"(,"tag":"[^"]{0,80}")?\}'; then
     id=$(printf '%s' "$body" | grep -Eo '"id":"[0-9a-f-]{8,64}"' | head -1 | cut -d'"' -f4)
     result "$id" false "Ungültiger Auftrag"; return 0
   fi
@@ -43,6 +44,25 @@ handle() {
       dc restart app >/dev/null 2>&1 || echo "ctl: Neustart der App ging nicht" >&2 ;;
     restart-browser)
       if dc restart browser >/dev/null 2>&1; then result "$id" true "Browser neu gestartet"; else result "$id" false "Neustart des Browsers ging nicht"; fi ;;
+    browser-on)
+      # Chrome gibt es für Linux nur auf x86_64; das Image steht fest in .env (install.sh), nie aus dem Auftrag
+      case "$(uname -m)" in x86_64|amd64) ;; *) result "$id" false "Chrome gibt es für Linux nur auf x86_64"; return 0 ;; esac
+      img=$(sed -n 's/^BROWSER_IMAGE=//p' "$ENVF" | head -1)
+      if ! printf '%s' "$img" | grep -Eqx '[a-z0-9][a-z0-9./_-]*(:[A-Za-z0-9._-]+)?'; then result "$id" false "Kein gültiges Browser-Image in .env, install.sh erneut ausführen"; return 0; fi
+      old=$(sed -n 's/^COMPOSE_PROFILES=//p' "$ENVF" | head -1)
+      log="$CTL_DIR/browser.log"; echo "phase pull" > "$log"; chmod 600 "$log"
+      if ! docker pull "$img" >> "$log" 2>&1; then result "$id" false "Chrome ließ sich nicht herunterladen"; return 0; fi
+      echo "phase start" >> "$log"
+      set_env COMPOSE_PROFILES "$(profiles_with "$old" browser)" || { result "$id" false "Einstellung ließ sich nicht speichern"; return 0; }
+      if ! dc --profile browser up -d --no-deps browser >> "$log" 2>&1; then set_env COMPOSE_PROFILES "$old"; result "$id" false "Chrome ließ sich nicht starten"; return 0; fi
+      result "$id" true "Browser läuft" ;;
+    browser-off)
+      # Nur der Container geht; Image und Profil (Anmeldungen) bleiben für ein späteres Einschalten
+      old=$(sed -n 's/^COMPOSE_PROFILES=//p' "$ENVF" | head -1)
+      echo "phase stop" > "$CTL_DIR/browser.log"
+      if ! dc --profile browser rm -sf browser >/dev/null 2>&1; then result "$id" false "Chrome ließ sich nicht anhalten"; return 0; fi
+      set_env COMPOSE_PROFILES "$(profiles_with "$old" "")" || { result "$id" false "Einstellung ließ sich nicht speichern"; return 0; }
+      result "$id" true "Browser ist aus" ;;
     restart-herdr)
       if [ -e "$CTL_DIR/busy" ]; then result "$id" false "Ein Agent arbeitet noch"; return 0; fi
       result "$id" true "Agents starten neu"
@@ -60,12 +80,21 @@ handle() {
   esac
 }
 
-set_tag() {
+set_env() { # set_env NAME wert: eine Zeile in .env setzen (Werte ohne / und &, geprüft von den Aufrufern)
   tmp="$ENVF.tmp.$$"
-  if grep -q '^POCKET_TAG=' "$ENVF"; then sed "s/^POCKET_TAG=.*/POCKET_TAG=$1/" "$ENVF" > "$tmp"
-  else { cat "$ENVF"; echo "POCKET_TAG=$1"; } > "$tmp"; fi
+  if grep -q "^$1=" "$ENVF"; then sed "s/^$1=.*/$1=$2/" "$ENVF" > "$tmp"
+  else { cat "$ENVF"; echo "$1=$2"; } > "$tmp"; fi
   # nie eine kaputte .env einsetzen
-  if [ -s "$tmp" ] && grep -qx "POCKET_TAG=$1" "$tmp"; then chmod 600 "$tmp"; mv -f "$tmp" "$ENVF"; else rm -f "$tmp"; return 1; fi
+  if [ -s "$tmp" ] && grep -qx "$1=$2" "$tmp"; then chmod 600 "$tmp"; mv -f "$tmp" "$ENVF"; else rm -f "$tmp"; return 1; fi
+}
+set_tag() { set_env POCKET_TAG "$1"; }
+profiles_with() { # profiles_with "a,b" browser|"": Liste ohne browser, bei Bedarf mit browser am Ende
+  out=""
+  for x in $(printf '%s' "$1" | tr ',' ' '); do
+    case "$x" in browser|*[!a-z0-9_-]*) ;; *) out="${out:+$out,}$x" ;; esac
+  done
+  [ -n "$2" ] && out="${out:+$out,}$2"
+  printf '%s' "$out"
 }
 
 mkdir -p "$CTL_DIR"

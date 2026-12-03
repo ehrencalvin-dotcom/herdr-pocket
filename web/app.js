@@ -1256,7 +1256,7 @@
       kind("codex", "Codex", "Agent mit ChatGPT-Abo" + (v.docker ? " · Sandbox: Container" : "")) +
       kind("opencode", "Lokale KI", "opencode mit lokalem Modell") +
       (f.kinds.includes("opencode") ? '<div class="row col">' + field("fModel", "Name des lokalen Modells", f.localModel, 'placeholder="z. B. Qwen 3.5 9B" maxlength="40"') + '</div>' : "") +
-      row("browser", "Browser-Tab", a.browser ? "Chrome der Agents ansehen und bedienen" : "nicht eingerichtet, einrichten mit install.sh", f.browser && a.browser, a.browser) +
+      (v.docker ? browserRow(v, row) : row("browser", "Browser-Tab", a.browser ? "Chrome der Agents ansehen und bedienen" : "nicht eingerichtet, einrichten mit install.sh", f.browser && a.browser, a.browser)) +
       row("telegram", "Telegram", "Ergebnisse von Aufträgen per Telegram", f.telegram, true) +
       row("mail", "E-Mail für Aufträge", a.smtp ? "Versand aus der App über deinen Mailserver (unten bei E-Mail)" : a.mailMcp ? "kein Mailserver eingerichtet, der Agent schickt über sein Mail-Werkzeug" : "unten bei E-Mail einen Mailserver eintragen", f.mail, true) +
       row("search", "Suche in allen Verläufen", a.rg ? "über ripgrep" : "ripgrep fehlt", f.search, a.rg || f.search) +
@@ -1265,6 +1265,34 @@
       (a.claude && f.kinds.includes("claude") ? row("tips", "Tipps in Claude Code", "Plugin „You should know“ mit „Wusste ich schon“", v.tips, true) : "") +
       (f.kinds.some(k => k === "codex" || k === "opencode") ? row("agentTips", "Tipps für Codex und opencode", "Karte über dem Eingabefeld, gemerkt auf dem Server", f.agentTips !== false, true) : "") +
       row("usage", "Abo-Anzeige im Kopf", v.usage === "fremd" ? "es gibt schon eine andere Statuszeile in ~/.claude/settings.json" : "Statuszeile in ~/.claude/settings.json", v.usage === "an", v.usage !== "fremd");
+  }
+  // Docker-Betrieb: der Schalter lädt und startet Chrome über ctl bzw. hält ihn an; Fortschritt aus /api/settings/features
+  const B_PHASE = { pull: "Chrome wird heruntergeladen", start: "Chrome wird gestartet", connect: "Agents werden mit dem Browser verbunden", stop: "Browser wird ausgeschaltet" };
+  const bBusy = j => !!(j && B_PHASE[j.phase]);
+  function browserRow(v, row) {
+    const f = v.features, a = v.avail, j = v.browserJob;
+    if (bBusy(j)) return '<div class="row"><div class="lbl">Browser für die Agents<small><span>' + B_PHASE[j.phase] + ' …</span>' + (j.phase === "pull" && typeof j.percent === "number" ? ' <span data-noi18n>' + j.percent + ' %</span>' : "") + '</small></div><button type="button" class="switch" role="switch" data-feat="browser" aria-checked="' + !!j.on + '" aria-label="Browser für die Agents" disabled></button></div>';
+    const sub = !v.browserX64 ? "Chrome gibt es für Linux nur auf x86_64"
+      : !a.browser ? "install.sh erneut ausführen, dann lässt er sich hier einschalten"
+      : j && j.phase === "failed" ? "Umschalten ging nicht, bitte erneut versuchen"
+      : f.browser ? "Chrome läuft, die Agents können ihn bedienen. Ausschalten behält die Anmeldungen im Browser"
+      : "Beim Einschalten lädt die App Chrome herunter (etwa 1,5 GB) und verbindet ihn mit den Agents";
+    return row("browser", "Browser für die Agents", sub, f.browser && a.browser, a.browser && v.browserX64);
+  }
+  let bPollT = null;
+  function browserPower(on) {
+    API.post("/api/browser/power", { on }).then(() => { toast(on ? "Browser wird eingerichtet …" : "Browser wird ausgeschaltet …"); browserPoll(); }, e => { toast(e.message); API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); }); });
+  }
+  function browserPoll() {
+    clearTimeout(bPollT);
+    API.get("/api/settings/features").then(v => {
+      integ.feat = v; paintInteg();
+      const j = v.browserJob;
+      if (bBusy(j)) { bPollT = setTimeout(browserPoll, 1500); return; }
+      refreshState();
+      if (j && j.phase === "done") toast(j.on ? "Browser läuft" : "Browser ist aus");
+      else if (j && j.phase === "failed") toast(j.error || "Das ging nicht");
+    }).catch(() => { bPollT = setTimeout(browserPoll, 3000); });
   }
   // Update aus GitHub: Stand, neue Commits, Testergebnis, ein Knopf. Punkt am Tab Einstellungen, wenn es losgehen kann.
   let upd = null, updApplying = false;
@@ -1583,7 +1611,7 @@
     API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/telegram").then(v => { integ.tg = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
-    API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); if (bBusy(v.browserJob)) browserPoll(); }).catch(e => toast(e.message));
     API.get("/api/settings/ai").then(v => { integ.ai = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/mail").then(v => { integ.mail = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/auth/security").then(v => { integ.sec = v; paintSec(); }).catch(() => { integ.sec = null; paintSec(); });
@@ -2663,6 +2691,7 @@
     }
     if (t.dataset.feat && integ.feat && !t.disabled) {
       const k = t.dataset.feat, on = t.getAttribute("aria-checked") !== "true";
+      if (k === "browser" && integ.feat.docker) { t.disabled = true; browserPower(on); return; }
       if (k.startsWith("kind:")) {
         const kind = k.slice(5), cur = integ.feat.features.kinds;
         saveFeat({ kinds: on ? [...cur, kind] : cur.filter(x => x !== kind) });

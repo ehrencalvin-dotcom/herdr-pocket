@@ -68,6 +68,15 @@ jq '.kinds -= ["opencode"]' "$S/features.json" > "$TMP/f" && cp "$TMP/f" "$S/fea
 run setup > "$TMP/l3a" 2>&1
 check "App-Schalter gilt beim Start: opencode-Regel weg" hasnt "$H/.config/opencode/AGENTS.md" "herdr-pocket:antworten:start"
 
+# Browser in der App aus- und wieder eingeschaltet (Einrichtungsassistent, Einstellungen): die App ruft danach die Einrichtung auf
+jq '.browser = false' "$S/features.json" > "$TMP/f" && cp "$TMP/f" "$S/features.json"
+run setup > "$TMP/l3b" 2>&1
+check "Browser in der App aus: Codex-MCP weg" hasnt "$H/.codex/config.toml" "# herdr-pocket:browser:start"
+check "Browser in der App aus: bleibt aus" bash -c "jq -e '.browser == false' '$S/features.json' >/dev/null"
+jq '.browser = true' "$S/features.json" > "$TMP/f" && cp "$TMP/f" "$S/features.json"
+run setup > "$TMP/l3c" 2>&1
+check "Browser in der App an: Codex-MCP wieder da" has "$H/.codex/config.toml" "# herdr-pocket:browser:start"
+
 # Abwählen im Assistenten (install.sh setzt POCKET_CONF_WINS=1): Codex aus, Browser aus, opencode wieder an
 sed -i 's/^AG_CODEX=j/AG_CODEX=n/; s/^BROWSER=j/BROWSER=n/' "$S/install.conf"
 echo "# eigene Zeile" >> "$H/.codex/AGENTS.md"
