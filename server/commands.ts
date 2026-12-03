@@ -15,6 +15,21 @@ const BUILTIN: Cmd[] = [
   ["status", "Status anzeigen"], ["statusline", "Statuszeile einrichten"], ["todos", "Aufgabenliste anzeigen"], ["usage", "Abo-Verbrauch anzeigen"],
 ].map(([name, desc]) => ({ name, desc }));
 
+// Codex und opencode: nur Befehle, die in den installierten Programmen nachgewiesen sind
+const CODEX: Cmd[] = [
+  ["compact", "Unterhaltung zusammenfassen, Kontext frei machen"], ["diff", "Änderungen anzeigen (git diff)"], ["exit", "Codex beenden"],
+  ["export", "Unterhaltung exportieren"], ["goal", "Ziel für die Sitzung setzen"], ["init", "AGENTS.md für das Projekt anlegen"],
+  ["mcp", "MCP-Dienste anzeigen"], ["model", "Modell und Denkaufwand wählen"], ["new", "Neue Unterhaltung"],
+  ["permissions", "Freigaben einstellen"], ["resume", "Frühere Unterhaltung fortsetzen"], ["review", "Code-Review der Änderungen"],
+  ["side", "Nebenfrage, ohne den Verlauf zu stören"], ["status", "Sitzung, Modell und Verbrauch anzeigen"],
+].map(([name, desc]) => ({ name, desc }));
+const OPENCODE: Cmd[] = [
+  ["compact", "Unterhaltung zusammenfassen, Kontext frei machen"], ["editor", "Nachricht im Editor schreiben"], ["exit", "opencode beenden"],
+  ["export", "Unterhaltung exportieren"], ["help", "Hilfe"], ["init", "AGENTS.md für das Projekt anlegen"], ["models", "Modell wählen"],
+  ["new", "Neue Unterhaltung"], ["redo", "Rückgängig gemachte Änderung wiederherstellen"], ["sessions", "Frühere Unterhaltungen"],
+  ["share", "Unterhaltung teilen"], ["themes", "Farbschema wählen"], ["undo", "Letzte Änderung zurücknehmen"], ["unshare", "Teilen beenden"],
+].map(([name, desc]) => ({ name, desc }));
+
 const read = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
 const dirs = (p: string): string[] => { try { return readdirSync(p, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return []; } };
 const files = (p: string): string[] => { try { return readdirSync(p).filter(f => f.endsWith(".md")); } catch { return []; } };
@@ -38,7 +53,9 @@ function scan(base: string, prefix: string): Cmd[] {
   return out;
 }
 
-export function listCommands(home: string, cwd: string): Cmd[] {
+export function listCommands(home: string, cwd: string, kind = "claude"): Cmd[] {
+  if (kind === "codex") return CODEX;
+  if (kind === "opencode") return OPENCODE;
   const claude = join(home, ".claude");
   const all: Cmd[] = [...BUILTIN, ...scan(claude, ""), ...(cwd && existsSync(cwd) ? scan(join(cwd, ".claude"), "") : [])];
   let enabled: Record<string, boolean> = {};

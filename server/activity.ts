@@ -2,7 +2,7 @@
 import { readJson, writeJson } from "./store.ts";
 import type { Status } from "./model.ts";
 
-export type Entry = { t: string; s: Status | "end" | "sleep" | "push"; pane: string; project: string; w: string; d: string };
+export type Entry = { t: string; s: Status | "end" | "sleep" | "push" | "update"; pane: string; project: string; w: string; d: string };
 const MAX = 500;
 const FILE = "activity.json";
 

@@ -3,7 +3,7 @@
 import { basename } from "path";
 
 export type Hit = { role: "du" | "claude"; at: number; snippet: string };
-export type SessionHits = { sessionId: string; cwd: string; project: string; last: number; hits: Hit[] };
+export type SessionHits = { sessionId: string; kind?: string; cwd: string; project: string; last: number; hits: Hit[] };
 
 const MAX_BYTES = 40 * 1024 * 1024;   // so viel rg-Ausgabe höchstens lesen
 const MAX_HITS = 3, MAX_SESSIONS = 40, CTX = 90;

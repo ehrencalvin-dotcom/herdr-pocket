@@ -103,8 +103,22 @@
   const modelKey = id => { const m = MODELS.find(x => (id || "").includes(x.v)); return m ? m.v : "opus"; };
   // Agent-Arten: Claude, Codex (ChatGPT-Abo), opencode mit lokalem Modell
   const KIND_NAME = { claude: "Claude", codex: "Codex", opencode: "Lokale KI" };
-  const KIND_LONG = { codex: "Codex · ChatGPT-Abo", opencode: "Lokale KI · Qwen 3.5 9B" };
+  // Eingerichtete Bausteine vom Server (features.json oder Erkennung); ohne Angabe gilt alles als da (ältere Server)
+  const feat = () => S.features || { kinds: ["claude", "codex", "opencode"], localModel: "", telegram: true, mail: true, search: true, gh: true };
+  // Aufträge, Optimierer, Zusammenfassung und Gespräch laufen über "claude -p": ohne Claude ausgeblendet
+  const hasClaude = () => feat().kinds.includes("claude");
+  // Hintergrund-KI (Optimierer, Zusammenfassung, Gespräch): Claude, Codex oder eigene API; Aufträge nur Claude oder Codex
+  const aiProv = () => (S.ai ? S.ai.provider : hasClaude() ? "claude" : null);
+  const hasAi = () => !!aiProv();
+  const hasJobs = () => (S.ai ? !!S.ai.jobs : hasClaude());
+  const localName = () => "Lokale KI" + (feat().localModel ? " · " + feat().localModel : "");
+  const KIND_LONG = { codex: "Codex · ChatGPT-Abo", get opencode() { return localName(); } };
   const isClaude = a => !a.kind || a.kind === "claude";
+  // Chatverlauf gibt es für Claude und, sobald die Sitzung bekannt ist, für Codex und opencode
+  // Agents, die eine Sitzung fortsetzen können (claude --resume, codex resume, opencode --session)
+  const RESUMABLE = a => !!a && (isClaude(a) || a.kind === "codex" || a.kind === "opencode");
+  const kindName = a => (!a || isClaude(a) ? "Claude" : a.kind === "codex" ? "Codex" : a.kind === "opencode" ? "opencode" : "Der Agent");
+  const hasChat = a => !!a && (isClaude(a) || ((a.kind === "codex" || a.kind === "opencode") && !!a.sessionId));
   // Agent arbeitet und hat in den letzten 3 Minuten den Browser bedient (Browser-MCP oder früher Claude in Chrome)
   const BROWSER_WINDOW = 3 * 60 * 1000;
   const usesBrowser = a => !!(a && a.status === "working" && a.browserAt && Date.now() - a.browserAt < BROWSER_WINDOW);
@@ -209,7 +223,7 @@
   }
 
   // Schlafende Agents (beendet, um RAM zu sparen) stehen als Karten zwischen den anderen, sortiert nach letzter Nachricht
-  const sleepers = () => (S.sleeping || []).map(x => ({ ...x, id: "zz:" + x.sessionId, sleeping: true, kind: "claude", status: "idle", since: x.sleptAt }));
+  const sleepers = () => (S.sleeping || []).map(x => ({ ...x, id: "zz:" + x.sessionId, sleeping: true, kind: x.kind || "claude", status: "idle", since: x.sleptAt }));
   const waitMs = ms => new Promise(r => setTimeout(r, ms));
   async function wake(sid, card) {
     const z = card && card.querySelector(".zz");
@@ -239,10 +253,12 @@
       if (!w) return "";
       const d = new Date(w.resetsAt), soon = w.resetsAt - Date.now() < 86400000;
       const when = soon ? d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("de-DE", { weekday: "short" }) + " " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-      return '<span class="q" title="Zurückgesetzt ' + esc(when) + '">' + label + ' <span class="mini' + (w.pct >= 80 ? " hot" : "") + '"><i style="width:' + w.pct + '%"></i></span>' + w.pct + ' %<small>bis ' + esc(when) + '</small></span>';
+      return '<span class="q" title="Zurückgesetzt ' + esc(when) + '">' + label + ' <span class="mini' + (w.pct >= 80 ? " hot" : "") + '"><i style="width:' + w.pct + '%"></i></span>' + w.pct + ' %<small>' + esc(when) + '</small></span>';
     };
-    $("#quota").innerHTML = U ? '<span>Claude-Abo</span>' + qw("5 h", U.five) + qw("Woche", U.week) : "";
-    $("#quota").hidden = !U;
+    // Je Abo eine Zeile: Claude (Statuszeile) und ChatGPT (aus den Codex-Verläufen)
+    const C = S.usageCodex, line = (name, u) => '<div class="qline"><span>' + name + '</span>' + (qw("5 h", u.five) || '<span class="q"></span>') + (qw("Woche", u.week) || '<span class="q"></span>') + '</div>';
+    $("#quota").innerHTML = (U ? line("Claude", U) : "") + (C ? line("ChatGPT", C) : "");
+    $("#quota").hidden = !U && !C;
     $("#tabBadge").textContent = c.blocked;
     $("#tabBadge").hidden = !c.blocked;
     $("#counts").hidden = state.list === "spaces";
@@ -374,11 +390,16 @@
           (x.out ? '<pre>' + esc(x.out) + '</pre>' : "") + (x.err ? '<pre class="err">' + esc(x.err) + '</pre>' : "") + '</details>';
       return '<div class="msg-bash"><div class="bash-cmd"><code>' + esc(x.cmd.startsWith("!") ? x.cmd : "! " + x.cmd) + '</code>' + (tm ? '<small>' + tm + '</small>' : "") + '</div>' + body + '</div>';
     }
-    if (x.t === "text" && speakable && SPEAK) {
-      const k = hashStr(x.v); speakTexts[k] = x.v;
-      return '<div class="msg-text">' + mdText(x.v) + '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen">' + SPEAK_SVG + '</button></div>';
+    if (x.t === "text") {
+      // Zitieren an jeder Antwort, Vorlesen an der letzten einer Runde
+      const k = hashStr(x.v); quoteTexts[k] = x.v;
+      let btns = '<button type="button" class="speakbtn quotebtn" data-quote="' + k + '" title="Zitieren und antworten (markierter Teil oder ganze Antwort)" aria-label="Zitieren">' + QUOTE_SVG + '</button>';
+      if (speakable && SPEAK) {
+        speakTexts[k] = x.v;
+        btns = '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen">' + SPEAK_SVG + '</button>' + btns;
+      }
+      return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + '</div>';
     }
-    if (x.t === "text") return '<div class="msg-text">' + mdText(x.v) + '</div>';
     if (x.t === "compact") return '<details class="compact"><summary><span>Unterhaltung ' + (x.trigger === "manual" ? "komprimiert" : "automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
     const tk = x.t === "tool" ? browserTool(x.k) : null;
     if (tk) {
@@ -721,7 +742,7 @@
           '<span class="bm">' + esc(bits) + '</span>' + (txt ? '<span class="bx' + (x.summary ? " ai" : "") + '">' + esc(txt) + '</span>' : "") +
           (x.commits.length ? '<span class="bc">' + x.commits.slice(0, 3).map(c => '<span>' + esc(c) + '</span>').join("") + '</span>' : "") + '</button>';
       }).join("") + '</div><div class="btnrow bbtns">' +
-        (it.some(x => !x.summary) ? '<button type="button" class="btn" data-brief-sum' + (briefBusy ? " disabled" : "") + '>' + (briefBusy ? "Fasst zusammen …" : "Kurz zusammenfassen") + '</button>' : "") +
+        (hasAi() && it.some(x => !x.summary) ? '<button type="button" class="btn" data-brief-sum' + (briefBusy ? " disabled" : "") + '>' + (briefBusy ? "Fasst zusammen …" : "Kurz zusammenfassen") + '</button>' : "") +
         '<button type="button" class="btn primary" data-brief-seen>Gelesen</button></div>';
     }
     return h + '</div>';
@@ -736,7 +757,7 @@
   // Volltextsuche über alle Verläufe (auch beendete): Treffer öffnet den Chat, weckt auf oder setzt die Sitzung fort
   const tsearch = { q: "", busy: false, res: null, err: "" };
   async function runSearch() {
-    const q = state.q.trim(); if (q.length < 3 || (tsearch.busy && tsearch.q === q)) return;
+    const q = state.q.trim(); if (!feat().search || q.length < 3 || (tsearch.busy && tsearch.q === q)) return;
     Object.assign(tsearch, { q, busy: true, res: null, err: "" }); renderList();
     try { const r = await API.get("/api/search?q=" + enc(q)); if (tsearch.q === q) tsearch.res = r; }
     catch (e) { if (tsearch.q === q) tsearch.err = e.message || "Suche ging nicht"; }
@@ -745,6 +766,7 @@
   const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const markQ = (s, q) => esc(s).replace(new RegExp(reEsc(esc(q)), "gi"), m => "<mark>" + m + "</mark>");
   function tsearchHTML() {
+    if (!feat().search) return "";
     const q = state.q.trim();
     if (state.list !== "agents" || q.length < 3) return "";
     const SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
@@ -758,7 +780,7 @@
       const st = s.pane ? '<span class="pill working">läuft</span>' : s.sleeping ? '<span class="pill">schläft</span>' : '<span class="pill">beendet</span>';
       return '<button type="button" class="card tshit" data-ts-open="' + esc(s.sessionId) + '"><span class="proj">' + esc(s.project) + '</span>' +
         '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
-        s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
+        s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : s.kind === "codex" ? "Codex" : s.kind === "opencode" ? "opencode" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
     }).join("") + '</div>';
     if (tsearch.res.truncated) h += '<div class="hint">Sehr viele Treffer, nicht alle durchsucht. Genauer suchen hilft.</div>';
     return h;
@@ -772,10 +794,11 @@
     const sid = s.sessionId;
     if (s.pane && byId(s.pane)) { openAgent(s.pane); return; }
     if (s.sleeping) { wake(sid, null); return; }
-    confirmSheet("Sitzung fortsetzen?", s.project + ": startet claude --resume in " + home(s.cwd) + ", mit dem Modell und Modus von damals.", [
+    const how = s.kind === "codex" ? "codex resume" : s.kind === "opencode" ? "opencode --session" : "claude --resume";
+    confirmSheet("Sitzung fortsetzen?", s.project + ": startet " + how + " in " + home(s.cwd) + (s.kind && s.kind !== "claude" ? "." : ", mit dem Modell und Modus von damals."), [
       { l: "Fortsetzen", kind: "primary", act: async () => {
         try {
-          const r = await API.post("/api/sessions/" + enc(sid) + "/resume", { cwd: s.cwd });
+          const r = await API.post("/api/sessions/" + enc(sid) + "/resume", { cwd: s.cwd, kind: s.kind || "claude" });
           toast("Wird fortgesetzt …");
           for (let i = 0; i < 40 && !byId(r.pane); i++) { if (i % 4 === 3) refreshState(); await waitMs(250); }
           if (byId(r.pane)) openAgent(r.pane); else toast("Fortgesetzt, erscheint gleich in der Liste");
@@ -832,6 +855,34 @@
     });
   }
   function stopSpeak() { if (SPEAK) speechSynthesis.cancel(); speaking = null; markSpeak(); }
+  // Zitieren: markierten Teil (sonst die Antwort, lang gekürzt) als Markdown-Zitat ins Eingabefeld, dahinter weiterschreiben.
+  // Die Markierung wird schon beim Drücken gemerkt, weil das Tippen auf den Knopf sie am Handy aufhebt.
+  const quoteTexts = {};
+  const QUOTE_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 18v-4.5C4 9.4 6.1 7 9.5 6l.8 1.6C8.3 8.4 7.4 9.7 7.3 11.5H10V18H4Zm10 0v-4.5c0-4.1 2.1-6.5 5.5-7.5l.8 1.6c-2 .8-2.9 2.1-3 3.9H20V18h-6Z"/></svg>';
+  let quoteSel = { k: "", text: "", at: 0 };
+  function selectionIn(k) {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+    const box = document.querySelector('.msg-text[data-qk="' + k + '"]');
+    const n = sel.getRangeAt(0).commonAncestorContainer;
+    return box && box.contains(n.nodeType === 1 ? n : n.parentNode) ? sel.toString().trim() : "";
+  }
+  function quoteInto(k) {
+    const ta = $("#msg"); if (!ta) return;
+    let t = (quoteSel.k === k && Date.now() - quoteSel.at < 5000 && quoteSel.text) || selectionIn(k);
+    if (!t) { t = (quoteTexts[k] || "").trim(); if (t.length > 600) { const c = t.slice(0, 500), sp = c.search(/\s\S*$/); t = (sp > 420 ? c.slice(0, sp) : c) + " …"; } }
+    if (!t) return;
+    const q = t.split("\n").map(l => "> " + l).join("\n") + "\n\n";
+    ta.value = ta.value.trim() ? ta.value.replace(/\s+$/, "") + "\n\n" + q : q;
+    quoteSel = { k: "", text: "", at: 0 };
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    toast("Zitat eingefügt, schreib deine Antwort dahinter");
+  }
+  document.addEventListener("pointerdown", e => {
+    const b = e.target.closest && e.target.closest("[data-quote]");
+    if (b) quoteSel = { k: b.dataset.quote, text: selectionIn(b.dataset.quote), at: Date.now() };
+  }, true);
   function markSpeak() { document.querySelectorAll("[data-speak]").forEach(b => { b.classList.toggle("on", b.dataset.speak === speaking); b.title = b.dataset.speak === speaking ? "Vorlesen stoppen" : "Vorlesen"; }); }
   // Ein Agent hört auf zu arbeiten: letzte Antwort bzw. die Frage vorlesen, wenn für ihn eingeschaltet und die App offen ist
   function autoSpeak(prev) {
@@ -888,30 +939,51 @@
     if (ota && nta) { ota.dataset.ph = nta.placeholder; if (!voice && !voiceBusy) ota.placeholder = nta.placeholder; }
     return true;
   }
+  // Scrollstand des Chats merken, solange er sichtbar ist. Ein ausgeblendeter Chat (z. B. hinter dem Browser-Tab)
+  // meldet Höhe und Position 0, dann gilt der zuletzt gemerkte Stand.
+  let feedStick = true, feedTop = 0;
+  const feedVisible = fs => fs && fs.clientHeight > 0;
+  document.addEventListener("scroll", e => {
+    const fs = e.target;
+    if (!fs || fs.id !== "feedScroll" || !feedVisible(fs)) return;
+    feedStick = fs.scrollHeight - fs.scrollTop - fs.clientHeight < 60; feedTop = fs.scrollTop;
+  }, true);
+  function applyFeedScroll(atBottom, top) {
+    const nfs = $("#feedScroll"); if (!nfs) return;
+    if (feedVisible(nfs)) { nfs.scrollTop = atBottom ? nfs.scrollHeight : top; feedStick = atBottom; feedTop = nfs.scrollTop; }
+    else requestAnimationFrame(() => { const f = $("#feedScroll"); if (feedVisible(f)) f.scrollTop = atBottom ? f.scrollHeight : top; });
+  }
   function keepComposer(fn) {
     const ta = $("#msg");
     const hadFocus = ta && document.activeElement === ta;
     const sel = ta ? [ta.selectionStart, ta.selectionEnd] : null;
     const fs = $("#feedScroll");
-    const atBottom = !fs || fs.scrollHeight - fs.scrollTop - fs.clientHeight < 60;
-    const top = fs ? fs.scrollTop : 0;
+    const vis = feedVisible(fs);
+    const atBottom = !fs || (vis ? fs.scrollHeight - fs.scrollTop - fs.clientHeight < 60 : feedStick);
+    const top = fs ? (vis ? fs.scrollTop : feedTop) : 0;
     const kept = fn() === true;
     const nt = $("#msg");
     const key = state.shell ? "s:" + state.shell : state.agent;
     const mic = document.querySelector("[data-mic]"); if (mic) mic.classList.toggle("rec", !!(rec || voice));
     if (voice || voiceBusy) markVoice();
     if (nt && key && !kept) { nt.value = drafts[key] || ""; autoGrow(nt); if (hadFocus) { nt.focus(); try { nt.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
-    const nfs = $("#feedScroll");
-    if (nfs) nfs.scrollTop = atBottom ? nfs.scrollHeight : top;
+    applyFeedScroll(atBottom, top);
   }
   function syncClear() { const t = $("#msg"), b = document.querySelector("[data-clear-msg]"); if (t && b) b.hidden = !t.value; }
   function autoGrow(t) { setTimeout(syncClear, 0); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; }
 
   function renderMain() {
     const m = $("#p-main");
+    const was = m.dataset.pane; m.dataset.pane = state.tab;
     if (state.tab === "browser") return;
     if (state.tab === "activity") { m.innerHTML = activityPane(); return; }
-    if (state.tab === "settings") { m.innerHTML = settingsPane(); refreshPushStatus(); loadInteg(); return; }
+    if (state.tab === "settings") {
+      // Nur beim Öffnen bauen. Neue Chat-Nachrichten oder Zustände (laufend, solange ein Agent arbeitet) rufen
+      // renderMain auch auf; ein Neuaufbau ließe die Seite nach oben springen und Eingaben in Feldern verschwinden.
+      // Klicks in den Einstellungen aktualisieren ihre Elemente selbst.
+      if (was === "settings" && m.querySelector(".set")) return;
+      m.innerHTML = settingsPane(); refreshPushStatus(); loadInteg(); return;
+    }
     if (state.tab === "jobs") { m.innerHTML = window.HerdrJobs ? window.HerdrJobs.html() : ""; return; }
     if (state.shell) {
       const x = shellById(state.shell);
@@ -930,8 +1002,8 @@
         '<div class="dhead gutter">' + BACK +
           '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
           '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
-          (isClaude(a) ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
-          (SPEAK && isClaude(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
+          (hasChat(a) && hasAi() ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
+          (SPEAK && hasChat(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
         '</div>' +
         '<div class="gutter" style="padding-block:8px 0;background:var(--bg)"><div class="segw"><button type="button" data-view="chat" aria-pressed="' + (state.view === "chat") + '">Chat</button><button type="button" data-view="changes" aria-pressed="' + (state.view === "changes") + '">Änderungen</button><button type="button" data-view="term" aria-pressed="' + (state.view === "term") + '">Terminal</button></div></div>' +
@@ -951,7 +1023,7 @@
         '<div class="composer gutter">' +
           '<div class="keys">' +
             (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '">' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
-            '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von Claude verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>' +
+            (!hasAi() ? "" : '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von der KI verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>') +
             '<select class="optsel" data-optmodel aria-label="Modell zum Optimieren"' + (optBusy === a.id ? " disabled" : "") + '>' + OPT_MODELS.map(([k, l]) => '<option value="' + k + '"' + (optModel === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select>' +
             (optUndo && optUndo.key === a.id && optBusy !== a.id ? '<button type="button" data-optimize-undo>↶ Rückgängig</button>' : "") +
             '<button type="button" data-key="Enter">⏎ Enter</button><button type="button" data-key="Esc">Esc</button><button type="button" data-key="/compact">/compact</button><button type="button" data-key="/clear">/clear</button>' +
@@ -985,7 +1057,7 @@
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
@@ -1039,6 +1111,15 @@
   function sw(key, label, sub, on) {
     return '<div class="row"><div class="lbl">' + label + (sub ? '<small>' + sub + '</small>' : "") + '</div><button type="button" class="switch" role="switch" data-sw="' + key + '" aria-checked="' + !!on + '" aria-label="' + label + '"></button></div>';
   }
+  // Nur Agents anbieten, die auf dem Rechner eingerichtet sind; die Shell geht immer
+  const KIND_CHIP = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI" };
+  function kindChips() {
+    return [...feat().kinds, "shell"].map((k, i) => '<button type="button" aria-pressed="' + (i === 0) + '" data-chip data-kind="' + k + '">' + (KIND_CHIP[k] || "Shell") + '</button>').join("");
+  }
+  function kindHint(k) {
+    const m = feat().localModel;
+    return { claude: "Claude Code mit deinem Claude-Abo.", codex: "OpenAI Codex mit deinem ChatGPT-Abo.", opencode: "opencode mit " + (m || "einem lokalen Modell") + ". Nichts verlässt das eigene Netz.", shell: "Eine leere Shell im Projektordner." }[k] || "";
+  }
   function settingsPane() {
     const ex = S.agents[0] ? S.agents[0].project : "Projekt";
     return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Einstellungen</b></div></div><div class="scroll gutter"><div class="set">' +
@@ -1050,18 +1131,28 @@
       '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
+      '<div class="gh">Fehler melden</div>' +
+      '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report>Melden</button></div></div>' +
+      '<div class="gh">Update</div>' +
+      '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
+      '<div class="gh">E-Mail</div>' +
+      '<div class="group" id="mailGroup">' + mailSetHTML() + '</div>' +
+      '<div class="gh">Hintergrund-KI</div>' +
+      '<div class="group" id="aiGroup">' + aiSetHTML() + '</div>' +
+      '<div class="gh">Funktionen</div>' +
+      '<div class="group" id="featGroup">' + featSetHTML() + '</div>' +
       '<div class="gh">Arbeitsspeicher</div>' +
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Spracheingabe</div>' +
       '<div class="group" id="voiceGroup">' + voiceSetHTML() + '</div>' +
       '<div class="gh">Gespräch und Stimme</div>' +
       '<div class="group" id="ttsGroup">' + ttsSetHTML() + '</div>' +
-      '<div class="gh">Telegram</div>' +
-      '<div class="group" id="tgGroup">' + tgSetHTML() + '</div>' +
+      (feat().telegram ? '<div class="gh">Telegram</div>' +
+      '<div class="group" id="tgGroup">' + tgSetHTML() + '</div>' : "") +
       '<div class="gh">Anhänge</div>' +
       '<div class="group" id="storeGroup">' + storeSetHTML() + '</div>' +
-      '<div class="gh">Browser (MCP)</div>' +
-      '<div class="group" id="browserSetGroup">' + browserSetHTML() + '</div>' +
+      (S.browser ? '<div class="gh">Browser (MCP)</div>' +
+      '<div class="group" id="browserSetGroup">' + browserSetHTML() + '</div>' : "") +
       '<div class="gh">Dieses Gerät</div>' +
       '<div class="group" id="pushGroup"><div class="row"><div class="lbl">Push-Nachrichten<small id="pushInfo">Prüfe …</small></div><span id="pushAction"></span></div>' +
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
@@ -1074,14 +1165,88 @@
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
-  const integ = { voice: null, browser: null, tts: null, tg: null, store: null };
+  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null };
+  // Funktionen an- und abschalten, wie im Installationsassistenten. Was nicht installiert ist, bleibt grau mit Hinweis.
+  function featSetHTML() {
+    const v = integ.feat;
+    if (!v) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const f = v.features, a = v.avail, INST = "nicht installiert, einrichten mit install.sh";
+    const row = (key, label, sub, on, can) => '<div class="row"><div class="lbl">' + label + (sub ? '<small>' + esc(sub) + '</small>' : "") + '</div><button type="button" class="switch" role="switch" data-feat="' + key + '" aria-checked="' + !!on + '" aria-label="' + esc(label) + '"' + (can ? "" : " disabled") + '></button></div>';
+    const kind = (k, label, sub) => row("kind:" + k, label, a[k] ? sub : INST, f.kinds.includes(k), a[k] || f.kinds.includes(k));
+    return kind("claude", "Claude Code", "Agent mit Claude-Abo") +
+      kind("codex", "Codex", "Agent mit ChatGPT-Abo") +
+      kind("opencode", "Lokale KI", "opencode mit lokalem Modell") +
+      (f.kinds.includes("opencode") ? '<div class="row col">' + field("fModel", "Name des lokalen Modells", f.localModel, 'placeholder="z. B. Qwen 3.5 9B" maxlength="40"') + '</div>' : "") +
+      row("browser", "Browser-Tab", a.browser ? "Chrome der Agents ansehen und bedienen" : "nicht eingerichtet, einrichten mit install.sh", f.browser && a.browser, a.browser) +
+      row("telegram", "Telegram", "Ergebnisse von Aufträgen per Telegram", f.telegram, true) +
+      row("mail", "E-Mail für Aufträge", a.smtp ? "Versand aus der App über deinen Mailserver (unten bei E-Mail)" : a.mailMcp ? "kein Mailserver eingerichtet, der Agent schickt über sein Mail-Werkzeug" : "unten bei E-Mail einen Mailserver eintragen", f.mail, true) +
+      row("search", "Suche in allen Verläufen", a.rg ? "über ripgrep" : "ripgrep fehlt", f.search, a.rg || f.search) +
+      row("gh", "Pull Requests und CI", a.gh ? "über die GitHub CLI" : "GitHub CLI fehlt", f.gh, a.gh || f.gh) +
+      row("answers", "Antwortknöpfe", answersSub(v.answers), v.answers.state !== "aus", Object.values(v.answers.agents).some(x => x !== "eigen")) +
+      (a.claude && f.kinds.includes("claude") ? row("tips", "Tipps in Claude Code", "Plugin „You should know“ mit „Wusste ich schon“", v.tips, true) : "") +
+      (f.kinds.some(k => k === "codex" || k === "opencode") ? row("agentTips", "Tipps für Codex und opencode", "Karte über dem Eingabefeld, gemerkt auf dem Server", f.agentTips !== false, true) : "") +
+      row("usage", "Abo-Anzeige im Kopf", v.usage === "fremd" ? "es gibt schon eine andere Statuszeile in ~/.claude/settings.json" : "Statuszeile in ~/.claude/settings.json", v.usage === "an", v.usage !== "fremd");
+  }
+  // Update aus GitHub: Stand, neue Commits, Testergebnis, ein Knopf. Punkt am Tab Einstellungen, wenn es losgehen kann.
+  let upd = null, updApplying = false;
+  const CI_TXT = { ok: "Tests auf GitHub bestanden", fail: "Tests auf GitHub fehlgeschlagen", pending: "Tests auf GitHub laufen noch", none: "keine Tests auf GitHub", unknown: "Testergebnis unbekannt" };
+  function updSetHTML() {
+    const u = upd;
+    if (!u) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
+    const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    const cur = u.current ? u.current.slice(0, 7) : "?";
+    let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
+      '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
+    if (u.error) h += '<div class="row"><div class="lbl">Prüfen ging nicht<small>' + esc(u.error) + '</small></div></div>';
+    if (u.available) {
+      h += '<div class="row col"><div class="lbl">' + u.behind + (u.behind === 1 ? " neuer Commit" : " neue Commits") + '<small>' +
+        (u.ciUrl ? '<a href="' + esc(u.ciUrl) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
+        '<ul class="updlist">' + (u.commits || []).slice(0, 8).map(c => '<li><code>' + esc(c.sha.slice(0, 7)) + '</code> ' + esc(c.subject) + '</li>').join("") + ((u.commits || []).length > 8 ? '<li>…</li>' : "") + '</ul>' +
+        (u.blocker ? '<div class="hint">' + esc(u.blocker) + '</div>' : "") +
+        '<button type="button" class="btn primary" data-upd-apply' + (u.blocker || u.busy || updApplying ? " disabled" : "") + '>' + (u.busy || updApplying ? "Aktualisiere …" : "Jetzt aktualisieren") + '</button></div>';
+    }
+    return h;
+  }
+  function setUpd(v) {
+    upd = v;
+    const ready = !!(v && v.available && !v.blocker);
+    document.querySelectorAll('[data-tab="settings"]').forEach(b => b.classList.toggle("upd", ready));
+    const g = $("#updGroup"); if (g) g.innerHTML = updSetHTML();
+  }
+  function loadUpd() { API.get("/api/update").then(setUpd).catch(() => {}); }
+  async function applyUpd() {
+    if (updApplying) return;
+    updApplying = true; setUpd(upd); toast("Aktualisiere, das dauert etwas …");
+    try {
+      await API.post("/api/update/apply");
+      toast("Aktualisiert, die App startet neu …");
+      // Warten, bis der neue Stand antwortet, dann neu laden
+      const t0 = Date.now();
+      await new Promise(r => setTimeout(r, 2500));
+      while (Date.now() - t0 < 90000) {
+        try { const h = await fetch("/api/health", { cache: "no-store" }); if (h.ok) break; } catch (_) {}
+        await new Promise(r => setTimeout(r, 1000));
+      }
+      location.reload();
+    } catch (e) { updApplying = false; toast(e.message || "Update ging nicht"); loadUpd(); }
+  }
+  // Antwortknöpfe je Agent: in welcher globalen Anweisungsdatei die Regel steht
+  const RULE_PATH = { claude: "~/.claude/CLAUDE.md", codex: "~/.codex/AGENTS.md", opencode: "~/.config/opencode/AGENTS.md" };
+  function answersSub(x) {
+    const parts = Object.entries(x.agents).map(([k, st]) => (KIND_CHIP[k] || k) + ": " + (st === "eigen" ? "von Hand" : st === "an" ? "an" : "aus"));
+    return "Regel in " + Object.keys(x.agents).map(k => RULE_PATH[k] || k).join(", ") + (parts.length > 1 || x.state !== "aus" ? " (" + parts.join(", ") + ")" : "") + ". Gilt für neu gestartete Sitzungen";
+  }
+  function saveFeat(patch) {
+    API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg(); refreshState(); toast("Gespeichert"); })
+      .catch(e => { toast(e.message || "Ging nicht"); paintInteg(); });
+  }
   const TTS_VOICES = ["marin", "cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"];
   function ttsSetHTML() {
     const v = integ.tts;
     if (!v || !v.model) return '<div class="row"><div class="lbl">Lade …</div></div>';
     return '<div class="row col">' +
       '<div class="lbl">Live-Gespräch mit einem Agent<small>Kopfhörer-Knopf im Chat. Claude denkt (über dein Abo), die Stimme kommt von ' + (v.keyHint ? "einem OpenAI-kompatiblen Dienst, Schlüssel " + esc(v.keyHint) : "der Browser-Stimme, solange kein Schlüssel hinterlegt ist") + '.</small></div>' +
-      '<div class="field"><label>Claude im Gespräch</label><div class="chips">' + [["haiku", "Haiku: am schnellsten"], ["sonnet", "Sonnet"], ["opus", "Opus: am klügsten"]].map(([k, l]) => '<button type="button" data-tts-model="' + k + '" aria-pressed="' + (v.talkModel === k) + '">' + l + '</button>').join("") + '</div></div>' +
+      (aiProv() !== "claude" ? "" : '<div class="field"><label>Claude im Gespräch</label><div class="chips">' + [["haiku", "Haiku: am schnellsten"], ["sonnet", "Sonnet"], ["opus", "Opus: am klügsten"]].map(([k, l]) => '<button type="button" data-tts-model="' + k + '" aria-pressed="' + (v.talkModel === k) + '">' + l + '</button>').join("") + '</div></div>') +
       '<div class="field"><label>Stimme</label><div class="chips">' + TTS_VOICES.map(k => '<button type="button" data-tts-voice="' + k + '" aria-pressed="' + (v.voice === k) + '">' + k + '</button>').join("") + '</div></div>' +
       field("tBase", "Adresse (OpenAI-kompatibel)", v.baseUrl, ' inputmode="url"') +
       field("tModel", "Sprachmodell", v.model) +
@@ -1154,19 +1319,74 @@
         '<small class="muted">Neue Agents nutzen das sofort, laufende erst nach einem Neustart.</small>' +
       '</div>';
   }
+  // E-Mail per SMTP: die App verschickt Ergebnisse von Aufträgen selbst, egal welche KI sie erarbeitet hat
+  const MAIL_PRESET = { gmail: ["smtp.gmail.com", 465, "tls"], outlook: ["smtp.office365.com", 587, "starttls"] };
+  function mailSetHTML() {
+    const m = integ.mail;
+    if (!m) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const s = m.smtp || { host: "", port: 465, security: "tls", user: "", from: "" };
+    const sec = (k, l) => '<button type="button" data-mail-sec="' + k + '" aria-pressed="' + (s.security === k) + '">' + l + '</button>';
+    return '<div class="row col">' +
+      '<div class="lbl">Mailserver (SMTP)<small>' + (m.smtp ? "Ergebnisse von Aufträgen gehen von " + esc(s.from) + " aus raus." : "Noch keiner. Gmail: App-Passwort unter myaccount.google.com/apppasswords anlegen.") + '</small></div>' +
+      '<div class="chips"><button type="button" data-mail-preset="gmail">Gmail</button><button type="button" data-mail-preset="outlook">Microsoft 365</button></div>' +
+      field("mHost", "Server", s.host, ' inputmode="url" placeholder="smtp.example.com"') +
+      field("mPort", "Port", String(s.port || ""), ' inputmode="numeric"') +
+      '<div class="chips">' + sec("tls", "TLS (465)") + sec("starttls", "STARTTLS (587)") + sec("none", "ohne (Relay im Netz)") + '</div>' +
+      field("mFrom", "Absender", s.from, ' inputmode="email" placeholder="ich@example.com"') +
+      field("mUser", "Benutzer (leer: ohne Anmeldung)", s.user, ' inputmode="email"') +
+      field("mPass", "Passwort bzw. App-Passwort", "", ' type="password" placeholder="' + (m.hasPass ? "gespeichert, leer lassen zum Behalten" : "Passwort") + '"') +
+      '<div class="btnrow"><button type="button" class="btn primary" data-mail-save>Speichern</button>' + (m.smtp ? '<button type="button" class="btn" data-mail-test>Testmail an mich</button><button type="button" class="btn" data-mail-off>Entfernen</button>' : "") + '</div>' +
+    '</div>';
+  }
+  function saveMailSet(extra) {
+    const m = integ.mail, cur = (m && m.smtp) || {};
+    const body = Object.assign({ host: val("mHost"), port: Number(val("mPort")) || 0, security: (integ.mailSec || cur.security || ""), from: val("mFrom"), user: val("mUser") }, extra || {});
+    const pass = $("#mPass") ? $("#mPass").value : ""; if (pass) body.pass = pass;
+    return API.put("/api/settings/mail", body).then(v => { integ.mail = v; integ.mailSec = null; paintInteg(); API.get("/api/settings/features").then(f => { integ.feat = f; paintInteg(); }); toast(body.host ? "Gespeichert" : "Mailserver entfernt"); });
+  }
+  // Hintergrund-KI: wer Optimierer, Zusammenfassung, Gespräch und Aufträge übernimmt
+  const AI_NAME = { claude: "Claude Code", codex: "Codex", openai: "Eigene API" };
+  function aiSetHTML() {
+    const a = integ.ai;
+    if (!a) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const eff = a.effective ? AI_NAME[a.effective] : "keiner";
+    const chip = (k, l) => '<button type="button" data-ai-prov="' + k + '" aria-pressed="' + (a.provider === k) + '">' + l + '</button>';
+    return '<div class="row col">' +
+      '<div class="lbl">Anbieter<small>Für Nachricht verbessern, Zusammenfassen, Live-Gespräch und Aufträge. Gerade aktiv: ' + esc(eff) +
+        (a.effective && !a.jobs ? '. Aufträge brauchen Claude Code oder Codex.' : "") + '</small></div>' +
+      '<div class="chips">' + chip("auto", "Automatisch") + (feat().kinds.includes("claude") ? chip("claude", "Claude Code") : "") + (feat().kinds.includes("codex") ? chip("codex", "Codex") : "") + chip("openai", "Eigene API") + '</div>' +
+      (a.provider === "openai" || a.baseUrl ? field("aiBase", "Adresse (OpenAI-kompatibel, z. B. LiteLLM, Ollama, OpenAI)", a.baseUrl, ' inputmode="url" placeholder="http://127.0.0.1:11434/v1"') +
+        field("aiModel", "Modell", a.model) +
+        field("aiKey", "API-Schlüssel (leer bei lokalen Diensten)", "", ' type="password" placeholder="' + (a.hasKey ? "gespeichert, leer lassen zum Behalten" : "kein Schlüssel") + '"') : "") +
+      '<div class="btnrow">' + (a.provider === "openai" || a.baseUrl ? '<button type="button" class="btn primary" data-ai-save>Speichern</button>' : "") +
+        '<button type="button" class="btn" data-ai-test>Testen</button>' + (a.hasKey ? '<button type="button" class="btn" data-ai-clear>Schlüssel löschen</button>' : "") + '</div>' +
+    '</div>';
+  }
+  function saveAiSet(extra) {
+    const a = integ.ai;
+    const body = Object.assign({ provider: a.provider, baseUrl: $("#aiBase") ? val("aiBase") : a.baseUrl, model: $("#aiModel") ? val("aiModel") : a.model }, extra || {});
+    const key = $("#aiKey") ? val("aiKey") : ""; if (key) body.key = key;
+    return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); toast("Gespeichert"); });
+  }
   function paintInteg() {
+    const mg = $("#mailGroup"); if (mg && !(document.activeElement && /^m[A-Z]/.test(document.activeElement.id || ""))) mg.innerHTML = mailSetHTML();
+    const ag = $("#aiGroup"); if (ag && !(document.activeElement && /^ai/.test(document.activeElement.id || ""))) ag.innerHTML = aiSetHTML();
     const vg = $("#voiceGroup"); if (vg) vg.innerHTML = voiceSetHTML();
     const bg = $("#browserSetGroup"); if (bg) bg.innerHTML = browserSetHTML();
     const tg = $("#ttsGroup"); if (tg) tg.innerHTML = ttsSetHTML();
     const gg = $("#tgGroup"); if (gg) gg.innerHTML = tgSetHTML();
     const sg = $("#storeGroup"); if (sg) sg.innerHTML = storeSetHTML();
+    const fg = $("#featGroup"); if (fg && !(document.activeElement && document.activeElement.id === "fModel")) fg.innerHTML = featSetHTML();
   }
   function loadInteg() {
     API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
-    API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+    if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
     API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/telegram").then(v => { integ.tg = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/settings/ai").then(v => { integ.ai = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/settings/mail").then(v => { integ.mail = v; paintInteg(); }).catch(e => toast(e.message));
   }
   function saveTtsSet(extra) {
     const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice, talkModel: integ.tts.talkModel }, extra || {});
@@ -1181,6 +1401,30 @@
   }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.dataset.mailPreset) {
+      const [h, p, sec] = MAIL_PRESET[t.dataset.mailPreset];
+      $("#mHost").value = h; $("#mPort").value = p; integ.mailSec = sec;
+      document.querySelectorAll("[data-mail-sec]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mailSec === sec));
+      return true;
+    }
+    if (t.dataset.mailSec) { integ.mailSec = t.dataset.mailSec; document.querySelectorAll("[data-mail-sec]").forEach(b => b.setAttribute("aria-pressed", b === t)); return true; }
+    if (t.hasAttribute("data-mail-save")) { saveMailSet().catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-mail-off")) { saveMailSet({ host: "" }).catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-mail-test")) { toast("Sende Testmail …"); API.post("/api/settings/mail/test", {}).then(r => toast("Testmail an " + r.to + " verschickt")).catch(e => toast(e.message)); return true; }
+    if (t.dataset.aiProv) {
+      integ.ai.provider = t.dataset.aiProv;
+      // Eigene API ohne Adresse: erst die Felder zeigen, gespeichert wird mit "Speichern"
+      if (t.dataset.aiProv === "openai" && !integ.ai.baseUrl) { paintInteg(); return true; }
+      saveAiSet().catch(e => { toast(e.message); API.get("/api/settings/ai").then(v => { integ.ai = v; paintInteg(); }); });
+      return true;
+    }
+    if (t.hasAttribute("data-ai-save")) { saveAiSet().catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-ai-clear")) { saveAiSet({ key: "" }).catch(e => toast(e.message)); return true; }
+    if (t.hasAttribute("data-ai-test")) {
+      toast("Frage an " + (integ.ai.effective ? AI_NAME[integ.ai.effective] : "…") + " …");
+      API.post("/api/settings/ai/test", {}).then(r => toast(AI_NAME[r.provider] + " antwortet: " + r.text)).catch(e => toast(e.message));
+      return true;
+    }
     if (t.dataset.ttsModel) { integ.tts.talkModel = t.dataset.ttsModel; saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.dataset.ttsVoice) { integ.tts.voice = t.dataset.ttsVoice; saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tsave")) { saveTtsSet().catch(e => toast(e.message)); return true; }
@@ -1282,22 +1526,22 @@
       '<div class="hint">' + (busy ? "Der Agent arbeitet gerade. Änderungen gehen erst, wenn er fertig ist." : "Modell und Effort starten die Sitzung kurz neu, der Verlauf bleibt. Gilt nur für diesen Agent.") + '</div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-close-btn style="flex:1">Fertig</button></div></div></div>';
   }
-  let projects = [];
+  let projects = [], projRoot = "~/src";
   async function openSheet() {
-    if (!projects.length) { try { projects = (await API.get("/api/projects")).projects; } catch (_) {} }
+    if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Space nur vorbelegen, wenn man gerade in einem steckt; sonst "ohne"
     const sp = state.list === "spaces" && state.space ? state.space : (byId(state.agent) ? byId(state.agent).ws : "");
     const inSp = S.agents.find(a => a.ws === sp) || S.shells.find(x => x.ws === sp);
     const pp = inSp ? (inSp.project || inSp.cwd.split("/").pop()) : projects[0];
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Neuer Agent"><div class="grab"></div><h2>Neuer Agent</h2>' +
       '<div class="field"><label for="np">Projekt</label><select id="np">' + projects.map(p => '<option' + (p === pp ? " selected" : "") + '>' + esc(p) + '</option>').join("") + '<option value="__new__">+ Neues Projekt …</option></select>' +
-        '<div class="newspace" id="newProjectBox"><input id="newProjectName" placeholder="Name des Projekts, z. B. mein-tool" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner ~/src/&lt;Name&gt; an. Erlaubt: Buchstaben, Ziffern, Punkt, - und _.</div></div></div>' +
+        '<div class="newspace" id="newProjectBox"><input id="newProjectName" placeholder="Name des Projekts, z. B. mein-tool" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner ' + esc(projRoot) + '/&lt;Name&gt; an. Erlaubt: Buchstaben, Ziffern, Punkt, - und _.</div></div></div>' +
       '<div class="field"><label for="nws">Space (optional)</label><select id="nws">' +
         '<option value=""' + (sp ? "" : " selected") + '>Ohne: eigener Space mit Projektnamen</option>' +
         S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
         '<option value="new">+ Neuer Space mit eigenem Namen …</option></select>' +
         '<div class="newspace" id="newSpaceBox"><input id="newSpaceName" placeholder="Name des neuen Space" autocomplete="off"></div></div>' +
-      '<div class="field"><label>Agent</label><div class="chips" id="kindChips"><button type="button" aria-pressed="true" data-chip data-kind="claude">Claude Code</button><button type="button" aria-pressed="false" data-chip data-kind="codex">Codex</button><button type="button" aria-pressed="false" data-chip data-kind="opencode">Lokale KI</button><button type="button" aria-pressed="false" data-chip data-kind="shell">Shell</button></div><div class="hint" id="kindHint">Claude Code mit deinem Claude-Abo.</div></div>' +
+      '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips() + '</div><div class="hint" id="kindHint">' + esc(kindHint(feat().kinds[0])) + '</div></div>' +
       '<div id="draftCfg" style="display:grid;gap:14px">' + cfgFields(draft, "new-") + '</div>' +
       '<div class="field" id="firstMsg"><label for="nt">Erste Nachricht (optional)</label><textarea id="nt" rows="3" placeholder="Was soll der Agent tun?"></textarea></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-start style="flex:1">Starten</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
@@ -1325,6 +1569,35 @@
       '<div class="stack">' + btns.map((b, i) => '<button type="button" class="btn ' + (b.kind || "") + '" data-act="' + i + '">' + esc(b.l) + '</button>').join("") + '</div></div></div>';
   }
   const closeSheet = () => { $("#sheetHost").innerHTML = ""; };
+
+  // Fehler melden: Formular, dann Vorschau des geschwärzten Texts, dann senden (gh) oder GitHub-Seite öffnen
+  let report = { title: "", text: "", diag: true, prev: null, busy: false };
+  function reportHTML() {
+    const r = report, p = r.prev;
+    return '<div class="sheet-wrap" data-close><div class="sheet gutter report" role="dialog" aria-label="Fehler melden"><div class="grab"></div><h2>Fehler melden</h2>' +
+      (p ? '<div class="hint">' + (p.via === "gh" ? "Wird mit deinem GitHub-Konto als Issue in " + esc(p.repo) + " angelegt." : "Öffnet GitHub mit dieser Meldung, dort nur noch auf „Create“ tippen (" + esc(p.why || "") + ").") + ' Öffentlich sichtbar.</div>' +
+          '<div class="field"><label>Titel</label><div class="rp-title">' + esc(p.title) + '</div></div>' +
+          '<div class="field"><label>Text, wie er gesendet wird</label><pre class="rp-body">' + esc(p.body) + '</pre></div>' +
+          '<div class="stack"><button type="button" class="btn primary" data-report-send' + (r.busy ? " disabled" : "") + '>' + (r.busy ? "Sende …" : p.via === "gh" ? "Jetzt melden" : "Auf GitHub öffnen") + '</button>' +
+          '<button type="button" class="btn" data-report-edit>Zurück und ändern</button></div>'
+        : '<div class="field"><label for="rpTitle">Titel</label><input id="rpTitle" maxlength="200" placeholder="Kurz: was geht nicht?" value="' + esc(r.title) + '"></div>' +
+          '<div class="field"><label for="rpText">Was ist passiert?</label><textarea id="rpText" rows="6" placeholder="Was hast du gemacht, was hast du erwartet, was kam stattdessen?">' + esc(r.text) + '</textarea></div>' +
+          '<label class="rp-diag"><input type="checkbox" id="rpDiag"' + (r.diag ? " checked" : "") + '> Diagnosedaten anhängen (App-Stand, System, Versionen, eingeschaltete Funktionen, letzte Serverfehler)</label>' +
+          '<div class="stack"><button type="button" class="btn primary" data-report-preview' + (r.busy ? " disabled" : "") + '>' + (r.busy ? "Bereite vor …" : "Vorschau") + '</button></div>') +
+      '</div></div>';
+  }
+  const paintReport = () => { $("#sheetHost").innerHTML = reportHTML(); };
+  function readReport() { const t = $("#rpTitle"), x = $("#rpText"), d = $("#rpDiag"); if (t) report.title = t.value; if (x) report.text = x.value; if (d) report.diag = d.checked; }
+  async function reportStep(send) {
+    readReport(); report.busy = true; paintReport();
+    try {
+      const r = await API.post(send ? "/api/report" : "/api/report/preview", { title: report.title, text: report.text, diag: report.diag });
+      if (send && r.created) { report = { title: "", text: "", diag: true, prev: null, busy: false }; closeSheet(); toast("Gemeldet, danke: " + r.url); return; }
+      if (send && r.url) { window.open(r.url, "_blank", "noopener"); report = { title: "", text: "", diag: true, prev: null, busy: false }; closeSheet(); return; }
+      report.prev = r;
+    } catch (e) { toast(e.message); }
+    report.busy = false; paintReport();
+  }
   function showUndo(text, fn) {
     $("#undoText").textContent = text; undoFn = fn; $("#undo").hidden = false;
     clearTimeout(undoT); undoT = setTimeout(() => { $("#undo").hidden = true; undoFn = null; }, 10000);
@@ -1352,7 +1625,7 @@
       app.dataset.mview = isDesk() ? "main" : "list";
       $("#listScroll").scrollTop = 0;
     } else {
-      if (t === "browser" && !S.browser) return;
+      if ((t === "browser" && !S.browser) || (t === "jobs" && !hasJobs())) return;
       state.tab = t;
       app.dataset.mview = "main";
       if (t === "activity") { loadActivity(); if (state.actView === "costs") loadCosts(); }
@@ -1366,7 +1639,7 @@
   function setHash(h) { if (IOS_APP) return; try { history.replaceState(null, "", h); } catch (_) {} }
   function openAgent(id) {
     if (!byId(id)) { toast("Agent läuft nicht mehr"); return; }
-    state.shell = null; state.agent = id; state.view = isClaude(byId(id)) ? "chat" : "term"; state.planOpen = false;
+    state.shell = null; state.agent = id; state.view = hasChat(byId(id)) ? "chat" : "term"; state.planOpen = false; feedStick = true;
     if (!isListTab(state.tab)) state.tab = state.list;
     markTabs(); app.dataset.mview = "main";
     setHash("#agent-" + id.replace(/:/g, "-"));
@@ -1447,6 +1720,7 @@
     const on = state.tab === "browser" && !!S.browser;
     app.dataset.tab = state.tab;
     document.querySelectorAll("[data-browser-only]").forEach(b => { b.hidden = !S.browser; });
+    document.querySelectorAll("[data-claude-only]").forEach(b => { b.hidden = !hasJobs(); });
 
     const fr = $("#browserFrame");
     if (!on) { if (fr.firstChild) fr.innerHTML = ""; return; }
@@ -1882,6 +2156,7 @@
     if (window.HerdrJobs && window.HerdrJobs.click(t)) return;
     if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
     if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) f.src = f.src; return; }
+    if (t.dataset.quote) { quoteInto(t.dataset.quote); return; }
     if (t.dataset.speak) { if (speaking === t.dataset.speak) stopSpeak(); else speak(speakTexts[t.dataset.speak] || "", t.dataset.speak); return; }
     if (t.hasAttribute("data-autoread")) {
       const a = byId(state.agent); if (!a) return;
@@ -1976,12 +2251,12 @@
       confirmSheet(a.project, a.title, [
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
         ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : []),
-        ...(isClaude(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
-        ...(isClaude(a) ? [{ l: "Neu starten", act: () => confirmSheet("Claude neu starten?", "Beendet Claude in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt. Modell, Effort und Modus bleiben.", [
+        ...(RESUMABLE(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
+        ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : ""), [
           ...(a.sessionId ? [{ l: "Neu starten und Sitzung fortsetzen", kind: "primary", act: () => restartAgent(a.id, false) }] : []),
           { l: "Neu starten mit neuer Sitzung", kind: a.sessionId ? undefined : "primary", act: () => restartAgent(a.id, true) },
           { l: "Abbrechen" }]) }] : []),
-        { l: "Agent beenden", kind: "danger", act: () => confirmSheet("Agent beenden?", "Claude wird beendet. Die Sitzung lässt sich später fortsetzen.", [
+        { l: "Agent beenden", kind: "danger", act: () => confirmSheet("Agent beenden?", kindName(a) + " wird beendet. Die Sitzung lässt sich später fortsetzen.", [
           { l: "Beenden, Shell offen lassen", kind: "primary", act: () => endAgent(a.id, true) },
           { l: "Beenden und Fenster schließen", kind: "danger", act: () => endAgent(a.id, false) },
           { l: "Abbrechen" }]) },
@@ -2066,13 +2341,14 @@
           drafts[id] = ta.value; store.set("drafts", drafts); autoGrow(ta);
           ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
         }
-        const done = opts.find(o => /^Understood$/i.test(o.label)) || opts.find(o => /^Dismiss$/i.test(o.label)) || opts.find(o => o.key === "0");
+        const done = tip.own ? { key: "known" } : opts.find(o => /^Understood$/i.test(o.label)) || opts.find(o => /^Dismiss$/i.test(o.label)) || opts.find(o => o.key === "0");
         if (!done) return;
         key = done.key;
         toast("Im Eingabefeld, ergänze und sende selbst");
       }
       if (key === "1" && !(opt && /^Chat/i.test(opt.label))) tipOpen[id] = true;
-      act(() => API.post("/api/agents/" + enc(id) + "/tip", { key })).then(() => { setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }).catch(() => {});
+      if (tip && tip.own) { feeds[id].tip = null; renderMain(); }
+      act(() => API.post("/api/agents/" + enc(id) + "/tip", tip && tip.own ? { key, own: true, id: tip.id } : { key })).then(() => { setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }).catch(() => {});
       return;
     }
     if (t.dataset.quick) {
@@ -2117,6 +2393,21 @@
       if (ta && u && u.key === state.agent) { ta.value = u.text; autoGrow(ta); drafts[u.key] = u.text; store.set("drafts", drafts); }
       renderMain(); return;
     }
+    if (t.hasAttribute("data-report")) { report.prev = null; paintReport(); return; }
+    if (t.hasAttribute("data-report-preview") && !t.disabled) { reportStep(false); return; }
+    if (t.hasAttribute("data-report-send") && !t.disabled) { reportStep(true); return; }
+    if (t.hasAttribute("data-report-edit")) { report.prev = null; paintReport(); return; }
+    if (t.hasAttribute("data-upd-check") && !t.disabled) { t.disabled = true; API.post("/api/update/check").then(setUpd).catch(e => { toast(e.message); loadUpd(); }); return; }
+    if (t.hasAttribute("data-upd-apply") && !t.disabled) { applyUpd(); return; }
+    if (t.dataset.feat && integ.feat && !t.disabled) {
+      const k = t.dataset.feat, on = t.getAttribute("aria-checked") !== "true";
+      if (k.startsWith("kind:")) {
+        const kind = k.slice(5), cur = integ.feat.features.kinds;
+        saveFeat({ kinds: on ? [...cur, kind] : cur.filter(x => x !== kind) });
+      } else saveFeat({ [k]: on });
+      t.setAttribute("aria-checked", String(on));
+      return;
+    }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
       if (k === "quiet") settings.quiet = !settings.quiet; else settings.notify[k] = !settings.notify[k];
@@ -2132,7 +2423,7 @@
       if (t.dataset.kind) {
         const k = t.dataset.kind;
         $("#draftCfg").hidden = k !== "claude"; $("#firstMsg").hidden = k === "shell";
-        $("#kindHint").textContent = { claude: "Claude Code mit deinem Claude-Abo.", codex: "OpenAI Codex mit deinem ChatGPT-Abo.", opencode: "opencode mit Qwen 3.5 9B auf deiner Grafikkarte. Nichts verlässt das Heimnetz.", shell: "Eine leere Shell im Projektordner." }[k];
+        $("#kindHint").textContent = kindHint(k);
       }
       return;
     }
@@ -2342,7 +2633,7 @@
     if (state.agent && !byId(state.agent) && prev.agents.some(a => a.id === state.agent)) { if (!isDesk()) app.dataset.mview = "list"; state.agent = null; }
     // Tipp im offenen Agent neu aufgetaucht oder verschwunden: Karte nachladen
     if (state.agent) { const o = prev.agents.find(a => a.id === state.agent), n = byId(state.agent); if (n && (o ? o.tip && o.tip.line : null) !== (n.tip ? n.tip.line : null)) loadFeed(state.agent); }
-    if (state.tab === "browser" && !S.browser) { setTab(state.list); return; }
+    if ((state.tab === "browser" && !S.browser) || (state.tab === "jobs" && !hasJobs())) { setTab(state.list); return; }
     renderConn(); renderList(); renderBrowser();
     const a = byId(state.agent);
     const pa = prev.agents.find(x => x.id === state.agent);
@@ -2354,6 +2645,7 @@
   }
   function onMessage(m) {
     if (m.type === "state") { onState(m.data); if (window.HerdrTalk) window.HerdrTalk.onState(m.data); }
+    else if (m.type === "update") setUpd(m.data);
     else if (m.type === "jobs") { if (window.HerdrJobs) window.HerdrJobs.load(); }
     else if (m.type === "feed") { if (m.pane === state.agent) { loadFeed(m.pane); if (state.view === "changes") loadChanges(m.pane); } else delete feeds[m.pane]; }
     else if (m.type === "activity") {
@@ -2364,13 +2656,13 @@
       }
     }
   }
-  API.connect(onMessage, online => { wsOnline = online; renderConn(); });
+  API.connect(onMessage, online => { wsOnline = online; renderConn(); if (online) loadUpd(); });
   API.get("/api/settings").then(s => { settings = s; }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();
   // Für jobs.js und talk.js: was sie von der App brauchen
-  window.HerdrUI = { API, esc, toast, mdText, usd, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
@@ -2389,6 +2681,7 @@
   // Aufgeklappte Erklärung beim Neuzeichnen offen lassen
   document.addEventListener("toggle", e => { const d = e.target; if (d && d.dataset && d.dataset.tipx) tipOpen[d.dataset.tipx] = d.open; }, true);
   document.addEventListener("change", e => {
+    if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
     if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { optModel = e.target.value; store.set("optModel", optModel); return; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }

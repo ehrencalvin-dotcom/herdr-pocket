@@ -11,8 +11,8 @@ test("nach der eingestellten Zeit ohne Nachricht wird ein fertiger Claude-Agent 
   expect(pickSleepers([cand({ lastActive: NOW - 11 * H })], 12, NOW)).toEqual([]);
 });
 
-test("nie schlafen legen: arbeitend, wartend, angeheftet, mit Warteschlange, ohne Sitzung, kein Claude, ausgeschaltet", () => {
-  for (const o of [{ status: "working" }, { status: "blocked" }, { pinned: true }, { queue: 1 }, { sessionId: null }, { kind: "codex" }] as Partial<Candidate>[])
+test("nie schlafen legen: arbeitend, wartend, angeheftet, mit Warteschlange, ohne Sitzung, Agent ohne Fortsetzen, ausgeschaltet", () => {
+  for (const o of [{ status: "working" }, { status: "blocked" }, { pinned: true }, { queue: 1 }, { sessionId: null }, { kind: "gemini" }] as Partial<Candidate>[])
     expect(pickSleepers([cand(o)], 12, NOW)).toEqual([]);
   expect(pickSleepers([cand()], 0, NOW)).toEqual([]);
 });
@@ -37,4 +37,8 @@ test("dropAwake entfernt Sitzungen, die wieder laufen", () => {
 
 test("erlaubte Stufen", () => {
   expect(SLEEP_HOURS).toEqual([0, 2, 6, 12, 24, 48]);
+});
+
+test("Codex und opencode mit Sitzung dürfen schlafen", () => {
+  expect(pickSleepers([cand({ kind: "codex" }), cand({ id: "w1:p2", kind: "opencode" })], 12, NOW)).toHaveLength(2);
 });

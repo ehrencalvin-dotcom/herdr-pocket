@@ -12,6 +12,8 @@ import { Actions, ActionError } from "./actions.ts";
 import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
+import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback, codexUsage } from "./agentlogs.ts";
+import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
 import { accessVerifier, checkCsrf } from "./auth.ts";
@@ -23,12 +25,14 @@ import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spaw
 import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
 import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
+import { loadSmtp, saveSmtp, smtpPass, sendMail, MailError } from "./mail.ts";
+import { loadAi, saveAi, aiKey, pickProvider, canRunJobs, complete as aiComplete, talkStarter, runCodexJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
 import { pinKey, setPin, isPinned, followSessions, type PaneSessions } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
-import { pickSleepers, addSleeper, dropAwake, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
+import { pickSleepers, addSleeper, dropAwake, RESUME_KINDS, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
 import { parseAuth, parsePanel, parseSpinner, parseWelcome, type Welcome } from "./prompt.ts";
 import { listCommands, type Cmd } from "./commands.ts";
 import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings } from "./store.ts";
@@ -42,6 +46,11 @@ import { searchTranscripts, SearchError } from "./search.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
+import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
+import { redact, prepare, submit, ghReady, newIssueUrl, ReportError } from "./bugreport.ts";
+import { hostname, userInfo } from "os";
+import { githubRepo } from "./update.ts";
+import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 7683);
@@ -54,12 +63,63 @@ const ORIGIN = CFG.origin;
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
 const MAX_IMG = 25 * 1024 * 1024;
+// Ordner, in dem die Projekte liegen (ein Unterordner je Projekt). ~ am Anfang wird aufgelöst.
+const PROJECTS_ROOT = (process.env.HERDR_APP_PROJECTS || "~/src").replace(/^~(?=$|\/)/, homedir());
 const UPLOAD_DIR = process.env.HERDR_APP_UPLOAD_DIR || join(STATE_DIR, "uploads");
 // Sprachnachrichten: Anbieter aus den Einstellungen der App, sonst Groq mit dem Schlüssel aus dieser Datei (je Anfrage frisch gelesen)
 const GROQ_KEY_FILE = process.env.HERDR_APP_GROQ_KEY_FILE;
 // Befehle für die Browser-Einstellungen (docker, claude, npm): ohne Shell, mit Pfad zu ~/.local/bin und nvm
 const nvmVersions = () => { try { return readdirSync(join(homedir(), ".nvm/versions/node")); } catch { return []; } };
 const TOOL_ENV = { ...process.env, PATH: toolPath(homedir(), process.env.PATH || "/usr/bin:/bin", nvmVersions()) };
+// Eingerichtete Bausteine (features.json vom Installationsassistenten, sonst erkannt); gilt bis zum Neustart der App
+const whichTool = (c: string) => Bun.which(c, { PATH: TOOL_ENV.PATH });
+let FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
+const APP_ROOT = join(import.meta.dir, "..");
+
+// Letzte Warnungen und Fehler des Servers für Fehlermeldungen (nur im Speicher)
+const LOG_RING: string[] = [];
+for (const lvl of ["warn", "error"] as const) {
+  const orig = console[lvl].bind(console);
+  console[lvl] = (...a: any[]) => {
+    try { LOG_RING.push(new Date().toISOString().slice(0, 19) + " " + lvl + " " + a.map(x => x instanceof Error ? (x.stack || x.message) : typeof x === "string" ? x : JSON.stringify(x)).join(" ").slice(0, 1500)); } catch {}
+    if (LOG_RING.length > 60) LOG_RING.shift();
+    orig(...a);
+  };
+}
+const REDACT_CTX = { home: homedir(), user: (() => { try { return userInfo().username; } catch { return ""; } })(), host: hostname() };
+const REPORT_REPO = process.env.HERDR_APP_REPORT_REPO || "essendyx/herdr-pocket";
+async function reportRepo(): Promise<string> {
+  const r = await exec(["git", "-C", APP_ROOT, "remote", "get-url", "origin"], { timeoutMs: 5000 });
+  return (r.code === 0 && githubRepo(r.out)) || REPORT_REPO;
+}
+async function diagnostics(ua: string): Promise<string> {
+  const v = async (cmd: string[]) => { const w = whichTool(cmd[0]); if (!w) return "fehlt"; const r = await exec([w, ...cmd.slice(1)], { timeoutMs: 8000 }); return (r.out || r.err).trim().split("\n")[0].slice(0, 80) || "?"; };
+  const git = async (a: string[]) => (await exec(["git", "-C", APP_ROOT, ...a], { timeoutMs: 5000 })).out.trim();
+  const os = (() => { try { return (readFileSync("/etc/os-release", "utf8").match(/^PRETTY_NAME="?([^"\n]*)/m) || [])[1] || ""; } catch { return ""; } })();
+  const lines = [
+    "App: " + (await git(["rev-parse", "--short", "HEAD"])) + " (" + (await git(["rev-parse", "--abbrev-ref", "HEAD"])) + ")",
+    "System: " + [os, process.platform, process.arch].filter(Boolean).join(", ") + ", Bun " + Bun.version,
+    "herdr: " + await v(["herdr", "--version"]),
+    ...await Promise.all(FEATURES.kinds.map(async k => k + ": " + await v([k, "--version"]))),
+    "Funktionen: " + JSON.stringify(FEATURES),
+    "Zugang: " + (process.env.CF_ACCESS_TEAM_DOMAIN ? "cloudflare" : process.env.HERDR_APP_AUTH === "none" ? "vpn" : process.env.HERDR_APP_DEV ? "lokal" : "?"),
+    "Browser des Nutzers: " + ua.slice(0, 200),
+    "",
+    "Letzte Warnungen und Fehler des Servers:",
+    ...(LOG_RING.length ? LOG_RING.slice(-30) : ["(keine)"]),
+  ];
+  return lines.join("\n");
+}
+// Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
+let update: UpdateInfo | null = null, updateErr = "", updateBusy = false;
+const updateView = () => ({ ...(update || {}), error: updateErr || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 });
+async function runUpdateCheck() {
+  try { update = await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
+  broadcast({ type: "update", data: updateView() });
+}
+setTimeout(runUpdateCheck, 20_000);
+setInterval(runUpdateCheck, 30 * 60_000);
+const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
   try {
     const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -90,6 +150,8 @@ ensureDir();
 process.on("unhandledRejection", e => console.error("Unbehandelt:", e));
 process.on("uncaughtException", e => console.error("Ausnahme:", e));
 const poller = new Poller();
+// Codex mit Hintergrunddienst meldet seine Sitzung ans falsche Fenster: dann selbst zuordnen (agentlogs.ts)
+poller.sessionFallback = (a, all) => (a.kind === "codex" && (FEATURES.kinds || []).includes("codex") ? codexSessionFallback(a, all) : null);
 const actions = new Actions(undefined as any, () => poller.snapshot);
 
 // Aufräumen: angehängte Dateien und Bilder nach einer Frist (Vorgabe 30 Tage, 0 = nie), stündlich geprüft
@@ -108,10 +170,31 @@ const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
     if (!token || !chat) throw new Error("Telegram ist nicht eingerichtet");
     await sendTelegram(token, chat, runMessage(j, r)); done.push("telegram");
   }
+  // E-Mail verschickt die App selbst (SMTP), egal welche KI den Auftrag ausgeführt hat
+  if (j.email && FEATURES.mail) {
+    const smtp = loadSmtp(STATE_DIR);
+    if (smtp && smtpReady()) {
+      const text = (r.ok ? "" : "Der Auftrag ist fehlgeschlagen.\n\n") + (r.text || r.error || "(keine Ausgabe)") + "\n\n-- \nherdr, Auftrag „" + j.name + "“, " + new Date(r.at).toLocaleString("de-DE");
+      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : "Fehlgeschlagen: ") + j.name, text);
+      done.push("mail");
+    }
+  }
   try { await pushHub.notifyAll({ title: (r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ") + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
   return done;
 }, () => broadcastJobs(), undefined, (j): Record<string, string> => { const c = jobChat(j); return c ? { HERDR_TELEGRAM_CHAT: c } : {}; });
+// Nur vollständig eingerichtet (mit Passwort, wenn ein Benutzer eingetragen ist); sonst schickt der Agent wie früher selbst
+const smtpReady = () => { const s = loadSmtp(STATE_DIR); return !!s && (!s.user || !!smtpPass(STATE_DIR)); };
+jobs.appMail = () => !!FEATURES.mail && smtpReady();
 setInterval(() => jobs.tick(), 30_000);
+
+// Hintergrund-KI (Stufe 3): Anbieter für Optimierer, Zusammenfassung, Gespräch und Aufträge, siehe ai.ts
+let aiSettings = loadAi(STATE_DIR);
+const aiProvider = () => pickProvider(aiSettings, FEATURES.kinds || ["claude"]);
+const aiCtx = (): AiCtx | null => { const provider = aiProvider(); return provider ? { provider, settings: aiSettings, key: aiKey(STATE_DIR), spawn: jobSpawn } : null; };
+// Für Claude bleibt alles wie bisher (eigene Aufrufe); ask nur bei Codex und eigener API
+const aiAsk = () => { const c = aiCtx(); return c && c.provider !== "claude" ? (a: Ask) => aiComplete(c, a) : undefined; };
+jobs.runner = (j, prompt, timeoutMs) => aiProvider() === "codex" ? runCodexJob(jobSpawn, prompt, j.cwd, timeoutMs) : Promise.resolve(null);
+const aiView = () => { const p = aiProvider(); return { ...aiSettings, hasKey: !!aiKey(STATE_DIR), effective: p, jobs: canRunJobs(p) }; };
 function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
 
 // Gespräche je Agent; nach 10 Minuten ohne Nachricht beendet
@@ -161,6 +244,7 @@ if (CFG.auth.kind === "cloudflare") verify = accessVerifier(CFG.auth.issuer, CFG
 const sessions = new Map<string, { mtime: number; info: SessionInfo | null }>();
 function mtimeOf(a: Agent): number {
   if (!a.sessionId) return 0;
+  if (a.kind === "codex" || a.kind === "opencode") return agentLogMtime(a.kind, a.sessionId);
   try { return statSync(transcriptPath(a.cwd, a.sessionId)).mtimeMs; } catch { return 0; }
 }
 async function session(a: Agent): Promise<SessionInfo | null> {
@@ -168,7 +252,9 @@ async function session(a: Agent): Promise<SessionInfo | null> {
   const c = sessions.get(a.id);
   if (c && c.mtime === m) return c.info;
   let info: SessionInfo | null = null;
-  try { info = a.sessionId && m ? await readSession(a.cwd, a.sessionId) : null; } catch (e) { console.error("Verlauf:", e); }
+  try {
+    if (a.sessionId && m) info = a.kind === "codex" || a.kind === "opencode" ? await readAgentLog(a.kind, a.sessionId, a.cwd) : await readSession(a.cwd, a.sessionId);
+  } catch (e) { console.error("Verlauf:", e); }
   sessions.set(a.id, { mtime: m, info });
   return info;
 }
@@ -211,12 +297,12 @@ async function stateJson() {
     const tip = tipInfo(TIP_FILE, a.sessionId);
     const lastActive = i?.last || mtimeOf(a) || null;
     // Token-Verbrauch der Sitzung samt Subagents; liest nur, was seit dem letzten Mal dazugekommen ist
-    const tp = a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
+    const tp = a.kind === "claude" && a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(aiProvider()) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
 
 // WebSocket-Verteilung
@@ -261,11 +347,14 @@ setInterval(async () => {
 }, 1000);
 
 // Verläufe beobachten: geänderte Datei heißt neuer Feed
+let codexUsageKey = "";
 const lastMtime = new Map<string, number>();
 const lastSid = new Map<string, string>();
 setInterval(() => {
   const um = (() => { try { return statSync(join(STATE_DIR, "usage.json")).mtimeMs; } catch { return 0; } })();
   if (um !== usageMtime) { usageMtime = um; scheduleState(); }
+  // Codex-Abo: steht in der neuesten Verlaufsdatei, bei Änderung neu senden
+  if ((FEATURES.kinds || []).includes("codex")) { const cu = JSON.stringify(codexUsage()); if (cu !== codexUsageKey) { codexUsageKey = cu; scheduleState(); } }
   const tm = tipMtimeNow();
   if (tm !== tipMtime) { const first = tipMtime < 0; tipMtime = tm; if (!first) { scheduleState(); for (const a of poller.snapshot.agents) broadcast({ type: "feed", pane: a.id }); } }
   for (const a of poller.snapshot.agents) {
@@ -311,10 +400,10 @@ function saveSleeping(next: Sleeper[]) {
   sleeping = next; writeJson("sleeping.json", sleeping); scheduleState();
 }
 async function putToSleep(a: Agent, auto: boolean) {
-  if (a.kind !== "claude" || !a.sessionId) throw new ActionError(400, "Schlafen legen geht nur bei Claude-Sitzungen");
+  if (!RESUME_KINDS.has(a.kind || "claude") || !a.sessionId) throw new ActionError(400, "Schlafen legen geht nur bei Agents mit bekannter Sitzung");
   const i = await session(a);
   const info = await actions.endAgent(a.id, false);
-  saveSleeping(addSleeper(sleeping, { sessionId: a.sessionId, cwd: info.cwd, project: a.project, title: plainTitle(a.title) || a.project, ws: info.ws, wsLabel: poller.snapshot.spaces.find(s => s.id === info.ws)?.label,
+  saveSleeping(addSleeper(sleeping, { sessionId: a.sessionId, kind: a.kind || "claude", cwd: info.cwd, project: a.project, title: plainTitle(a.title) || a.project, ws: info.ws, wsLabel: poller.snapshot.spaces.find(s => s.id === info.ws)?.label,
     model: i?.model ?? null, effort: i?.effort ?? null, mode: i?.mode ?? null, sleptAt: Date.now(), lastActive: i?.last || mtimeOf(a) || null, auto }));
   activity.add({ s: "sleep", pane: a.id, project: a.project, w: LABEL.sleep, d: a.title });
   console.log((auto ? "Automatisch schlafen gelegt: " : "Schlafen gelegt: ") + a.project + " (" + a.sessionId + ")");
@@ -372,7 +461,7 @@ async function briefItems(): Promise<{ since: number; items: BriefItem[] }> {
   const since = briefSince(briefSeen);
   const srcs: BriefSource[] = [
     ...poller.snapshot.agents.filter(a => a.kind === "claude" && a.sessionId).map(a => ({ pane: a.id, sessionId: a.sessionId!, cwd: a.cwd, project: a.project, title: plainTitle(a.title) || a.project, status: a.status, sleeping: false, path: transcriptPath(a.cwd, a.sessionId!) })),
-    ...sleeping.map(x => ({ pane: null, sessionId: x.sessionId, cwd: x.cwd, project: x.project, title: x.title, status: "sleep", sleeping: true, path: transcriptPath(x.cwd, x.sessionId) })),
+    ...sleeping.filter(x => (x.kind || "claude") === "claude").map(x => ({ pane: null, sessionId: x.sessionId, cwd: x.cwd, project: x.project, title: x.title, status: "sleep", sleeping: true, path: transcriptPath(x.cwd, x.sessionId) })),
   ];
   const items = await mapLimit(srcs, 4, async s => {
     try { if (statSync(s.path).mtimeMs < since) return null; } catch { return null; }
@@ -385,7 +474,9 @@ async function briefItems(): Promise<{ since: number; items: BriefItem[] }> {
 }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
-const fail = (status: number, error: string) => json({ error }, status);
+// Cloudflare ersetzt 502 und 504 vom Ursprung durch eine eigene HTML-Seite, dann sähe die App nur „Server nicht erreichbar“.
+// Fehler eines Dienstes hinter der App (KI, Telegram, herdr) deshalb als 424 bzw. 503 melden, damit die Meldung ankommt.
+const fail = (status: number, error: string) => json({ error }, status === 502 ? 424 : status === 504 ? 503 : status);
 const agentOf = (pane: string) => poller.snapshot.agents.find(a => a.id === pane);
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".json": "application/json" };
 
@@ -415,7 +506,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     // MCP-Anmeldung im Terminal: als Karte mit sauberem Link und Feld für die Adresse aus dem Browser
     const auth = a.status === "working" || a.status === "blocked" ? parseAuth(visible) : null;
     // Maßgeblich ist das Terminal: steht dort kein Tipp mehr (z. B. nach "Dismiss"), gibt es keine Karte, auch wenn die Plugin-Datei noch hinterherhinkt
-    return json({ feed: i?.feed.slice(-300) ?? [], screen, dialog, runsent: runSentOf(a), tip: tipInfoNow && tipScreen ? { ...tipInfoNow, options: tipScreen.options } : null, auth,
+    // Codex und opencode haben kein Tipp-Plugin: eigene Tipps aus dem Katalog, nur wenn der Agent gerade nicht arbeitet
+    const ownTip = (a.kind === "codex" || a.kind === "opencode") && FEATURES.agentTips && i && a.status !== "working" && a.status !== "blocked" ? nextTip(APP_ROOT, STATE_DIR, a.kind) : null;
+    return json({ feed: i?.feed.slice(-300) ?? [], screen, dialog, runsent: runSentOf(a), tip: ownTip || (tipInfoNow && tipScreen ? { ...tipInfoNow, options: tipScreen.options } : null), auth,
       // Sonstiges offenes Menü im Terminal (z. B. /mcp): im Chat zeigen, sonst sieht man es nur im Terminal
       panel: !auth && !tipScreen && !dialog ? parsePanel(visible, a.kind === "claude") : null,
       // Statuszeile beim Arbeiten (Dauer, Tokens), damit man sieht, dass wirklich noch etwas passiert
@@ -428,10 +521,11 @@ async function route(req: Request, url: URL): Promise<Response> {
   // Slash-Befehle für die Autovervollständigung, je Projektordner eine Minute zwischengespeichert
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/commands$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    const c = cmdCache.get(a.cwd);
+    const key = (a.kind || "claude") + ":" + a.cwd;
+    const c = cmdCache.get(key);
     if (c && Date.now() - c.at < 60_000) return json({ commands: c.list });
-    const list = listCommands(homedir(), a.cwd);
-    cmdCache.set(a.cwd, { at: Date.now(), list });
+    const list = listCommands(homedir(), a.cwd, a.kind || "claude");
+    cmdCache.set(key, { at: Date.now(), list });
     return json({ commands: list });
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/auth$/))) {
@@ -441,6 +535,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/tip$/))) {
     const b = await body();
+    if (b.own) { try { answerTip(STATE_DIR, String(b.id || ""), String(b.key || "")); } catch (e: any) { return fail(400, e.message); } return json({ ok: true }); }
     await actions.tipKey(r[1], String(b.key ?? ""));
     setTimeout(() => broadcast({ type: "feed", pane: r![1] }), 600);
     return json({ ok: true });
@@ -543,7 +638,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (waking.has(sid)) return fail(409, "Wird schon aufgeweckt");
     waking.add(sid);
     try {
-      const pane = await actions.resume({ cwd: sl.cwd, sessionId: sid, pane: null, ws: sl.ws, wsLabel: sl.wsLabel }, sl);
+      const pane = await actions.resume({ cwd: sl.cwd, sessionId: sid, kind: sl.kind, pane: null, ws: sl.ws, wsLabel: sl.wsLabel }, sl);
       // Aufwecken zählt als Aktivität, sonst legt der nächste Durchlauf ihn gleich wieder schlafen
       viewed.set(pane, Date.now());
       saveSleeping(sleeping.filter(x => x.sessionId !== sid));
@@ -589,6 +684,11 @@ async function route(req: Request, url: URL): Promise<Response> {
     return new Response(Bun.file(f), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name), "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
   }
   // ---------- Gespräch ----------
+  // Diese Funktionen brauchen einen KI-Anbieter (Aufträge: Claude oder Codex); ohne klar ablehnen statt mit einem Prozessfehler
+  if (req.method === "POST" && (/^\/api\/talk\//.test(p) || ["/api/optimize", "/api/jobs/optimize", "/api/brief/summarize"].includes(p)) && !aiProvider())
+    return fail(409, "Kein KI-Anbieter eingerichtet: unter Einstellungen, Hintergrund-KI Claude, Codex oder eine eigene API wählen");
+  if (req.method === "POST" && (p === "/api/jobs" || /^\/api\/jobs\/[^/]+\/run$/.test(p)) && !canRunJobs(aiProvider()))
+    return fail(409, "Aufträge brauchen Claude Code oder Codex als Hintergrund-KI");
   if (req.method === "POST" && (r = m(/^\/api\/talk\/([^/]+)$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
@@ -600,7 +700,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     let t = talks.get(a.id);
     if (!t || t.closed || b.reset) {
       t?.close();
-      t = new Talk(startClaude("/tmp", TOOL_ENV), talkModel(STATE_DIR), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
+      t = new Talk(talkStarter(aiCtx()!, startClaude("/tmp", TOOL_ENV)), talkModel(STATE_DIR), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
       talks.set(a.id, t);
     } else {
       const news = feedSince(info?.feed || [], t.seen);
@@ -679,11 +779,11 @@ async function route(req: Request, url: URL): Promise<Response> {
     try { return json(jobs.upsert(await body())); } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
   }
   if (req.method === "POST" && p === "/api/optimize") {
-    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, b.model || "opus", "agent") }); }
+    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, b.model || "opus", "agent", aiAsk()) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if (req.method === "POST" && p === "/api/jobs/optimize") {
-    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, b, b.optModel || "opus") }); }
+    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, b, b.optModel || "opus", "job", aiAsk()) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if ((r = m(/^\/api\/jobs\/([\w-]+)(\/run|\/runs)?$/))) {
@@ -700,6 +800,77 @@ async function route(req: Request, url: URL): Promise<Response> {
     } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
   }
   // ---------- Speicher ----------
+  // ---------- Update aus GitHub ----------
+  if (req.method === "GET" && p === "/api/update") return json(updateView());
+  // ---------- Fehler melden ----------
+  if (req.method === "POST" && (p === "/api/report/preview" || p === "/api/report")) {
+    const b = await body();
+    try {
+      const diag = b.diag ? await diagnostics(String(req.headers.get("user-agent") || "")) : undefined;
+      const gh = FEATURES.gh ? whichTool("gh") : null;
+      const prep = prepare({ title: String(b.title || ""), text: String(b.text || ""), diag }, await reportRepo(), REDACT_CTX, await ghReady(exec, gh));
+      if (p === "/api/report/preview" || prep.via === "web") return json({ ...prep, url: prep.via === "web" ? newIssueUrl(prep.repo, prep.title, prep.body) : undefined });
+      const issue = await submit(exec, gh!, prep);
+      return json({ ...prep, created: true, url: issue });
+    } catch (e: any) { if (e instanceof ReportError) return fail(e.status, e.message); return fail(500, e?.message || String(e)); }
+  }
+  if (req.method === "POST" && p === "/api/update/check") { await runUpdateCheck(); return json(updateView()); }
+  if (req.method === "POST" && p === "/api/update/apply") {
+    if (updateBusy) return fail(409, "Update läuft schon");
+    updateBusy = true; broadcast({ type: "update", data: updateView() });
+    try {
+      const u = await checkUpdate(exec, APP_ROOT);
+      const r = await applyUpdate(exec, APP_ROOT, process.execPath, u);
+      activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
+      // Antwort noch rausschicken, dann beenden: systemd startet mit dem neuen Stand (Restart=on-failure)
+      setTimeout(() => process.exit(75), 800);
+      return json({ ok: true, ...r, restarting: true });
+    } catch (e: any) {
+      updateBusy = false; broadcast({ type: "update", data: updateView() });
+      if (e instanceof UpdateError) return fail(e.status, e.message);
+      throw e;
+    }
+  }
+  // Funktionen an- und abschalten (wie install.sh): features.json, dazu Antwortknöpfe und Abo-Anzeige in Claudes Einstellungen
+  if (req.method === "GET" && p === "/api/settings/features") return json(featureView());
+  // E-Mail per SMTP: Server, Absender, Benutzer; das Passwort wird nie zurückgegeben
+  if (req.method === "GET" && p === "/api/settings/mail") return json({ smtp: loadSmtp(STATE_DIR), hasPass: !!smtpPass(STATE_DIR) });
+  if (req.method === "PUT" && p === "/api/settings/mail") {
+    try { const s = saveSmtp(STATE_DIR, await body()); return json({ smtp: s, hasPass: !!smtpPass(STATE_DIR) }); }
+    catch (e) { if (e instanceof MailError) return fail(e.status, e.message); throw e; }
+  }
+  if (req.method === "POST" && p === "/api/settings/mail/test") {
+    const s = loadSmtp(STATE_DIR); if (!s) return fail(409, "Kein Mailserver eingerichtet");
+    const to = String((await body()).to || s.from).trim();
+    try { await sendMail(s, smtpPass(STATE_DIR), [to], "herdr: Testmail", "Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken."); return json({ ok: true, to }); }
+    catch (e: any) { return fail(e instanceof MailError ? e.status : 424, String(e?.message || e).slice(0, 300)); }
+  }
+  // Hintergrund-KI: Anbieter, Adresse und Modell der eigenen API; der Schlüssel wird nie zurückgegeben
+  if (req.method === "GET" && p === "/api/settings/ai") return json(aiView());
+  if (req.method === "PUT" && p === "/api/settings/ai") {
+    try { aiSettings = saveAi(STATE_DIR, await body()); talks.forEach(t => t.close()); talks.clear(); scheduleState(); return json(aiView()); }
+    catch (e) { if (e instanceof AiError) return fail(e.status, e.message); throw e; }
+  }
+  if (req.method === "POST" && p === "/api/settings/ai/test") {
+    const c = aiCtx(); if (!c) return fail(409, "Kein KI-Anbieter eingerichtet");
+    try { const t = await aiComplete(c, { system: "Antworte mit genau einem Wort.", user: "Sag: bereit", claudeModel: "haiku", timeoutMs: 120_000 }); return json({ ok: true, provider: c.provider, text: t.slice(0, 200) }); }
+    catch (e: any) { return fail(502, String(e?.message || e).slice(0, 300)); }
+  }
+  if (req.method === "PUT" && p === "/api/settings/features") {
+    const b = await body();
+    try {
+      const was = answersState(homedir(), FEATURES.kinds).state !== "aus";
+      saveFeatures(STATE_DIR, b);
+      // Regel folgt den Agents: neu eingeschaltete bekommen sie, abgeschaltete verlieren sie
+      if (typeof b.answers === "boolean" || Array.isArray(b.kinds))
+        setAnswers(homedir(), loadFeatures(STATE_DIR, homedir(), whichTool).kinds, typeof b.answers === "boolean" ? b.answers : was, join(APP_ROOT, "install", "claude-md", "antworten.md"));
+      if (typeof b.tips === "boolean") setTips(homedir(), b.tips);
+      if (typeof b.usage === "boolean") setUsage(homedir(), b.usage, "sh " + join(APP_ROOT, "bin", "usage-statusline.sh"));
+    } catch (e: any) { return fail(400, e.message || "Ging nicht"); }
+    FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
+    scheduleState();
+    return json(featureView());
+  }
   if (req.method === "GET" && p === "/api/settings/storage") return json({ days: cleanupDays(), ...storageUsage(UPLOAD_DIR, IMG_DIR) });
   if (req.method === "PUT" && p === "/api/settings/storage") {
     const d = Number((await body()).days);
@@ -757,20 +928,21 @@ async function route(req: Request, url: URL): Promise<Response> {
     return new Response(Bun.file(f), { headers: { "content-type": "image/" + ext, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
   }
   if (req.method === "GET" && p === "/api/projects") {
-    const root = join(homedir(), "src");
+    const root = PROJECTS_ROOT;
+    try { mkdirSync(root, { recursive: true }); } catch {}
     const dirs = readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith(".")).map(d => d.name).sort((x, y) => x.localeCompare(y, "de"));
-    return json({ root, projects: dirs });
+    return json({ root, shown: root.startsWith(homedir() + "/") ? "~" + root.slice(homedir().length) : root, projects: dirs });
   }
   if (req.method === "POST" && p === "/api/agents") {
     const b = await body();
     let name = String(b.project || "");
     if (b.newProject) {
-      try { name = createProject(join(homedir(), "src"), String(b.newProject)); }
+      try { name = createProject(PROJECTS_ROOT, String(b.newProject)); }
       catch (e) { if (e instanceof ProjectError) return fail(e.status, e.message); throw e; }
       if (b.newSpace === true) b.newSpace = name;
     }
     if (!/^[^/\\]+$/.test(name) || name.startsWith(".")) return fail(400, "Projekt ungültig");
-    const cwd = join(homedir(), "src", name);
+    const cwd = join(PROJECTS_ROOT, name);
     try { if (!statSync(cwd).isDirectory()) throw 0; } catch { return fail(404, "Projektordner fehlt"); }
     const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model: b.model, effort: b.effort, prompt: b.prompt, shell: !!b.shell, agent: b.agent ? String(b.agent) : "claude" });
     return json({ pane });
@@ -778,7 +950,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    return json(await gitInfo(exec, a.cwd, url.searchParams.get("pr") !== "0"));
+    return json(await gitInfo(exec, a.cwd, FEATURES.gh && url.searchParams.get("pr") !== "0"));
   }
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git\/diff$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
@@ -799,14 +971,22 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await briefItems();
     const errors: string[] = [];
     await mapLimit(b.items.filter(x => !x.summary), 3, async it => {
-      try { it.summary = await summarize(exec, it, b.since); } catch (e: any) { errors.push(it.project + ": " + (e?.message || e)); }
+      try { it.summary = await summarize(exec, it, b.since, aiAsk()); } catch (e: any) { errors.push(it.project + ": " + (e?.message || e)); }
     });
     return json({ ...b, errors });
   }
   // Volltextsuche über alle Verläufe; laufende und schlafende Sitzungen bekommen ihre Pane bzw. eine Markierung
   if (req.method === "GET" && p === "/api/search") {
     try {
-      const r2 = await searchTranscripts(PROJECTS_DIR, url.searchParams.get("q") || "");
+      const q = url.searchParams.get("q") || "";
+      const r2 = await searchTranscripts(PROJECTS_DIR, q);
+      // Codex und opencode dazu, wenn eingeschaltet; alle zusammen nach letzter Aktivität
+      const kinds = FEATURES.kinds || ["claude"];
+      const more = [
+        ...(kinds.includes("codex") ? await searchCodex(q.trim()).catch(() => []) : []),
+        ...(kinds.includes("opencode") ? searchOpencode(q.trim()) : []),
+      ];
+      r2.sessions = [...r2.sessions.map(s => ({ ...s, kind: "claude" })), ...more].sort((a, b) => b.last - a.last).slice(0, 40);
       return json({ ...r2, sessions: r2.sessions.map(s => ({ ...s, pane: poller.snapshot.agents.find(a => a.sessionId === s.sessionId)?.id ?? null, sleeping: sleeping.some(x => x.sessionId === s.sessionId) })) });
     } catch (e) { if (e instanceof SearchError) return fail(e.status, e.message); throw e; }
   }
@@ -816,15 +996,16 @@ async function route(req: Request, url: URL): Promise<Response> {
     const running = poller.snapshot.agents.find(a => a.sessionId === sid);
     if (running) return json({ pane: running.id });
     if (sleeping.some(x => x.sessionId === sid)) return fail(409, "Der Agent schläft, bitte aufwecken");
-    const cwd = String((await body()).cwd || "");
+    const b = await body();
+    const cwd = String(b.cwd || ""), kind = ["codex", "opencode"].includes(b.kind) ? b.kind : "claude";
     if (!cwd.startsWith("/") || normalize(cwd) !== cwd) return fail(400, "Ordner ungültig");
-    try { if (!statSync(cwd).isDirectory() || !statSync(transcriptPath(cwd, sid)).isFile()) throw 0; } catch { return fail(404, "Sitzung oder Ordner nicht gefunden"); }
+    try { if (!statSync(cwd).isDirectory() || !(kind === "claude" ? statSync(transcriptPath(cwd, sid)).isFile() : agentSessionExists(kind, sid))) throw 0; } catch { return fail(404, "Sitzung oder Ordner nicht gefunden"); }
     if (waking.has(sid)) return fail(409, "Wird schon fortgesetzt");
     waking.add(sid);
     try {
-      const i = await readSession(cwd, sid);
+      const i = kind === "claude" ? await readSession(cwd, sid) : null;
       const name = cwd.split("/").filter(Boolean).pop() || "Agent";
-      const pane = await actions.resume({ cwd, sessionId: sid, pane: null, ws: "", wsLabel: poller.snapshot.spaces.find(s => s.label === name)?.label ?? name }, { model: i?.model, effort: i?.effort, mode: i?.mode });
+      const pane = await actions.resume({ cwd, sessionId: sid, kind, pane: null, ws: "", wsLabel: poller.snapshot.spaces.find(s => s.label === name)?.label ?? name }, { model: i?.model, effort: i?.effort, mode: i?.mode });
       viewed.set(pane, Date.now());
       return json({ pane });
     } finally { waking.delete(sid); }

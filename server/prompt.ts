@@ -9,7 +9,9 @@ export type Dialog = { hash: string; kind: "permission" | "question" | "trust"; 
   // cursor: Option mit ❯, 0 = auf "Submit"
   multi?: boolean; checked?: boolean[]; submitAt?: number;
   // behind: Claude hat die Ansicht hochgescrollt ("Waiting for your answer (ctrl+End) ↓"), die erste Taste würde nur zurückscrollen
-  behind?: boolean };
+  behind?: boolean;
+  // nav "row": Optionen nebeneinander (opencode), Auswahl mit links/rechts ab cursor (läuft im Kreis), dann Enter
+  nav?: "row" };
 
 const OPTION = /^\s*(?:❯\s*)?(\d+)\.\s+(.*\S)\s*$/;
 const RULE = /^\s*[─━]{10,}\s*$/;
@@ -79,7 +81,7 @@ export function parseDialog(screen: string): Dialog | null {
     const m = lines[i].match(OPTION);
     if (m && m[1] === "1") { first = i; break; }
   }
-  if (first < 0) return null;
+  if (first < 0) return parseCodexDialog(lines) ?? parseOpencodeDialog(lines);
   let footerAt = lines.findIndex((l, k) => k > first && FOOTER.test(l));
   // Bestätigungsseite nach mehreren Teilfragen: keine Fußzeile, aber "Review your answers" und die Reiterzeile mit Submit
   let review = false;
@@ -290,4 +292,73 @@ export function parseWelcome(screen: string): Welcome | null {
   const model = (m?.[1] || info).trim();
   if (!model) return null;
   return { version, model, modelId: "claude-" + model.toLowerCase().replace(/\s+/g, "-").replace(/\./g, "-"), effort: m?.[2] || null, plan: m?.[3] || null, cwd: clean(lines[i + 2]) };
+}
+
+// ---------- Codex und opencode ----------
+// Codex: nummerierte Optionen mit "›" als Zeiger, Fußzeile "Press enter to confirm or esc to cancel" bzw.
+// "enter confirm · esc skip". Ziffern wählen direkt. Kürzel wie "(y)" am Ende fallen weg.
+const CX_OPT = /^\s*(?:›\s*)?(\d+)\.\s+(.*\S)\s*$/;
+const CX_FOOT = /(press enter to confirm|esc to cancel|enter (?:confirm|continue)\b.*esc)/i;
+export function parseCodexDialog(lines: string[]): Dialog | null {
+  let foot = -1;
+  for (let i = lines.length - 1; i >= 0 && i >= lines.length - 12; i--) if (CX_FOOT.test(lines[i])) { foot = i; break; }
+  if (foot < 0) return null;
+  let first = -1;
+  for (let i = foot - 1; i >= 0; i--) { const m = lines[i].match(CX_OPT); if (m && m[1] === "1") { first = i; break; } }
+  if (first < 0) return null;
+  const options: string[] = [];
+  let cursor = 1;
+  for (let i = first; i < foot; i++) {
+    const m = lines[i].match(CX_OPT);
+    if (m && Number(m[1]) === options.length + 1) { options.push(m[2].replace(/\s*\((?:y|n|p|a|esc)\)$/i, "")); if (/^\s*›/.test(lines[i])) cursor = options.length; }
+    else if (lines[i].trim() && options.length) options[options.length - 1] += " " + lines[i].trim();
+  }
+  if (options.length < 2) return null;
+  // Block darüber bis zur ersten Leerzeilen-Lücke von zwei Zeilen oder höchstens 12 Zeilen
+  const block: string[] = [];
+  for (let i = first - 1, gap = 0; i >= 0 && block.length < 12; i--) {
+    const t = lines[i].trim();
+    if (!t) { if (++gap >= 2 && block.length) break; continue; }
+    gap = 0;
+    if (/^[•›]\s/.test(t) || /^[╭╰│]/.test(t)) break;
+    block.unshift(t);
+  }
+  const perm = block.some(l => /^Would you like to/i.test(l) || /^\$ /.test(l));
+  const qi = block.findIndex(l => /\?$/.test(l));
+  const question = qi >= 0 ? block[qi] : block[0] || "";
+  const detail = block.filter(l => l !== question).join("\n");
+  const kind: Dialog["kind"] = perm ? "permission" : "question";
+  const hash = createHash("sha256").update(["codex", kind, question, detail, options.join("|")].join("\n")).digest("hex").slice(0, 16);
+  return { hash, kind, title: perm ? "Codex" : "", question, detail, options, descs: options.map(() => ""), freeText: null, cursor };
+}
+
+// opencode: "△ Permission required", darunter Art und Befehl, dann eine Zeile "Allow once   Allow always   Reject"
+// mit "enter confirm" rechts. Der gewählte Knopf ist nur farbig hinterlegt: markOpencodeCursor setzt "▸" davor.
+const OC_ROW = /^[\s┃│]*(▸?Allow once)\s{2,}(▸?Allow always)\s{2,}(▸?Reject)\b.*enter confirm/;
+export function parseOpencodeDialog(lines: string[]): Dialog | null {
+  const row = lines.findIndex(l => OC_ROW.test(l));
+  if (row < 0) return null;
+  const m = lines[row].match(OC_ROW)!;
+  const raw = [m[1], m[2], m[3]];
+  const cursor = Math.max(1, raw.findIndex(o => o.startsWith("▸")) + 1);
+  const options = raw.map(o => o.replace(/^▸/, ""));
+  let head = -1;
+  for (let i = row - 1; i >= 0 && i >= row - 30; i--) if (/Permission required/.test(lines[i])) { head = i; break; }
+  if (head < 0) return null;
+  const body = lines.slice(head + 1, row).map(l => l.replace(/^[\s┃│]+/, "").trim()).filter(Boolean);
+  const title = (body.find(l => l.startsWith("#")) || "").replace(/^#\s*/, "");
+  const detail = body.filter(l => !l.startsWith("#")).join("\n");
+  const hash = createHash("sha256").update(["opencode", title, detail].join("\n")).digest("hex").slice(0, 16);
+  return { hash, kind: "permission", title: "opencode", question: title ? title + " freigeben?" : "Freigeben?", detail, options, descs: ["", "", ""], freeText: null, cursor, nav: "row" };
+}
+// Farbfassung: in der Knopfzeile den Knopf mit hellem Hintergrund (Text dunkel) suchen und im Text mit "▸" markieren
+export function markOpencodeCursor(text: string, ansi: string): string {
+  const row = ansi.split("\n").find(l => /Allow once/.test(l.replace(ESC_SEQ, "")) && /Reject/.test(l.replace(ESC_SEQ, "")));
+  if (!row) return text;
+  const segs = [...row.matchAll(/((?:\x1b\[[0-9;]*m)+)(Allow once|Allow always|Reject)/g)];
+  const bg = (esc: string) => (esc.match(/48;2;(\d+);(\d+);(\d+)/) || []).slice(1).map(Number).reduce((a, b) => a + b, 0);
+  if (segs.length < 3) return text;
+  const best = segs.reduce((a, b) => (bg(b[1]) > bg(a[1]) ? b : a));
+  if (segs.filter(x => bg(x[1]) === bg(best[1])).length > 1) return text;
+  return text.split("\n").map(l => (/Allow once/.test(l) && /Reject/.test(l) && !l.includes("▸") ? l.replace(new RegExp("(\\s)" + best[2] + "\\b"), "$1▸" + best[2]) : l)).join("\n");
 }

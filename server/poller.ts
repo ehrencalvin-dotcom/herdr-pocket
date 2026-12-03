@@ -26,6 +26,9 @@ export class Poller extends EventTarget {
     return { ...next, agents: [...next.agents, ...add], shells: next.shells.filter(x => !addIds.has(x.id)) };
   }
 
+  // Sitzung, wenn die herdr-Integration keine meldet (Codex mit Hintergrunddienst, siehe agentlogs.ts)
+  sessionFallback: ((a: Agent, all: Agent[]) => string | null) | null = null;
+
   constructor(private callFn: CallFn = herdrCall) { super(); }
 
   start(intervalMs = 1000) {
@@ -44,6 +47,7 @@ export class Poller extends EventTarget {
       try {
         const [p, w] = await Promise.all([this.callFn("pane.list", {}), this.callFn("workspace.list", {})]);
         next = this.withHeld(buildSnapshot(p.panes || [], w.workspaces || [], this.snapshot.ok ? this.snapshot : undefined));
+        if (this.sessionFallback) for (const a of next.agents) if (!a.sessionId) { try { a.sessionId = this.sessionFallback(a, next.agents); } catch {} }
       } catch {
         next = { ...this.snapshot, ok: false, error: "herdr nicht erreichbar" };
       }

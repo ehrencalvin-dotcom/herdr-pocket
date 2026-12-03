@@ -45,3 +45,10 @@ test("Befehle: fehlende Ordner und kaputte Dateien stören nicht", () => {
   const l = listCommands(home, join(home, "gibtsnicht"));
   expect(l.some(c => c.name === "clear")).toBe(true);
 });
+
+test("Codex und opencode bekommen eigene Befehle, keine Claude-Befehle", () => {
+  const cx = listCommands("/nirgends", "", "codex").map(c => c.name);
+  expect(cx).toContain("review"); expect(cx).not.toContain("rewind");
+  const oc = listCommands("/nirgends", "", "opencode").map(c => c.name);
+  expect(oc).toContain("undo"); expect(oc).not.toContain("cost");
+});

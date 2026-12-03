@@ -1,0 +1,16 @@
+[
+ {"id": "codex-init", "line": "`/init` legt eine AGENTS.md mit Anweisungen für Codex an.", "explanation": "Codex liest AGENTS.md im Projekt bei jedem Start.\n- Dort stehen Befehle zum Bauen und Testen, Stil und Fallen des Projekts.\n- Globale Regeln für alle Projekte stehen in ~/.codex/AGENTS.md."},
+ {"id": "codex-review", "line": "`/review` lässt Codex deine aktuellen Änderungen prüfen und Probleme finden.", "explanation": "Praktisch vor einem Commit: Codex liest den Diff und meldet Fehler, Lücken und Risiken."},
+ {"id": "codex-model", "line": "`/model` wählt Modell und Denkaufwand.", "explanation": "Für Kleinkram reicht ein schnelleres Modell mit wenig Aufwand, für knifflige Aufgaben mehr Aufwand."},
+ {"id": "codex-permissions", "line": "`/permissions` legt fest, was Codex ohne Rückfrage darf.", "explanation": "Von „nur lesen“ bis „alles im Arbeitsordner“. Je mehr Codex darf, desto seltener musst du Freigaben bestätigen."},
+ {"id": "codex-status", "line": "`/status` zeigt Modell, Rechte und Token-Verbrauch der Sitzung.", "explanation": "Hilft, wenn Codex sich anders verhält als erwartet, oder um zu sehen, wie voll der Kontext ist."},
+ {"id": "codex-compact", "line": "`/compact` fasst die Unterhaltung zusammen, damit der Kontext nicht vollläuft.", "explanation": "Bei langen Sitzungen sinnvoll: Codex behält das Wesentliche und hat wieder Platz."},
+ {"id": "codex-diff", "line": "`/diff` zeigt alle Änderungen im Projekt, auch neue Dateien.", "explanation": "Dasselbe siehst du in der App im Tab Änderungen."},
+ {"id": "codex-resume", "line": "`/resume` holt eine frühere Unterhaltung zurück.", "explanation": "Auch von außen: `codex resume` im Terminal zeigt die letzten Sitzungen zur Auswahl."},
+ {"id": "codex-new", "line": "`/new` beginnt eine neue Unterhaltung im selben Fenster.", "explanation": "Gut, wenn eine neue Aufgabe nichts mit der alten zu tun hat: frischer Kontext, schnellere und günstigere Antworten."},
+ {"id": "codex-mention", "line": "Mit `@` erwähnst du eine Datei, Codex liest sie dann gezielt.", "explanation": "Tippe @ und den Anfang des Dateinamens, Codex schlägt passende Dateien vor."},
+ {"id": "codex-goal", "line": "`/goal` setzt ein Ziel für eine lange Aufgabe, an dem Codex dranbleibt.", "explanation": "Zum Beispiel `/goal alle Tests grün`. Mit `/goal pause`, `/goal resume` und `/goal clear` steuerst du es."},
+ {"id": "codex-side", "line": "`/side` startet eine Nebenunterhaltung, ohne den Hauptverlauf zu stören.", "explanation": "Für eine schnelle Zwischenfrage: die Nebenunterhaltung ist eine Abzweigung und verschwindet danach wieder."},
+ {"id": "codex-mcp", "line": "`/mcp` listet die eingebundenen MCP-Server und ihre Werkzeuge.", "explanation": "Mit `/mcp login <name>` meldest du dich bei einem Server an, der eine Anmeldung braucht."},
+ {"id": "codex-export", "line": "`/export` speichert die Unterhaltung als Markdown.", "explanation": "Zum Nachlesen oder Weitergeben einer Lösung."}
+]

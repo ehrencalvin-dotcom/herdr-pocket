@@ -1,0 +1,70 @@
+# Jeder Push und jeder Pull Request: Unit- und Oberflächentests, danach die komplette Installation auf einem frischen
+# Ubuntu mit allen Bausteinen (tests/e2e/install-e2e.sh). Die App bietet ein Update nur an, wenn beides grün ist.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Werkzeuge, die die App nutzt (Suche braucht ripgrep)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep shellcheck >/dev/null
+      - run: bun install --frozen-lockfile
+      - run: bun test
+      - name: Shell-Skripte prüfen
+        run: |
+          bash -n install.sh tests/e2e/install-e2e.sh tests/e2e/pkg-e2e.sh bin/usage-statusline.sh
+          shellcheck -S error install.sh tests/e2e/install-e2e.sh tests/e2e/pkg-e2e.sh
+
+  pakete:
+    name: Pakete auf ${{ matrix.image }}
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "fedora:41", "archlinux:latest", "opensuse/tumbleweed:latest"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Grundwerkzeuge für den Checkout
+        run: |
+          if command -v apt-get; then apt-get -qq update && apt-get -qq install -y git >/dev/null
+          elif command -v dnf; then dnf -y -q install git-core
+          elif command -v pacman; then pacman -Sy --noconfirm --needed git >/dev/null
+          elif command -v zypper; then zypper -n -q install git-core; fi
+      - uses: actions/checkout@v5
+      - run: bash tests/e2e/pkg-e2e.sh
+
+  install:
+    name: Installation von Grund auf
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: install.sh mit allen Bausteinen, Update, Abwählen
+        run: bash tests/e2e/install-e2e.sh
+        env:
+          # optional (Repo-Secret, aus "claude setup-token"): testet zusätzlich einen echten Claude-Agent
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

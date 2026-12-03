@@ -18,7 +18,9 @@ const STATE = {
 const VOICE = { baseUrl: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo", language: "de", keyHint: "gsk_…1234", keySource: "dienst" };
 const BSTAT = { container: { state: "running", since: "2026-11-23T03:00:40Z" }, cdp: { ok: true, browser: "Chrome/158.0.1" }, mcp: { connected: true, status: "Connected", version: "0.0.84", cdp: "http://127.0.0.1:9222", outputDir: "/home/alex/.cache/playwright-mcp" }, latest: "0.0.86" };
 let srv: any;
-let runsentMock: Record<string, number> = {};   // was der Server als gesendet kennt (geräteübergreifend)
+let runsentMock: Record<string, number> = {};
+let UPD: any = { available: true, blocker: null, busy: false, branch: "main", current: "aaaaaaa1111", latest: "bbbbbbb2222", behind: 2, ahead: 0, dirty: false, ci: "ok", ciUrl: "https://github.com/x/y/commit/b", checkedAt: Date.now(), commits: [{ sha: "bbbbbbb2222", at: 0, subject: "Neue Funktion" }, { sha: "ccccccc3333", at: 0, subject: "Fehler behoben" }] };
+const FEAT = { features: { kinds: ["claude"], localModel: "", telegram: true, mail: false, search: true, gh: true, browser: true }, avail: { claude: true, codex: false, opencode: true, rg: true, gh: true, browser: false, mailMcp: false }, answers: { state: "aus", agents: { claude: "aus", opencode: "aus" } }, usage: "fremd", tips: false };   // was der Server als gesendet kennt (geräteübergreifend)
 beforeAll(() => {
   srv = Bun.serve({
     port: 0, hostname: "127.0.0.1",
@@ -33,6 +35,14 @@ beforeAll(() => {
       calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body });
       const J = (d: any) => Response.json(d);
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
+      if (u.pathname === "/api/update") return J(UPD);
+      if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
+      if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
+      if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
+      if (u.pathname === "/api/settings/features") {
+        if (req.method === "PUT") { if (body && Array.isArray(body.kinds)) FEAT.features.kinds = body.kinds; for (const k of ["telegram", "answers"]) if (body && typeof body[k] === "boolean") { if (k === "answers") FEAT.answers = { state: body[k] ? "an" : "aus", agents: { claude: body[k] ? "an" : "aus", opencode: body[k] ? "an" : "aus" } }; else (FEAT.features as any)[k] = body[k]; } }
+        return J(FEAT);
+      }
       if (u.pathname === "/api/brief") return J(BRIEF);
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
       if (u.pathname.endsWith("/git")) return J(GIT);
@@ -75,7 +85,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
       if (u.pathname.endsWith("/commands") && manyCmds) return J({ commands: Array.from({ length: 20 }, (_, i) => ({ name: "cmd" + i, desc: "" })) });
       if (u.pathname.endsWith("/commands")) return J({ commands: [{ name: "clear", desc: "Leeren" }, { name: "compact", desc: "Zusammenfassen" }, { name: "commit-commands:commit", desc: "Commit" }, { name: "mcp", desc: "MCP" }] });
-      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null });
+      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null, tip: quickTip });
       if (u.pathname.endsWith("/feed") && withBash) return J({ feed: [{ t: "text", v: "Bitte so:\n```\n! ping -c 1 gw\n```" }, { t: "bash", cmd: "ping -c 1 gw", at: Date.parse("2026-12-02T22:47:17Z"), out: "PING gw\n1 received", err: "warn <x>" }, { t: "bash", cmd: "sleep 9", at: Date.parse("2026-12-02T22:50:00Z") }, { t: "text", v: "Ok" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/feed") && withHist) return J({ feed: [{ t: "user", v: "erste" }, { t: "text", v: "Antwort" }, { t: "user", v: "zweite\nmit Zeile" }, { t: "user", v: "dritte" }], screen: null, dialog: null, tip: null, auth: null, panel: null });
       if (u.pathname.endsWith("/feed") && withSpinner) return J({ feed: [{ t: "user", v: "a" }, { t: "tool", k: "Bash", a: "x", s: "ok" }, { t: "tool", k: "Bash", a: "y", s: "ok" }, { t: "user", v: "b" }, { t: "tool", k: "Bash", a: "z", s: "ok" }, { t: "tool", k: "Read", a: "q", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: { secs: 647, tokens: "11.2k", note: "thinking" }, pending: ["Und das <hier> bitte auch"] });
@@ -132,6 +142,7 @@ let withSpinner = false;
 let withHist = false;
 let withBash = false;
 let quickFeed: any[] | null = null;
+let quickTip: any = null;
 let manyCmds = false;
 let blockSend = false;
 let tipNow: any = null;
@@ -1300,6 +1311,27 @@ async function openSettings() {
   return w;
 }
 
+test("Einstellungen bleiben stehen, wenn ein Agent arbeitet: kein Neuaufbau, Eingabe und Scrollstand bleiben", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p1"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  (d.querySelector('[data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 150));
+  const field = d.getElementById("vModel") as any;
+  field.value = "halb getippt";
+  const sc = d.querySelector("#p-main .scroll") as any; sc.scrollTop = 300;
+  const busy = { ...STATE, agents: STATE.agents.map((a: any) => ({ ...a, status: "working" })) };
+  FakeWS.last!.push({ type: "state", data: busy });
+  // Neue Chat-Nachricht des offenen Agents (der Auslöser beim Springen)
+  FakeWS.last!.push({ type: "feed", pane: "w1:p1" });
+  await new Promise(r => setTimeout(r, 150));
+  expect(d.getElementById("vModel")).toBe(field);
+  expect((d.getElementById("vModel") as any).value).toBe("halb getippt");
+  expect((d.querySelector("#p-main .scroll") as any).scrollTop).toBe(300);
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Einstellungen Spracheingabe: zeigt Anbieter, Modell und nur den Anfang des Schlüssels, Speichern schickt neuen Schlüssel", async () => {
   const w = await openSettings();
   const d = w.document;
@@ -1327,7 +1359,9 @@ test("Einstellungen Spracheingabe: zeigt Anbieter, Modell und nur den Anfang des
 });
 
 test("Einstellungen Browser: Status, Version übernehmen, Neustart erst nach zweitem Tippen", async () => {
+  (STATE as any).browser = true;
   const w = await openSettings();
+  (STATE as any).browser = false;
   const d = w.document;
   const g = d.getElementById("browserSetGroup")!;
   expect(g.textContent).toContain("Chrome/158.0.1");
@@ -1547,7 +1581,7 @@ test("Nadel auf der Karte heftet an und ab, ohne den Chat zu öffnen; bei Schlaf
   expect(d.querySelector("#listBody .section-h")!.textContent).toContain("Angeheftet");
   await new Promise(r => setTimeout(r, 50));
   expect(calls.find(c => c.p === "/api/agents/w1:p2/pin")).toEqual({ m: "PUT", p: "/api/agents/w1:p2/pin", body: { pinned: true } });
-  expect(calls.some(c => c.p.endsWith("/feed"))).toBe(false);
+  expect(w.location.hash).not.toBe("#agent-w1-p2");   // Chat nicht geöffnet
   FakeWS.last!.push({ type: "state", data: { ...STATE, sleeping: [SLEEPER] } });
   await new Promise(r => setTimeout(r, 20));
   calls.length = 0;
@@ -1702,7 +1736,7 @@ test("Suche in allen Verläufen: Knopf ab 3 Zeichen, Enter sucht, Treffer markie
   expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Sitzung fortsetzen?");
   ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Fortsetzen") as any).click();
   await new Promise(r => setTimeout(r, 80));
-  expect(calls.find(c => c.p === "/api/sessions/s7/resume")!.body).toEqual({ cwd: "/home/alex/src/web" });
+  expect(calls.find(c => c.p === "/api/sessions/s7/resume")!.body).toEqual({ cwd: "/home/alex/src/web", kind: "claude" });
   await w.happyDOM.abort(); w.close();
 });
 
@@ -1809,7 +1843,7 @@ test("Dateien anhängen: kein Bild wird [Datei N], beim Senden der Pfad, im Verl
   inp.dispatchEvent(new (w as any).Event("change", { bubbles: true }));
   await new Promise(r => setTimeout(r, 150));
   expect(ta.value).toBe("Lies [Datei 1] [Bild 2] ");
-  expect([...new Set(calls.map(c => c.p))]).toEqual(["/api/agents/w1:p2/file", "/api/agents/w1:p2/image"]);
+  expect([...new Set(calls.map(c => c.p).filter(p => /\/(file|image)$/.test(p)))]).toEqual(["/api/agents/w1:p2/file", "/api/agents/w1:p2/image"]);
   // Backspace hinter [Datei 1] löscht den Platzhalter als Ganzes
   ta.value = "Lies [Datei 1] und";
   ta.setSelectionRange(14, 14);
@@ -2178,4 +2212,204 @@ test("Ja/Nein-Frage am Ende der Antwort bekommt Knöpfe, die als Nachricht sende
       await w.happyDOM.abort(); w.close();
     }
   } finally { ag.status = was; quickFeed = null; }
+});
+
+test("Nicht eingerichtete Bausteine sind ausgeblendet: Agents, Telegram, Browser, Suche, Mail", async () => {
+  const st = STATE as any, was = st.features, wb = st.browser;
+  st.features = { kinds: ["claude", "opencode"], localModel: "Qwen 3.5 9B", telegram: false, mail: false, search: false, gh: false };
+  st.browser = false;
+  try {
+    let w = await boot();
+    let d = w.document;
+    (d.querySelector("[data-new]") as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect([...d.querySelectorAll("#kindChips [data-kind]")].map((b: any) => b.dataset.kind)).toEqual(["claude", "opencode", "shell"]);
+    (d.querySelector('#kindChips [data-kind="opencode"]') as any).click();
+    expect(d.getElementById("kindHint")!.textContent).toContain("Qwen 3.5 9B");
+    await w.happyDOM.abort(); w.close();
+    w = await boot(); d = w.document;
+    (d.querySelector('.tabbar [data-tab="settings"]') as any).click();
+    await new Promise(r => setTimeout(r, 80));
+    expect(d.getElementById("tgGroup")).toBeNull();
+    expect(d.getElementById("browserSetGroup")).toBeNull();
+    expect(d.getElementById("voiceGroup")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+    w = await boot(); d = w.document;
+    const q = d.getElementById("q") as any;
+    q.value = "login"; q.dispatchEvent(new w.Event("input", { bubbles: true }));
+    await new Promise(r => setTimeout(r, 50));
+    expect(d.querySelector("[data-tsearch]")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { st.features = was; st.browser = wb; }
+});
+
+test("Ohne Claude: Aufträge-Tab und Optimieren ausgeblendet", async () => {
+  const st = STATE as any, was = st.features;
+  st.features = { kinds: ["codex", "opencode"], localModel: "", telegram: true, mail: false, search: true, gh: true };
+  try {
+    const w = await boot();
+    const d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    expect([...d.querySelectorAll('[data-tab="jobs"]')].every((b: any) => b.hidden)).toBe(true);
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(d.querySelector("[data-optimize]")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { st.features = was; }
+});
+
+test("Abo-Zeilen: Claude und ChatGPT untereinander, ChatGPT allein auch", async () => {
+  const st = STATE as any, wu = st.usage;
+  const later = Date.now() + 3 * 3600_000;
+  st.usage = { at: 0, five: { pct: 40, resetsAt: later }, week: { pct: 20, resetsAt: later } };
+  st.usageCodex = { at: 0, five: { pct: 7, resetsAt: later }, week: { pct: 85, resetsAt: later } };
+  try {
+    let w = await boot(); let d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    const lines = [...d.querySelectorAll("#quota .qline")].map((x: any) => x.textContent);
+    expect(lines.length).toBe(2);
+    expect(lines[0]).toContain("Claude"); expect(lines[1]).toContain("ChatGPT"); expect(lines[1]).toContain("85 %");
+    expect(d.querySelectorAll("#quota .qline")[1].querySelector(".mini.hot")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+    st.usage = null;
+    w = await boot(); d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    expect((d.getElementById("quota") as any).hidden).toBe(false);
+    expect([...d.querySelectorAll("#quota .qline")].map((x: any) => x.textContent.slice(0, 7))).toEqual(["ChatGPT"]);
+    await w.happyDOM.abort(); w.close();
+  } finally { st.usage = wu; delete st.usageCodex; }
+});
+
+test("Ohne Claude, aber mit Codex als Hintergrund-KI: Aufträge und Optimieren wieder da", async () => {
+  const st = STATE as any, was = st.features;
+  st.features = { kinds: ["codex", "opencode"], localModel: "", telegram: true, mail: false, search: true, gh: true };
+  st.ai = { provider: "codex", jobs: true };
+  try {
+    const w = await boot();
+    const d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    expect([...d.querySelectorAll('[data-tab="jobs"]')].some((b: any) => !b.hidden)).toBe(true);
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(d.querySelector("[data-optimize]")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { st.features = was; delete st.ai; }
+});
+
+test("Einstellungen Funktionen: an- und abschalten, nicht Installiertes grau", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  const g = d.getElementById("featGroup")!;
+  const sw = (k: string) => g.querySelector('[data-feat="' + k + '"]') as any;
+  expect(sw("kind:codex").disabled).toBe(true);
+  expect(g.textContent).toContain("nicht installiert, einrichten mit install.sh");
+  expect(sw("browser").disabled).toBe(true);
+  expect(sw("usage").disabled).toBe(true);
+  expect(sw("telegram").getAttribute("aria-checked")).toBe("true");
+  calls.length = 0;
+  sw("kind:opencode").click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/settings/features" && c.m === "PUT")!.body).toEqual({ kinds: ["claude", "opencode"] });
+  expect(d.getElementById("fModel")).not.toBeNull();
+  calls.length = 0;
+  sw("answers").click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/settings/features" && c.m === "PUT")!.body).toEqual({ answers: true });
+  expect(sw("answers").getAttribute("aria-checked")).toBe("true");
+  calls.length = 0;
+  sw("kind:codex").click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(calls.some(c => c.p === "/api/settings/features" && c.m === "PUT")).toBe(false);
+  await w.happyDOM.abort(); w.close();
+  FEAT.features.kinds = ["claude"]; FEAT.answers = { state: "aus", agents: { claude: "aus", opencode: "aus" } };
+});
+
+test("Update: Punkt am Tab, Commits und Knopf, gesperrt mit Grund", async () => {
+  let w = await openSettings();
+  let d = w.document;
+  expect(d.querySelector('.tabbar [data-tab="settings"]')!.classList.contains("upd")).toBe(true);
+  const g = d.getElementById("updGroup")!;
+  expect(g.textContent).toContain("Neuer Stand verfügbar");
+  expect(g.textContent).toContain("Installiert: aaaaaaa");
+  expect([...g.querySelectorAll(".updlist li")].map(x => x.textContent)).toEqual(["bbbbbbb Neue Funktion", "ccccccc Fehler behoben"]);
+  expect(g.textContent).toContain("Tests auf GitHub bestanden");
+  calls.length = 0;
+  (g.querySelector("[data-upd-apply]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.some(c => c.p === "/api/update/apply" && c.m === "POST")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+  const was = UPD;
+  UPD = { ...UPD, ci: "fail", blocker: "Die Tests auf GitHub sind für diesen Stand fehlgeschlagen" };
+  try {
+    w = await openSettings(); d = w.document;
+    expect(d.querySelector('.tabbar [data-tab="settings"]')!.classList.contains("upd")).toBe(false);
+    expect((d.querySelector("[data-upd-apply]") as any).disabled).toBe(true);
+    expect(d.getElementById("updGroup")!.textContent).toContain("fehlgeschlagen");
+    await w.happyDOM.abort(); w.close();
+  } finally { UPD = was; }
+});
+
+test("Zitieren: ganze Antwort oder markierter Teil landet als Zitat im Eingabefeld", async () => {
+  const long = "Erster Absatz.\n" + "x".repeat(700);
+  quickFeed = [{ t: "text", v: "Soll ich A oder B machen?\nZweite Zeile." }, { t: "user", v: "weiter" }, { t: "text", v: long }];
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const qb = [...d.querySelectorAll(".feed [data-quote]")] as any[];
+    expect(qb.length).toBe(2);
+    const ta = d.getElementById("msg") as any;
+    ta.value = "";
+    qb[0].click();
+    expect(ta.value).toBe("> Soll ich A oder B machen?\n> Zweite Zeile.\n\n");
+    ta.value += "Nimm B.";
+    qb[1].click();
+    expect(ta.value.startsWith("> Soll ich A oder B machen?\n> Zweite Zeile.\n\nNimm B.\n\n> Erster Absatz.\n> xxx")).toBe(true);
+    expect(ta.value.endsWith(" …\n\n") || ta.value.endsWith("…\n\n")).toBe(true);
+    expect(ta.value.length).toBeLessThan(700);
+    await w.happyDOM.abort(); w.close();
+  } finally { quickFeed = null; }
+});
+
+test("Fehler melden: Formular, Vorschau mit dem gesendeten Text, dann melden", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  (d.querySelector("[data-report]") as any).click();
+  (d.getElementById("rpTitle") as any).value = "Titel";
+  (d.getElementById("rpText") as any).value = "Es geht etwas nicht";
+  calls.length = 0;
+  (d.querySelector("[data-report-preview]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/report/preview")!.body).toEqual({ title: "Titel", text: "Es geht etwas nicht", diag: true });
+  expect(d.querySelector(".rp-body")!.textContent).toContain("Diagnose");
+  expect(d.querySelector("[data-report-send]")!.textContent).toBe("Jetzt melden");
+  (d.querySelector("[data-report-send]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.some(c => c.p === "/api/report" && c.m === "POST")).toBe(true);
+  expect(d.querySelector(".report")).toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Eigene Tipps (Codex, opencode): Karte, Wusste ich schon merkt auf dem Server, Besprechen zitiert", async () => {
+  quickFeed = [{ t: "user", v: "Hallo" }, { t: "text", v: "OK" }];
+  quickTip = { tag: "opencode-Tipp", line: "`/undo` nimmt zurück.", explanation: "Mehr dazu.", id: "oc-undo", own: true, options: [{ key: "known", label: "Knew this already" }, { key: "later", label: "Dismiss" }] };
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(d.querySelector(".tipcard .tiph")!.textContent).toContain("opencode-Tipp");
+    calls.length = 0;
+    (d.querySelector('.tipcard [data-tipkey="known"]') as any).click();
+    await new Promise(r => setTimeout(r, 50));
+    expect(calls.find(c => c.p.endsWith("/tip"))!.body).toEqual({ key: "known", own: true, id: "oc-undo" });
+    await new Promise(r => setTimeout(r, 800));
+    calls.length = 0;
+    (d.querySelector(".tipcard [data-tipchat]") as any).click();
+    await new Promise(r => setTimeout(r, 50));
+    expect((d.getElementById("msg") as any).value).toContain("> opencode-Tipp · `/undo` nimmt zurück.");
+    expect(calls.find(c => c.p.endsWith("/tip"))!.body).toEqual({ key: "known", own: true, id: "oc-undo" });
+    await w.happyDOM.abort(); w.close();
+  } finally { quickFeed = null; quickTip = null; }
 });
