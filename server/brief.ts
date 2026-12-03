@@ -87,7 +87,8 @@ export async function summarize(exec: Exec, it: BriefItem, since: number, ask?: 
     lruSet(cache, k, s, 200);
     return s;
   }
-  const r = await exec(["claude", "-p", briefPrompt(it), "--model", "haiku", "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config"],
+  // "--": der Text ist immer Prompt, nie eine Option, auch wenn er mit einem Strich beginnt
+  const r = await exec(["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--", briefPrompt(it)],
     { cwd: "/tmp", timeoutMs: 60_000 });
   const s = r.out.trim().replace(/\s*[\u2013\u2014]\s*/g, ", ");
   if (r.code !== 0 || !s) throw new Error((r.err || r.out).trim().slice(0, 200) || "Zusammenfassung ging nicht");

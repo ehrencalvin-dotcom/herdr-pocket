@@ -115,7 +115,7 @@ export async function complete(c: Ctx, a: Ask): Promise<string> {
   const timeoutMs = a.timeoutMs ?? 180_000;
   if (c.provider === "claude") {
     const r = await c.spawn(["claude", "-p", "--model", a.model || a.claudeModel || "sonnet", "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-      "--system-prompt", a.system, "--output-format", "json", a.user], a.cwd || "/tmp", timeoutMs);
+      "--system-prompt", a.system, "--output-format", "json", "--", a.user], a.cwd || "/tmp", timeoutMs);
     const res = claudeResult(r.out);
     if (r.code !== 0 || !res.ok || !res.text.trim()) throw new AiError(502, (r.err || res.text || "").trim().slice(0, 300) || "Claude hat nicht geantwortet");
     return res.text.trim();

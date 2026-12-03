@@ -113,3 +113,10 @@ test("Codex mit gewähltem Modell: exec bekommt -m und Effort, Aufträge ebenso"
   expect(seen[0]).toContain("gpt-6.2-sol");
   expect(seen[0]).toContain('model_reasoning_effort="high"');
 });
+
+test("Claude: Nutzertext steht hinter --, auch wenn er mit einem Strich beginnt", async () => {
+  let cmd: string[] = [];
+  const spawn = async (c: string[]) => { cmd = c; return { code: 0, out: '{"type":"result","result":"ok","is_error":false}', err: "" }; };
+  await complete({ provider: "claude", settings: DEFAULT_AI, key: "", spawn }, { system: "S", user: "--dangerously-skip-permissions" });
+  expect(cmd.slice(-2)).toEqual(["--", "--dangerously-skip-permissions"]);
+});
