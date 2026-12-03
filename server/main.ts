@@ -47,6 +47,7 @@ import { searchTranscripts, SearchError } from "./search.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
+import { lookForQuestion } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
 import { redact, prepare, submit, ghReady, newIssueUrl, ReportError, kindOf } from "./bugreport.ts";
 import { hostname, userInfo } from "os";
@@ -328,8 +329,7 @@ async function stateJson() {
   const s = poller.snapshot;
   const agents = await Promise.all(s.agents.map(async (a: Agent) => {
     const i = await session(a);
-    // Hochgescrollte Frage: herdr meldet "fertig", im Verlauf ist das Werkzeug aber noch offen. Dann selbst nachsehen.
-    const hidden = a.status !== "blocked" && a.status !== "working" && !!i?.openTool;
+    const hidden = lookForQuestion(a, !!i?.openTool);
     if (hidden) maybeBlocked.add(a.id); else maybeBlocked.delete(a.id);
     const dialog = a.status === "blocked" || hidden ? await actions.dialog(a.id).catch(() => null) : null;
     if (hidden && dialog) a = { ...a, status: "blocked" };
@@ -533,8 +533,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const i = await session(a);
     let screen: string | null = null;
     if (!i) screen = (await call("pane.read", { pane_id: a.id, source: "recent", lines: 80 }).catch(() => null))?.read?.text ?? null;
-    // Hochgescrollte Frage: herdr meldet "fertig", im Verlauf ist das Werkzeug aber noch offen. Dann selbst nachsehen.
-    const hidden = a.status !== "blocked" && a.status !== "working" && !!i?.openTool;
+    const hidden = lookForQuestion(a, !!i?.openTool);
     if (hidden) maybeBlocked.add(a.id); else maybeBlocked.delete(a.id);
     const dialog = a.status === "blocked" || hidden ? await actions.dialog(a.id).catch(() => null) : null;
     if (hidden && dialog) a = { ...a, status: "blocked" };
