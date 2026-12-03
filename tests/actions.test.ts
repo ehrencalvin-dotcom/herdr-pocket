@@ -536,3 +536,19 @@ test("resume und restart bei opencode: gültiges Modell bleibt, veraltetes fäll
   await b.restartAgent("w1:p1", { model: "litellm/qwen" });
   expect(r.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["--session", "sid-1", "-m", "litellm/qwen"]);
 });
+
+test("restartAgent: hängender Codex wird hart beendet (Prozesse nach Art gesucht)", async () => {
+  let alive = true;
+  const { fn } = fake(() => idle, { "pane.get": () => ({ pane: { agent: alive ? "codex" : null } }) });
+  const kills: string[] = [];
+  const a = new Actions(fn as any, () => codexSnap("working"), 0, (_p, sig, kind) => { kills.push(sig + ":" + kind); alive = false; return 1; });
+  await a.restartAgent("w1:p1", {}, true);
+  expect(kills).toEqual(["SIGTERM:codex"]);
+});
+
+test("sendPrompt an Codex: zwei gleichzeitige Nachrichten vermischen sich nicht", async () => {
+  const { calls, fn } = fake(() => idle, { "pane.send_input": async () => { await Bun.sleep(20); return {}; } });
+  const a = new Actions(fn as any, () => codexSnap("idle"), 0);
+  await Promise.all([a.sendPrompt("w1:p1", "A"), a.sendPrompt("w1:p1", "B")]);
+  expect(calls.filter(c => c.m === "pane.send_input" || c.m === "pane.send_keys").map(c => c.p.text ?? c.p.keys[0])).toEqual(["A", "enter", "B", "enter"]);
+});
