@@ -38,6 +38,8 @@ export function saveAi(dir: string, b: any): AiSettings {
   if (model.length > 200 || /\s/.test(model)) throw new AiError(400, "Modellname ist ungültig");
   if (provider === "openai" && (!baseUrl || !model)) throw new AiError(400, "Für eine eigene API braucht es Adresse und Modell");
   const s: AiSettings = { provider, baseUrl, model };
+  // Andere Adresse ohne neuen Schlüssel: alten Schlüssel verwerfen, sonst ginge er an einen fremden Host
+  if (baseUrl !== loadAi(dir).baseUrl && !(typeof b?.key === "string" && b.key.trim())) { try { unlinkSync(join(dir, "ai-key")); } catch {} }
   const p = join(dir, "ai.json");
   writeFileSync(p + ".tmp", JSON.stringify(s)); renameSync(p + ".tmp", p);
   if (typeof b?.key === "string") {
