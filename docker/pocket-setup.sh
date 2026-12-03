@@ -196,7 +196,7 @@ mcp_herdr() {
     elif [ -n "$cur" ] && ! printf '%s' "$cur" | grep -qF "$HMCP"; then warn "Claude: eigener MCP-Server herdr vorhanden, nicht verändert"
     else
       claude mcp remove --scope user herdr >/dev/null 2>&1 || true
-      claude mcp add --scope user -e "HERDR_APP_URL=$APP_URL" -e "HERDR_APP_STATE=$STATE" herdr -- bun "$HMCP" >/dev/null 2>&1 && ok "Claude: MCP-Server herdr eingetragen" || warn "Claude: MCP-Server herdr ließ sich nicht eintragen"
+      claude mcp add --scope user herdr -e "HERDR_APP_URL=$APP_URL" -e "HERDR_APP_STATE=$STATE" -- bun "$HMCP" >/dev/null 2>&1 && ok "Claude: MCP-Server herdr eingetragen" || warn "Claude: MCP-Server herdr ließ sich nicht eintragen"
     fi
   fi
   f="${CODEX_HOME:-$HOME/.codex}/config.toml"
