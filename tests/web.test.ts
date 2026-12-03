@@ -3544,3 +3544,45 @@ test("Schriften liegen bei der App: jede Datei aus app.css existiert, keine Anfr
   expect(await Bun.file(join(WEB, "fonts/OFL.txt")).exists()).toBe(true);
   for (const page of ["index.html", "login.html"]) expect(await Bun.file(join(WEB, page)).text()).not.toMatch(/googleapis|gstatic/);
 });
+
+test("Ordner-Vertrauen selbst bestätigen: Schalter in den Einstellungen, PUT schickt autoTrust", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  await tick(100);
+  const sw = d.querySelector('[data-sw="autoTrust"]') as any;
+  expect(sw).not.toBeNull();
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(d.getElementById("trustGroup")!.textContent).toContain("Diesem Ordner vertrauen?");
+  calls.length = 0;
+  sw.click();
+  await tick(30);
+  expect(sw.getAttribute("aria-checked")).toBe("true");
+  const put = calls.find(c => c.p === "/api/settings" && c.m === "PUT")!;
+  expect(put.body.autoTrust).toBe(true);
+  expect(put.body.notify).toEqual({ blocked: true, done: true, working: false });
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Englisch: Vertrauens-Karte in Liste und Chat mit übersetzten Knöpfen, Ordner bleibt", async () => {
+  const a = STATE.agents[0] as any, old = a.dialog, os = a.status;
+  a.dialog = { hash: "trust000000000000", kind: "trust", title: "", question: "Diesem Ordner vertrauen?", detail: "/home/alex/src/neu", options: ["No, exit", "Yes, I trust this folder"], descs: ["", ""], freeText: null, cursor: 1 };
+  a.status = "blocked";
+  LANG = "en";
+  try {
+    const w = await boot();
+    const d = w.document, I = (w as any).I18N;
+    await tick(80);
+    I.apply();
+    const lb = d.querySelector('.card[data-card="w1:p1"] .ask button') as any;
+    expect(lb.textContent).toBe("Trust this folder?");
+    expect(d.querySelector('.card[data-card="w1:p1"] .ask code')!.textContent).toBe("/home/alex/src/neu");
+    lb.click();
+    await tick(120);
+    I.apply();
+    const card = d.querySelector(".feed .perm.trust") as any;
+    expect(card.querySelector(".q")!.textContent).toContain("Trust this folder?");
+    expect([...card.querySelectorAll("button[data-opt]")].map((b: any) => b.textContent)).toEqual(["Yes, trust", "No, end it"]);
+    expect(card.querySelector("code")!.textContent).toBe("/home/alex/src/neu");
+    await w.happyDOM.abort(); w.close();
+  } finally { a.dialog = old; a.status = os; LANG = "de"; }
+});

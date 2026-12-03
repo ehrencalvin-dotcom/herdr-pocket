@@ -1292,6 +1292,8 @@
       '<div class="group" id="aiGroup">' + aiSetHTML() + '</div>' +
       '<div class="gh">Funktionen</div>' +
       '<div class="group" id="featGroup">' + featSetHTML() + '</div>' +
+      '<div class="gh">Agents</div>' +
+      '<div class="group" id="trustGroup">' + trustSetHTML() + '</div>' +
       '<div class="gh">Arbeitsspeicher</div>' +
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Spracheingabe</div>' +
@@ -1309,6 +1311,8 @@
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
       '</div></div>';
   }
+  // Claude Code fragt in einem neuen Ordner „Diesem Ordner vertrauen?“; auf Wunsch beantwortet der Server das selbst
+  const trustSetHTML = () => sw("autoTrust", "Ordner-Vertrauen selbst bestätigen", "Beantwortet die Frage von Claude Code „Diesem Ordner vertrauen?“ automatisch. Aus ist sicherer: die Frage schützt vor Hooks und MCP-Servern aus fremden Repos.", !!settings.autoTrust);
   const SLEEP_OPTS = [[0, "Nie"], [2, "2 Std"], [6, "6 Std"], [12, "12 Std"], [24, "1 Tag"], [48, "2 Tage"]];
   function sleepSetHTML() {
     const n = sleepers().length;
@@ -2901,8 +2905,8 @@
     }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
-      if (k === "quiet") settings.quiet = !settings.quiet; else settings.notify[k] = !settings.notify[k];
-      t.setAttribute("aria-checked", k === "quiet" ? settings.quiet : settings.notify[k]);
+      if (k === "quiet" || k === "autoTrust") settings[k] = !settings[k]; else settings.notify[k] = !settings.notify[k];
+      t.setAttribute("aria-checked", k === "quiet" || k === "autoTrust" ? settings[k] : settings.notify[k]);
       API.put("/api/settings", settings).catch(err => toast(err.message));
       return;
     }
@@ -3183,7 +3187,7 @@
     if (wsSeen) { if (state.agent) loadFeed(state.agent); loadActivity(); }
     wsSeen = true;
   });
-  API.get("/api/settings").then(s => { settings = s; showName(s.name); }).catch(() => {});
+  API.get("/api/settings").then(s => { settings = s; showName(s.name); const g = $("#trustGroup"); if (g) g.innerHTML = trustSetHTML(); }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();
