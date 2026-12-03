@@ -103,7 +103,10 @@
   const modelKey = id => { const m = MODELS.find(x => (id || "").includes(x.v)); return m ? m.v : "opus"; };
   // Agent-Arten: Claude, Codex (ChatGPT-Abo), opencode mit lokalem Modell
   const KIND_NAME = { claude: "Claude", codex: "Codex", opencode: "Lokale KI" };
-  const KIND_LONG = { codex: "Codex · ChatGPT-Abo", opencode: "Lokale KI · Qwen 3.5 9B" };
+  // Eingerichtete Bausteine vom Server (features.json oder Erkennung); ohne Angabe gilt alles als da (ältere Server)
+  const feat = () => S.features || { kinds: ["claude", "codex", "opencode"], localModel: "", telegram: true, mail: true, search: true, gh: true };
+  const localName = () => "Lokale KI" + (feat().localModel ? " · " + feat().localModel : "");
+  const KIND_LONG = { codex: "Codex · ChatGPT-Abo", get opencode() { return localName(); } };
   const isClaude = a => !a.kind || a.kind === "claude";
   // Agent arbeitet und hat in den letzten 3 Minuten den Browser bedient (Browser-MCP oder früher Claude in Chrome)
   const BROWSER_WINDOW = 3 * 60 * 1000;
@@ -374,11 +377,16 @@
           (x.out ? '<pre>' + esc(x.out) + '</pre>' : "") + (x.err ? '<pre class="err">' + esc(x.err) + '</pre>' : "") + '</details>';
       return '<div class="msg-bash"><div class="bash-cmd"><code>' + esc(x.cmd.startsWith("!") ? x.cmd : "! " + x.cmd) + '</code>' + (tm ? '<small>' + tm + '</small>' : "") + '</div>' + body + '</div>';
     }
-    if (x.t === "text" && speakable && SPEAK) {
-      const k = hashStr(x.v); speakTexts[k] = x.v;
-      return '<div class="msg-text">' + mdText(x.v) + '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen">' + SPEAK_SVG + '</button></div>';
+    if (x.t === "text") {
+      // Zitieren an jeder Antwort, Vorlesen an der letzten einer Runde
+      const k = hashStr(x.v); quoteTexts[k] = x.v;
+      let btns = '<button type="button" class="speakbtn quotebtn" data-quote="' + k + '" title="Zitieren und antworten (markierter Teil oder ganze Antwort)" aria-label="Zitieren">' + QUOTE_SVG + '</button>';
+      if (speakable && SPEAK) {
+        speakTexts[k] = x.v;
+        btns = '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen">' + SPEAK_SVG + '</button>' + btns;
+      }
+      return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + '</div>';
     }
-    if (x.t === "text") return '<div class="msg-text">' + mdText(x.v) + '</div>';
     if (x.t === "compact") return '<details class="compact"><summary><span>Unterhaltung ' + (x.trigger === "manual" ? "komprimiert" : "automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
     const tk = x.t === "tool" ? browserTool(x.k) : null;
     if (tk) {
@@ -736,7 +744,7 @@
   // Volltextsuche über alle Verläufe (auch beendete): Treffer öffnet den Chat, weckt auf oder setzt die Sitzung fort
   const tsearch = { q: "", busy: false, res: null, err: "" };
   async function runSearch() {
-    const q = state.q.trim(); if (q.length < 3 || (tsearch.busy && tsearch.q === q)) return;
+    const q = state.q.trim(); if (!feat().search || q.length < 3 || (tsearch.busy && tsearch.q === q)) return;
     Object.assign(tsearch, { q, busy: true, res: null, err: "" }); renderList();
     try { const r = await API.get("/api/search?q=" + enc(q)); if (tsearch.q === q) tsearch.res = r; }
     catch (e) { if (tsearch.q === q) tsearch.err = e.message || "Suche ging nicht"; }
@@ -745,6 +753,7 @@
   const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const markQ = (s, q) => esc(s).replace(new RegExp(reEsc(esc(q)), "gi"), m => "<mark>" + m + "</mark>");
   function tsearchHTML() {
+    if (!feat().search) return "";
     const q = state.q.trim();
     if (state.list !== "agents" || q.length < 3) return "";
     const SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
@@ -832,6 +841,34 @@
     });
   }
   function stopSpeak() { if (SPEAK) speechSynthesis.cancel(); speaking = null; markSpeak(); }
+  // Zitieren: markierten Teil (sonst die Antwort, lang gekürzt) als Markdown-Zitat ins Eingabefeld, dahinter weiterschreiben.
+  // Die Markierung wird schon beim Drücken gemerkt, weil das Tippen auf den Knopf sie am Handy aufhebt.
+  const quoteTexts = {};
+  const QUOTE_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 18v-4.5C4 9.4 6.1 7 9.5 6l.8 1.6C8.3 8.4 7.4 9.7 7.3 11.5H10V18H4Zm10 0v-4.5c0-4.1 2.1-6.5 5.5-7.5l.8 1.6c-2 .8-2.9 2.1-3 3.9H20V18h-6Z"/></svg>';
+  let quoteSel = { k: "", text: "", at: 0 };
+  function selectionIn(k) {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+    const box = document.querySelector('.msg-text[data-qk="' + k + '"]');
+    const n = sel.getRangeAt(0).commonAncestorContainer;
+    return box && box.contains(n.nodeType === 1 ? n : n.parentNode) ? sel.toString().trim() : "";
+  }
+  function quoteInto(k) {
+    const ta = $("#msg"); if (!ta) return;
+    let t = (quoteSel.k === k && Date.now() - quoteSel.at < 5000 && quoteSel.text) || selectionIn(k);
+    if (!t) { t = (quoteTexts[k] || "").trim(); if (t.length > 600) { const c = t.slice(0, 500), sp = c.search(/\s\S*$/); t = (sp > 420 ? c.slice(0, sp) : c) + " …"; } }
+    if (!t) return;
+    const q = t.split("\n").map(l => "> " + l).join("\n") + "\n\n";
+    ta.value = ta.value.trim() ? ta.value.replace(/\s+$/, "") + "\n\n" + q : q;
+    quoteSel = { k: "", text: "", at: 0 };
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    toast("Zitat eingefügt, schreib deine Antwort dahinter");
+  }
+  document.addEventListener("pointerdown", e => {
+    const b = e.target.closest && e.target.closest("[data-quote]");
+    if (b) quoteSel = { k: b.dataset.quote, text: selectionIn(b.dataset.quote), at: Date.now() };
+  }, true);
   function markSpeak() { document.querySelectorAll("[data-speak]").forEach(b => { b.classList.toggle("on", b.dataset.speak === speaking); b.title = b.dataset.speak === speaking ? "Vorlesen stoppen" : "Vorlesen"; }); }
   // Ein Agent hört auf zu arbeiten: letzte Antwort bzw. die Frage vorlesen, wenn für ihn eingeschaltet und die App offen ist
   function autoSpeak(prev) {
@@ -888,21 +925,35 @@
     if (ota && nta) { ota.dataset.ph = nta.placeholder; if (!voice && !voiceBusy) ota.placeholder = nta.placeholder; }
     return true;
   }
+  // Scrollstand des Chats merken, solange er sichtbar ist. Ein ausgeblendeter Chat (z. B. hinter dem Browser-Tab)
+  // meldet Höhe und Position 0, dann gilt der zuletzt gemerkte Stand.
+  let feedStick = true, feedTop = 0;
+  const feedVisible = fs => fs && fs.clientHeight > 0;
+  document.addEventListener("scroll", e => {
+    const fs = e.target;
+    if (!fs || fs.id !== "feedScroll" || !feedVisible(fs)) return;
+    feedStick = fs.scrollHeight - fs.scrollTop - fs.clientHeight < 60; feedTop = fs.scrollTop;
+  }, true);
+  function applyFeedScroll(atBottom, top) {
+    const nfs = $("#feedScroll"); if (!nfs) return;
+    if (feedVisible(nfs)) { nfs.scrollTop = atBottom ? nfs.scrollHeight : top; feedStick = atBottom; feedTop = nfs.scrollTop; }
+    else requestAnimationFrame(() => { const f = $("#feedScroll"); if (feedVisible(f)) f.scrollTop = atBottom ? f.scrollHeight : top; });
+  }
   function keepComposer(fn) {
     const ta = $("#msg");
     const hadFocus = ta && document.activeElement === ta;
     const sel = ta ? [ta.selectionStart, ta.selectionEnd] : null;
     const fs = $("#feedScroll");
-    const atBottom = !fs || fs.scrollHeight - fs.scrollTop - fs.clientHeight < 60;
-    const top = fs ? fs.scrollTop : 0;
+    const vis = feedVisible(fs);
+    const atBottom = !fs || (vis ? fs.scrollHeight - fs.scrollTop - fs.clientHeight < 60 : feedStick);
+    const top = fs ? (vis ? fs.scrollTop : feedTop) : 0;
     const kept = fn() === true;
     const nt = $("#msg");
     const key = state.shell ? "s:" + state.shell : state.agent;
     const mic = document.querySelector("[data-mic]"); if (mic) mic.classList.toggle("rec", !!(rec || voice));
     if (voice || voiceBusy) markVoice();
     if (nt && key && !kept) { nt.value = drafts[key] || ""; autoGrow(nt); if (hadFocus) { nt.focus(); try { nt.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
-    const nfs = $("#feedScroll");
-    if (nfs) nfs.scrollTop = atBottom ? nfs.scrollHeight : top;
+    applyFeedScroll(atBottom, top);
   }
   function syncClear() { const t = $("#msg"), b = document.querySelector("[data-clear-msg]"); if (t && b) b.hidden = !t.value; }
   function autoGrow(t) { setTimeout(syncClear, 0); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; }
@@ -985,7 +1036,7 @@
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
@@ -1039,6 +1090,15 @@
   function sw(key, label, sub, on) {
     return '<div class="row"><div class="lbl">' + label + (sub ? '<small>' + sub + '</small>' : "") + '</div><button type="button" class="switch" role="switch" data-sw="' + key + '" aria-checked="' + !!on + '" aria-label="' + label + '"></button></div>';
   }
+  // Nur Agents anbieten, die auf dem Rechner eingerichtet sind; die Shell geht immer
+  const KIND_CHIP = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI" };
+  function kindChips() {
+    return [...feat().kinds, "shell"].map((k, i) => '<button type="button" aria-pressed="' + (i === 0) + '" data-chip data-kind="' + k + '">' + (KIND_CHIP[k] || "Shell") + '</button>').join("");
+  }
+  function kindHint(k) {
+    const m = feat().localModel;
+    return { claude: "Claude Code mit deinem Claude-Abo.", codex: "OpenAI Codex mit deinem ChatGPT-Abo.", opencode: "opencode mit " + (m || "einem lokalen Modell") + ". Nichts verlässt das eigene Netz.", shell: "Eine leere Shell im Projektordner." }[k] || "";
+  }
   function settingsPane() {
     const ex = S.agents[0] ? S.agents[0].project : "Projekt";
     return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Einstellungen</b></div></div><div class="scroll gutter"><div class="set">' +
@@ -1050,18 +1110,22 @@
       '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
+      '<div class="gh">Update</div>' +
+      '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
+      '<div class="gh">Funktionen</div>' +
+      '<div class="group" id="featGroup">' + featSetHTML() + '</div>' +
       '<div class="gh">Arbeitsspeicher</div>' +
       '<div class="group" id="sleepGroup">' + sleepSetHTML() + '</div>' +
       '<div class="gh">Spracheingabe</div>' +
       '<div class="group" id="voiceGroup">' + voiceSetHTML() + '</div>' +
       '<div class="gh">Gespräch und Stimme</div>' +
       '<div class="group" id="ttsGroup">' + ttsSetHTML() + '</div>' +
-      '<div class="gh">Telegram</div>' +
-      '<div class="group" id="tgGroup">' + tgSetHTML() + '</div>' +
+      (feat().telegram ? '<div class="gh">Telegram</div>' +
+      '<div class="group" id="tgGroup">' + tgSetHTML() + '</div>' : "") +
       '<div class="gh">Anhänge</div>' +
       '<div class="group" id="storeGroup">' + storeSetHTML() + '</div>' +
-      '<div class="gh">Browser (MCP)</div>' +
-      '<div class="group" id="browserSetGroup">' + browserSetHTML() + '</div>' +
+      (S.browser ? '<div class="gh">Browser (MCP)</div>' +
+      '<div class="group" id="browserSetGroup">' + browserSetHTML() + '</div>' : "") +
       '<div class="gh">Dieses Gerät</div>' +
       '<div class="group" id="pushGroup"><div class="row"><div class="lbl">Push-Nachrichten<small id="pushInfo">Prüfe …</small></div><span id="pushAction"></span></div>' +
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
@@ -1074,7 +1138,73 @@
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
-  const integ = { voice: null, browser: null, tts: null, tg: null, store: null };
+  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null };
+  // Funktionen an- und abschalten, wie im Installationsassistenten. Was nicht installiert ist, bleibt grau mit Hinweis.
+  function featSetHTML() {
+    const v = integ.feat;
+    if (!v) return '<div class="row"><div class="lbl">Lade …</div></div>';
+    const f = v.features, a = v.avail, INST = "nicht installiert, einrichten mit install.sh";
+    const row = (key, label, sub, on, can) => '<div class="row"><div class="lbl">' + label + (sub ? '<small>' + esc(sub) + '</small>' : "") + '</div><button type="button" class="switch" role="switch" data-feat="' + key + '" aria-checked="' + !!on + '" aria-label="' + esc(label) + '"' + (can ? "" : " disabled") + '></button></div>';
+    const kind = (k, label, sub) => row("kind:" + k, label, a[k] ? sub : INST, f.kinds.includes(k), a[k] || f.kinds.includes(k));
+    return kind("claude", "Claude Code", "Agent mit Claude-Abo") +
+      kind("codex", "Codex", "Agent mit ChatGPT-Abo") +
+      kind("opencode", "Lokale KI", "opencode mit lokalem Modell") +
+      (f.kinds.includes("opencode") ? '<div class="row col">' + field("fModel", "Name des lokalen Modells", f.localModel, 'placeholder="z. B. Qwen 3.5 9B" maxlength="40"') + '</div>' : "") +
+      row("browser", "Browser-Tab", a.browser ? "Chrome der Agents ansehen und bedienen" : "nicht eingerichtet, einrichten mit install.sh", f.browser && a.browser, a.browser) +
+      row("telegram", "Telegram", "Ergebnisse von Aufträgen per Telegram", f.telegram, true) +
+      row("mail", "E-Mail für Aufträge", a.mailMcp ? "Versand über den Gmail-MCP-Server" : "kein Gmail-MCP-Server in Claude Code gefunden", f.mail, true) +
+      row("search", "Suche in allen Verläufen", a.rg ? "über ripgrep" : "ripgrep fehlt", f.search, a.rg || f.search) +
+      row("gh", "Pull Requests und CI", a.gh ? "über die GitHub CLI" : "GitHub CLI fehlt", f.gh, a.gh || f.gh) +
+      row("answers", "Antwortknöpfe", v.answers === "eigen" ? "Regel steht von Hand in ~/.claude/CLAUDE.md" : "Regel in ~/.claude/CLAUDE.md, gilt für neu gestartete Sitzungen", v.answers !== "aus", v.answers !== "eigen") +
+      row("usage", "Abo-Anzeige im Kopf", v.usage === "fremd" ? "es gibt schon eine andere Statuszeile in ~/.claude/settings.json" : "Statuszeile in ~/.claude/settings.json", v.usage === "an", v.usage !== "fremd");
+  }
+  // Update aus GitHub: Stand, neue Commits, Testergebnis, ein Knopf. Punkt am Tab Einstellungen, wenn es losgehen kann.
+  let upd = null, updApplying = false;
+  const CI_TXT = { ok: "Tests auf GitHub bestanden", fail: "Tests auf GitHub fehlgeschlagen", pending: "Tests auf GitHub laufen noch", none: "keine Tests auf GitHub", unknown: "Testergebnis unbekannt" };
+  function updSetHTML() {
+    const u = upd;
+    if (!u) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
+    const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    const cur = u.current ? u.current.slice(0, 7) : "?";
+    let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
+      '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
+    if (u.error) h += '<div class="row"><div class="lbl">Prüfen ging nicht<small>' + esc(u.error) + '</small></div></div>';
+    if (u.available) {
+      h += '<div class="row col"><div class="lbl">' + u.behind + (u.behind === 1 ? " neuer Commit" : " neue Commits") + '<small>' +
+        (u.ciUrl ? '<a href="' + esc(u.ciUrl) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
+        '<ul class="updlist">' + (u.commits || []).slice(0, 8).map(c => '<li><code>' + esc(c.sha.slice(0, 7)) + '</code> ' + esc(c.subject) + '</li>').join("") + ((u.commits || []).length > 8 ? '<li>…</li>' : "") + '</ul>' +
+        (u.blocker ? '<div class="hint">' + esc(u.blocker) + '</div>' : "") +
+        '<button type="button" class="btn primary" data-upd-apply' + (u.blocker || u.busy || updApplying ? " disabled" : "") + '>' + (u.busy || updApplying ? "Aktualisiere …" : "Jetzt aktualisieren") + '</button></div>';
+    }
+    return h;
+  }
+  function setUpd(v) {
+    upd = v;
+    const ready = !!(v && v.available && !v.blocker);
+    document.querySelectorAll('[data-tab="settings"]').forEach(b => b.classList.toggle("upd", ready));
+    const g = $("#updGroup"); if (g) g.innerHTML = updSetHTML();
+  }
+  function loadUpd() { API.get("/api/update").then(setUpd).catch(() => {}); }
+  async function applyUpd() {
+    if (updApplying) return;
+    updApplying = true; setUpd(upd); toast("Aktualisiere, das dauert etwas …");
+    try {
+      await API.post("/api/update/apply");
+      toast("Aktualisiert, die App startet neu …");
+      // Warten, bis der neue Stand antwortet, dann neu laden
+      const t0 = Date.now();
+      await new Promise(r => setTimeout(r, 2500));
+      while (Date.now() - t0 < 90000) {
+        try { const h = await fetch("/api/health", { cache: "no-store" }); if (h.ok) break; } catch (_) {}
+        await new Promise(r => setTimeout(r, 1000));
+      }
+      location.reload();
+    } catch (e) { updApplying = false; toast(e.message || "Update ging nicht"); loadUpd(); }
+  }
+  function saveFeat(patch) {
+    API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg(); refreshState(); toast("Gespeichert"); })
+      .catch(e => { toast(e.message || "Ging nicht"); paintInteg(); });
+  }
   const TTS_VOICES = ["marin", "cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"];
   function ttsSetHTML() {
     const v = integ.tts;
@@ -1160,13 +1290,15 @@
     const tg = $("#ttsGroup"); if (tg) tg.innerHTML = ttsSetHTML();
     const gg = $("#tgGroup"); if (gg) gg.innerHTML = tgSetHTML();
     const sg = $("#storeGroup"); if (sg) sg.innerHTML = storeSetHTML();
+    const fg = $("#featGroup"); if (fg && !(document.activeElement && document.activeElement.id === "fModel")) fg.innerHTML = featSetHTML();
   }
   function loadInteg() {
     API.get("/api/settings/voice").then(v => { integ.voice = v; const g = $("#voiceGroup"); if (g) g.innerHTML = voiceSetHTML(); }).catch(e => toast(e.message));
-    API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
+    if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; const g = $("#browserSetGroup"); if (g) g.innerHTML = browserSetHTML(); }).catch(e => toast(e.message));
     API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/telegram").then(v => { integ.tg = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/storage").then(v => { integ.store = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); }).catch(e => toast(e.message));
   }
   function saveTtsSet(extra) {
     const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice, talkModel: integ.tts.talkModel }, extra || {});
@@ -1297,7 +1429,7 @@
         S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
         '<option value="new">+ Neuer Space mit eigenem Namen …</option></select>' +
         '<div class="newspace" id="newSpaceBox"><input id="newSpaceName" placeholder="Name des neuen Space" autocomplete="off"></div></div>' +
-      '<div class="field"><label>Agent</label><div class="chips" id="kindChips"><button type="button" aria-pressed="true" data-chip data-kind="claude">Claude Code</button><button type="button" aria-pressed="false" data-chip data-kind="codex">Codex</button><button type="button" aria-pressed="false" data-chip data-kind="opencode">Lokale KI</button><button type="button" aria-pressed="false" data-chip data-kind="shell">Shell</button></div><div class="hint" id="kindHint">Claude Code mit deinem Claude-Abo.</div></div>' +
+      '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips() + '</div><div class="hint" id="kindHint">' + esc(kindHint(feat().kinds[0])) + '</div></div>' +
       '<div id="draftCfg" style="display:grid;gap:14px">' + cfgFields(draft, "new-") + '</div>' +
       '<div class="field" id="firstMsg"><label for="nt">Erste Nachricht (optional)</label><textarea id="nt" rows="3" placeholder="Was soll der Agent tun?"></textarea></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-start style="flex:1">Starten</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
@@ -1366,7 +1498,7 @@
   function setHash(h) { if (IOS_APP) return; try { history.replaceState(null, "", h); } catch (_) {} }
   function openAgent(id) {
     if (!byId(id)) { toast("Agent läuft nicht mehr"); return; }
-    state.shell = null; state.agent = id; state.view = isClaude(byId(id)) ? "chat" : "term"; state.planOpen = false;
+    state.shell = null; state.agent = id; state.view = isClaude(byId(id)) ? "chat" : "term"; state.planOpen = false; feedStick = true;
     if (!isListTab(state.tab)) state.tab = state.list;
     markTabs(); app.dataset.mview = "main";
     setHash("#agent-" + id.replace(/:/g, "-"));
@@ -1882,6 +2014,7 @@
     if (window.HerdrJobs && window.HerdrJobs.click(t)) return;
     if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
     if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) f.src = f.src; return; }
+    if (t.dataset.quote) { quoteInto(t.dataset.quote); return; }
     if (t.dataset.speak) { if (speaking === t.dataset.speak) stopSpeak(); else speak(speakTexts[t.dataset.speak] || "", t.dataset.speak); return; }
     if (t.hasAttribute("data-autoread")) {
       const a = byId(state.agent); if (!a) return;
@@ -2117,6 +2250,17 @@
       if (ta && u && u.key === state.agent) { ta.value = u.text; autoGrow(ta); drafts[u.key] = u.text; store.set("drafts", drafts); }
       renderMain(); return;
     }
+    if (t.hasAttribute("data-upd-check") && !t.disabled) { t.disabled = true; API.post("/api/update/check").then(setUpd).catch(e => { toast(e.message); loadUpd(); }); return; }
+    if (t.hasAttribute("data-upd-apply") && !t.disabled) { applyUpd(); return; }
+    if (t.dataset.feat && integ.feat && !t.disabled) {
+      const k = t.dataset.feat, on = t.getAttribute("aria-checked") !== "true";
+      if (k.startsWith("kind:")) {
+        const kind = k.slice(5), cur = integ.feat.features.kinds;
+        saveFeat({ kinds: on ? [...cur, kind] : cur.filter(x => x !== kind) });
+      } else saveFeat({ [k]: on });
+      t.setAttribute("aria-checked", String(on));
+      return;
+    }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
       if (k === "quiet") settings.quiet = !settings.quiet; else settings.notify[k] = !settings.notify[k];
@@ -2132,7 +2276,7 @@
       if (t.dataset.kind) {
         const k = t.dataset.kind;
         $("#draftCfg").hidden = k !== "claude"; $("#firstMsg").hidden = k === "shell";
-        $("#kindHint").textContent = { claude: "Claude Code mit deinem Claude-Abo.", codex: "OpenAI Codex mit deinem ChatGPT-Abo.", opencode: "opencode mit Qwen 3.5 9B auf deiner Grafikkarte. Nichts verlässt das Heimnetz.", shell: "Eine leere Shell im Projektordner." }[k];
+        $("#kindHint").textContent = kindHint(k);
       }
       return;
     }
@@ -2354,6 +2498,7 @@
   }
   function onMessage(m) {
     if (m.type === "state") { onState(m.data); if (window.HerdrTalk) window.HerdrTalk.onState(m.data); }
+    else if (m.type === "update") setUpd(m.data);
     else if (m.type === "jobs") { if (window.HerdrJobs) window.HerdrJobs.load(); }
     else if (m.type === "feed") { if (m.pane === state.agent) { loadFeed(m.pane); if (state.view === "changes") loadChanges(m.pane); } else delete feeds[m.pane]; }
     else if (m.type === "activity") {
@@ -2364,13 +2509,13 @@
       }
     }
   }
-  API.connect(onMessage, online => { wsOnline = online; renderConn(); });
+  API.connect(onMessage, online => { wsOnline = online; renderConn(); if (online) loadUpd(); });
   API.get("/api/settings").then(s => { settings = s; }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();
   // Für jobs.js und talk.js: was sie von der App brauchen
-  window.HerdrUI = { API, esc, toast, mdText, usd, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
@@ -2389,6 +2534,7 @@
   // Aufgeklappte Erklärung beim Neuzeichnen offen lassen
   document.addEventListener("toggle", e => { const d = e.target; if (d && d.dataset && d.dataset.tipx) tipOpen[d.dataset.tipx] = d.open; }, true);
   document.addEventListener("change", e => {
+    if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
     if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { optModel = e.target.value; store.set("optModel", optModel); return; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }

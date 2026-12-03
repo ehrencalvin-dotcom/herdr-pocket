@@ -862,3 +862,16 @@ input, textarea, select { font-size: 16px !important; }
 /* Schnellantwort unter einer Ja/Nein-Frage */
 .feed .quick { align-self: flex-end; display: flex; gap: 8px; }
 .feed .quick .btn { min-width: 72px; }
+
+/* Schalter, der sich nicht umlegen lässt (Funktion nicht installiert) */
+.switch[disabled] { opacity: 0.4; cursor: not-allowed; }
+
+/* Update: Punkt am Tab Einstellungen, Liste der neuen Commits */
+[data-tab="settings"].upd { position: relative; }
+[data-tab="settings"].upd::after { content: ""; position: absolute; top: 6px; right: calc(50% - 16px); width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+.updlist { margin: 6px 0 10px; padding-left: 0; list-style: none; font-size: 13px; display: grid; gap: 4px; }
+.updlist code { color: var(--muted); }
+
+/* Zitieren an jeder Antwort: dezent, beim Überfahren deutlich */
+.msg-text .quotebtn { opacity: 0.55; }
+.msg-text .quotebtn:hover, .msg-text .quotebtn:focus-visible { opacity: 1; }

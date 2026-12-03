@@ -42,6 +42,8 @@ import { searchTranscripts, SearchError } from "./search.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
+import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
+import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage } from "./features.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 7683);
@@ -60,6 +62,20 @@ const GROQ_KEY_FILE = process.env.HERDR_APP_GROQ_KEY_FILE;
 // Befehle für die Browser-Einstellungen (docker, claude, npm): ohne Shell, mit Pfad zu ~/.local/bin und nvm
 const nvmVersions = () => { try { return readdirSync(join(homedir(), ".nvm/versions/node")); } catch { return []; } };
 const TOOL_ENV = { ...process.env, PATH: toolPath(homedir(), process.env.PATH || "/usr/bin:/bin", nvmVersions()) };
+// Eingerichtete Bausteine (features.json vom Installationsassistenten, sonst erkannt); gilt bis zum Neustart der App
+const whichTool = (c: string) => Bun.which(c, { PATH: TOOL_ENV.PATH });
+let FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
+const APP_ROOT = join(import.meta.dir, "..");
+// Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
+let update: UpdateInfo | null = null, updateErr = "", updateBusy = false;
+const updateView = () => ({ ...(update || {}), error: updateErr || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 });
+async function runUpdateCheck() {
+  try { update = await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
+  broadcast({ type: "update", data: updateView() });
+}
+setTimeout(runUpdateCheck, 20_000);
+setInterval(runUpdateCheck, 30 * 60_000);
+const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER), answers: answersState(homedir()), usage: usageState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
   try {
     const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -216,7 +232,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
 }
 
 // WebSocket-Verteilung
@@ -700,6 +716,38 @@ async function route(req: Request, url: URL): Promise<Response> {
     } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
   }
   // ---------- Speicher ----------
+  // ---------- Update aus GitHub ----------
+  if (req.method === "GET" && p === "/api/update") return json(updateView());
+  if (req.method === "POST" && p === "/api/update/check") { await runUpdateCheck(); return json(updateView()); }
+  if (req.method === "POST" && p === "/api/update/apply") {
+    if (updateBusy) return fail(409, "Update läuft schon");
+    updateBusy = true; broadcast({ type: "update", data: updateView() });
+    try {
+      const u = await checkUpdate(exec, APP_ROOT);
+      const r = await applyUpdate(exec, APP_ROOT, process.execPath, u);
+      activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
+      // Antwort noch rausschicken, dann beenden: systemd startet mit dem neuen Stand (Restart=on-failure)
+      setTimeout(() => process.exit(75), 800);
+      return json({ ok: true, ...r, restarting: true });
+    } catch (e: any) {
+      updateBusy = false; broadcast({ type: "update", data: updateView() });
+      if (e instanceof UpdateError) return fail(e.status, e.message);
+      throw e;
+    }
+  }
+  // Funktionen an- und abschalten (wie install.sh): features.json, dazu Antwortknöpfe und Abo-Anzeige in Claudes Einstellungen
+  if (req.method === "GET" && p === "/api/settings/features") return json(featureView());
+  if (req.method === "PUT" && p === "/api/settings/features") {
+    const b = await body();
+    try {
+      saveFeatures(STATE_DIR, b);
+      if (typeof b.answers === "boolean") setAnswers(homedir(), b.answers, join(APP_ROOT, "install", "claude-md", "antworten.md"));
+      if (typeof b.usage === "boolean") setUsage(homedir(), b.usage, "sh " + join(APP_ROOT, "bin", "usage-statusline.sh"));
+    } catch (e: any) { return fail(400, e.message || "Ging nicht"); }
+    FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
+    scheduleState();
+    return json(featureView());
+  }
   if (req.method === "GET" && p === "/api/settings/storage") return json({ days: cleanupDays(), ...storageUsage(UPLOAD_DIR, IMG_DIR) });
   if (req.method === "PUT" && p === "/api/settings/storage") {
     const d = Number((await body()).days);
@@ -778,7 +826,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    return json(await gitInfo(exec, a.cwd, url.searchParams.get("pr") !== "0"));
+    return json(await gitInfo(exec, a.cwd, FEATURES.gh && url.searchParams.get("pr") !== "0"));
   }
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git\/diff$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");

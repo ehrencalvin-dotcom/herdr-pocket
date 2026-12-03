@@ -1,6 +1,7 @@
 // Aufträge: geplante Läufe von Claude (Cron) anlegen, ansehen, sofort starten. Nutzt window.HerdrUI aus app.js.
 (function () {
   const U = () => window.HerdrUI;
+  const F = () => (U() && U().features ? U().features() : { telegram: true, mail: true });
   const $ = s => document.querySelector(s);
   let data = null, loading = false;
   const DAYS = [[1, "Mo"], [2, "Di"], [3, "Mi"], [4, "Do"], [5, "Fr"], [6, "Sa"], [0, "So"]];
@@ -129,9 +130,11 @@
       '<div class="field"><label>Modell</label><div class="chips">' + MODELS.map(([k, l]) => chip("data-jmodel", k, l, e.model === k)).join("") + '</div></div>' +
       '<div class="field"><label>Effort</label><div class="chips">' + EFFORTS.map(([k, l]) => chip("data-jeffort", k, l, e.effort === k)).join("") + '</div></div>' +
       '<div class="field"><label>Ergebnis schicken an</label>' +
-        '<div class="row jrow"><div class="lbl">Telegram<small>' + (data && data.telegram ? "Kurzfassung als Nachricht" : "Erst in den Einstellungen einrichten") + '</small></div><button type="button" class="switch" role="switch" aria-checked="' + !!e.telegram + '" data-jtg></button></div>' +
-        tgSelect(e, esc) +
-        '<input id="jEmail" type="text" inputmode="email" value="' + esc(e.email) + '" placeholder="E-Mail-Adressen (optional, mehrere mit Komma trennen)" autocapitalize="off" spellcheck="false"></div>' +
+        // Telegram und Mail nur, wenn eingerichtet (features vom Server); Push geht immer
+        (F().telegram ? '<div class="row jrow"><div class="lbl">Telegram<small>' + (data && data.telegram ? "Kurzfassung als Nachricht" : "Erst in den Einstellungen einrichten") + '</small></div><button type="button" class="switch" role="switch" aria-checked="' + !!e.telegram + '" data-jtg></button></div>' +
+        tgSelect(e, esc) : "") +
+        (F().mail ? '<input id="jEmail" type="text" inputmode="email" value="' + esc(e.email) + '" placeholder="E-Mail-Adressen (optional, mehrere mit Komma trennen)" autocapitalize="off" spellcheck="false">' : "") +
+        (!F().telegram && !F().mail ? '<div class="hint">Das Ergebnis kommt als Push-Nachricht.</div>' : "") + '</div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-jsave style="flex:1">Speichern</button>' + (e.id ? '<button type="button" class="btn danger" data-jdel>Löschen</button>' : "") + '<button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
   }
   // Aufgabe von Claude überarbeiten lassen; das Ergebnis ersetzt den Text, "Rückgängig" holt den alten zurück
