@@ -1132,6 +1132,7 @@
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
       '<div id="secWrap"' + (integ.sec ? "" : " hidden") + '><div class="gh">Anmeldung</div><div class="group" id="secGroup">' + secSetHTML() + '</div></div>' +
+      '<div class="gh">Sichern und umziehen</div><div class="group" id="bkGroup">' + bkSetHTML() + '</div>' +
       '<div class="gh">Fehler melden</div>' +
       '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report>Melden</button></div></div>' +
       '<div class="gh">Update</div>' +
@@ -1415,6 +1416,59 @@
     if (t.hasAttribute("data-sec-pw")) { API.put("/api/auth/password", { old: $("#sOld").value, password: $("#sNew").value }).then(() => { $("#sOld").value = ""; $("#sNew").value = ""; toast("Passwort geändert"); }).catch(err); return true; }
     if (t.hasAttribute("data-sec-logout") || t.hasAttribute("data-sec-logout-all")) {
       API.post(t.hasAttribute("data-sec-logout") ? "/api/auth/logout" : "/api/auth/logout-all").finally(() => location.replace("/login"));
+      return true;
+    }
+    return false;
+  }
+  // Zustand exportieren und importieren
+  const bk = { secrets: false, file: null, name: "", check: null };
+  function bkSetHTML() {
+    const c = bk.check;
+    return '<div class="row col"><div class="lbl">Exportieren<small>Einstellungen, Aufträge, angeheftete Agents und Tipps als Datei. Laufendes (Aktivität, Verläufe) bleibt draußen.</small></div>' +
+      '<div class="row"><div class="lbl">Mit Geheimnissen<small>Schlüssel, Passwörter, Push und Anmeldung, verschlüsselt mit einem eigenen Passwort</small></div><button type="button" class="switch" role="switch" data-bk-sec aria-checked="' + bk.secrets + '" aria-label="Mit Geheimnissen"></button></div>' +
+      (bk.secrets ? pwField("bkPw", "Passwort für die Datei (mindestens 10 Zeichen)", "new-password") : "") +
+      '<div class="btnrow"><button type="button" class="btn primary" data-bk-export>Exportieren</button></div></div>' +
+      '<div class="row col"><div class="lbl">Importieren<small>Ersetzt die enthaltenen Einstellungen, danach startet die App neu.</small></div>' +
+      '<input type="file" id="bkFile" accept="application/json,.json" hidden><div class="btnrow"><button type="button" class="btn" data-bk-pick>' + (bk.name ? esc(bk.name) : "Datei wählen") + '</button></div>' +
+      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString("de-DE")) + ': ' + c.files.length + ' Dateien' + (c.jobs ? ", " + c.jobs + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
+      (bk.needPw ? pwField("bkInPw", "Passwort der Datei (leer: ohne Geheimnisse)", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-bk-check>Prüfen</button></div>' : "") +
+      (c ? '<div class="btnrow"><button type="button" class="btn primary" data-bk-import>Importieren und neu starten</button></div>' : "") + '</div>';
+  }
+  const paintBk = () => { const g = $("#bkGroup"); if (g) g.innerHTML = bkSetHTML(); };
+  function bkCheck() {
+    const pw = $("#bkInPw") ? $("#bkInPw").value : "";
+    return API.post("/api/backup/check", { file: bk.file, password: pw || undefined, skipSecrets: !pw }).then(c => {
+      bk.check = c; bk.pw = pw; bk.needPw = c.hasSecrets && !c.secret; paintBk();
+    });
+  }
+  function bkClick(t) {
+    const err = e => toast(e.message);
+    if (t.hasAttribute("data-bk-sec")) { bk.secrets = !bk.secrets; paintBk(); return true; }
+    if (t.hasAttribute("data-bk-export")) {
+      const pw = $("#bkPw") ? $("#bkPw").value : "";
+      API.post("/api/backup/export", { secrets: bk.secrets, password: pw }).then(e => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(e, null, 1)], { type: "application/json" }));
+        a.download = "herdr-export-" + e.created.slice(0, 10) + ".json"; document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        toast("Export erstellt");
+      }).catch(err);
+      return true;
+    }
+    if (t.hasAttribute("data-bk-pick")) {
+      const inp = $("#bkFile");
+      inp.onchange = () => {
+        const f = inp.files && inp.files[0]; if (!f) return;
+        f.text().then(txt => { bk.file = JSON.parse(txt); bk.name = f.name; bk.check = null; bk.needPw = !!bk.file.secrets; return bkCheck(); }).catch(e => { bk.file = null; bk.check = null; paintBk(); toast(e instanceof SyntaxError ? "Keine gültige Datei" : e.message); });
+      };
+      inp.click(); return true;
+    }
+    if (t.hasAttribute("data-bk-check")) { bkCheck().catch(err); return true; }
+    if (t.hasAttribute("data-bk-import")) {
+      API.post("/api/backup/import", { file: bk.file, password: bk.pw || undefined, skipSecrets: !bk.pw }).then(r => {
+        toast(r.done.length + " Dateien übernommen, die App startet neu");
+        setTimeout(() => location.reload(), 6000);
+      }).catch(err);
       return true;
     }
     return false;
@@ -2469,6 +2523,7 @@
     }
     if (integClick(t)) return;
     if (secClick(t)) return;
+    if (bkClick(t)) return;
     if (t.hasAttribute("data-push-on")) { enablePush().catch(err => toast(err.message || "Push ging nicht")); return; }
     if (t.hasAttribute("data-push-test")) { act(() => API.post("/api/push/test"), "Testnachricht gesendet"); return; }
     if (t.hasAttribute("data-chip")) {

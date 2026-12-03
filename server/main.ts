@@ -51,6 +51,7 @@ import { redact, prepare, submit, ghReady, newIssueUrl, ReportError } from "./bu
 import { hostname, userInfo } from "os";
 import { LocalAuth, AuthError } from "./localauth.ts";
 import { qrSvg } from "./qr.ts";
+import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
@@ -874,6 +875,23 @@ async function route(req: Request, url: URL): Promise<Response> {
     const to = String((await body()).to || s.from).trim();
     try { await sendMail(s, smtpPass(STATE_DIR), [to], "herdr: Testmail", "Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken."); return json({ ok: true, to }); }
     catch (e: any) { return fail(e instanceof MailError ? e.status : 424, String(e?.message || e).slice(0, 300)); }
+  }
+  // Zustand sichern und umziehen: Export als JSON (Geheimnisse nur verschlüsselt), Import mit Vorschau, danach Neustart
+  if (req.method === "POST" && p.startsWith("/api/backup/")) {
+    const b: any = await body();
+    try {
+      if (p === "/api/backup/export") return json(await makeExport(STATE_DIR, b.secrets ? String(b.password || "") : undefined));
+      const r: any = await readExport(b.file, b.password ? String(b.password) : undefined, !!b.skipSecrets);
+      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? (JSON.parse(r.files["jobs.json"]) as unknown[]).length : 0 };
+      if (p === "/api/backup/check") return json(summary);
+      if (p === "/api/backup/import") {
+        const done = applyImport(STATE_DIR, r.files);
+        console.log("Import: " + done.join(", ") + ", Neustart");
+        setTimeout(() => process.exit(75), 800);
+        return json({ ...summary, done });
+      }
+    } catch (e) { if (e instanceof BackupError) return fail(e.status, e.message); throw e; }
+    return fail(404, "Nicht gefunden");
   }
   // Eigene Anmeldung verwalten (nur angemeldet): Passwort, Authenticator-App, Passkeys, alle Geräte abmelden
   if (p.startsWith("/api/auth/")) {
