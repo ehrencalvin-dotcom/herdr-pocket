@@ -21,6 +21,11 @@ check "App im Image" run "$IMAGE" shell -c 'test -f /opt/herdr-pocket/server/mai
 run "$IMAGE" shell -c 'touch $HOME/x' >/dev/null
 check "Datei gehört dem Benutzer" eq "$(stat -c %u "$H/x")" "$U"
 
+# Codex: Sandbox ist der Container (bubblewrap scheitert an der AppArmor-Sperre des Hosts), Befehle laufen
+codex_ok() { [ "$(run "$IMAGE" shell -c 'cd $HOME && codex sandbox -- sh -c "echo ok" 2>/dev/null')" = ok ]; }
+check "Codex führt Befehle aus" codex_ok
+check "Codex-Wrapper setzt die Sandbox" has "$(run "$IMAGE" shell -c 'cat /usr/local/bin/codex')" 'sandbox_mode="danger-full-access"'
+
 out=$(docker run --rm -e POCKET_UID="$U" -e POCKET_GID="$G" "$IMAGE" shell -c true 2>&1) && c=0 || c=$?
 check "ohne POCKET_HOME: Code 2" eq "$c" 2
 check "ohne POCKET_HOME: Meldung" has "$out" "POCKET_HOME fehlt"
