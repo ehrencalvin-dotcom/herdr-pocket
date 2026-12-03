@@ -9,11 +9,11 @@ import { join } from "path";
 export class BackupError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
 // Einstellungen ohne Geheimnisse
-export const PLAIN = ["settings.json", "features.json", "ai.json", "smtp.json", "telegram.json", "voice.json", "tts.json", "storage.json", "jobs.json", "pins.json", "tips.json"];
+export const PLAIN = ["settings.json", "features.json", "ai.json", "smtp.json", "telegram.json", "voice.json", "tts.json", "storage.json", "jobs.json", "pins.json", "tips.json", "snippets.json", "mutes.json"];
 // Geheimnisse: Schlüssel, Passwörter, Push-Schlüssel samt Abos, Anmeldung (Passwort-Hash, TOTP, Passkeys)
 export const SECRET = ["telegram.key", "ai-key", "smtp-pass", "voice.key", "tts.key", "vapid.json", "push-subs.json", "auth.json"];
 // Diese Dateien sind Listen, alle anderen .json Objekte
-const LISTS = ["jobs.json", "pins.json", "push-subs.json"];
+const LISTS = ["jobs.json", "pins.json", "push-subs.json", "snippets.json", "mutes.json"];
 const MAX_FILE = 2 * 1024 * 1024;
 const ITER = 600_000;
 

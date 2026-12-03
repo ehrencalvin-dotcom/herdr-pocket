@@ -59,3 +59,9 @@ test("Import prüft die Form: jobs.json muss eine Liste sein, settings.json ein 
   await expect(readExport(mk({ "settings.json": "[]" }))).rejects.toThrow("settings.json");
   expect((await readExport(mk({ "jobs.json": "[]", "settings.json": "{}" }))).files).toEqual({ "jobs.json": "[]", "settings.json": "{}" });
 });
+
+test("Export enthält auch Vorlagen und stummgeschaltete Agents", async () => {
+  const { PLAIN } = await import("../server/backup.ts");
+  expect(PLAIN).toContain("snippets.json");
+  expect(PLAIN).toContain("mutes.json");
+});
