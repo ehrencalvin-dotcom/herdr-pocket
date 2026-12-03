@@ -258,6 +258,7 @@ systemctl --user show-environment >/dev/null 2>&1 || die "systemctl --user geht 
 PKGS=(git curl jq ca-certificates iproute2 unzip)
 
 on SEARCH && PKGS+=(ripgrep)
+on AG_CODEX && PKGS+=(bubblewrap)
 on FIREWALL && PKGS+=(nftables)
 apt_install "${PKGS[@]}"
 
@@ -306,6 +307,26 @@ if on AG_CODEX; then
   have codex || npm_g @openai/codex
   ok "Codex $(codex --version 2>/dev/null | head -1)"
   herdr integration install codex >/dev/null 2>&1 && ok "herdr-Integration codex" || warn "herdr integration install codex ging nicht"
+  # Codex führt Befehle in einer Sandbox mit bubblewrap aus. Ubuntu ab 24.04 sperrt die dafür nötigen Namespaces per AppArmor
+  # (kernel.apparmor_restrict_unprivileged_userns=1), dann scheitert jeder Befehl mit "bwrap: loopback: Failed RTM_NEWADDR".
+  # Abhilfe wie bei Ubuntu üblich: eigenes AppArmor-Profil, das nur /usr/bin/bwrap Namespaces erlaubt. Der Schutz für alles andere bleibt.
+  AA_PARSER=$(command -v apparmor_parser || ls /usr/sbin/apparmor_parser /sbin/apparmor_parser 2>/dev/null | head -1 || true)
+  if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] && [ -x /usr/bin/bwrap ] && [ -n "$AA_PARSER" ]; then
+    BWRAP_PROF='# herdr-pocket: Codex braucht für seine Sandbox Namespaces über bubblewrap
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/bwrap>
+}'
+    if [ "$(cat /etc/apparmor.d/bwrap-userns 2>/dev/null)" != "$BWRAP_PROF" ]; then
+      need_sudo
+      printf '%s\n' "$BWRAP_PROF" | sudo tee /etc/apparmor.d/bwrap-userns >/dev/null
+      sudo "$AA_PARSER" -r /etc/apparmor.d/bwrap-userns && ok "AppArmor-Profil für bubblewrap (Sandbox von Codex)" || warn "AppArmor-Profil für bubblewrap ließ sich nicht laden, Codex kann dann keine Befehle ausführen"
+    else ok "AppArmor-Profil für bubblewrap vorhanden"; fi
+  fi
   [ -s "$HOME/.codex/auth.json" ] || TODO+=("Codex anmelden: codex login")
 fi
 if on AG_OPENCODE; then

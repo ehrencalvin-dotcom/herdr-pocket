@@ -53,6 +53,8 @@ Jeder Baustein ist entweder **Pflicht** oder **wählbar**. Bei wählbaren Bauste
 |---|---|---|---|
 | Claude Code | `npm i -g @anthropic-ai/claude-code` (Node 22) oder nativer Installer | Claude-Abo (Pro/Max) per `claude` Login, oder API-Key | alles: Chat, Plan, Kosten, Abo-Anzeige, Fortsetzen, Neustart, Schlafen, Zusammenfassung, Gespräch, Aufträge |
 | Codex | `npm i -g @openai/codex` | ChatGPT-Konto per `codex login`, oder OpenAI-API-Key | Status, Freigaben, Terminal; kein Chatverlauf |
+
+Codex führt Befehle in einer Sandbox mit `bubblewrap` aus. Ubuntu ab 24.04 sperrt die nötigen Namespaces per AppArmor (`kernel.apparmor_restrict_unprivileged_userns=1`), dann scheitert jeder Befehl mit `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. Der Installer installiert deshalb bei Codex das Paket `bubblewrap` und legt `/etc/apparmor.d/bwrap-userns` an, ein Profil, das nur `/usr/bin/bwrap` Namespaces erlaubt. Prüfen: `codex sandbox -- echo ok`.
 | opencode | laut opencode | lokales Modell (z. B. Ollama) oder ein Anbieter | Status, Terminal |
 
 - Ohne Claude Code fallen weg: Chatverlauf, Zusammenfassung (Haiku über `claude -p`), Gesprächsmodus, Aufträge, Abo-Anzeige, Kosten.
