@@ -175,14 +175,15 @@ case "$ACCESS" in
     ask HOST "Adresse, an die die App bindet (VPN- oder LAN-Adresse dieses Rechners)" "$(hostname -I 2>/dev/null | awk '{print $1}')"
     ask ORIGIN "Adresse, die im Browser steht (z. B. http://$HOST:$PORT oder https://name.tailnet.ts.net)" "http://$HOST:$PORT"
     echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, keine = jeder im Netz kommt rein"
-    [ -z "${LOGIN:-}" ] && LOGIN=passwort
+    # Frühere Installationen (gespeicherte Antworten ohne LOGIN) liefen ohne Anmeldung: so bleibt es, bis man es ändert
+    [ -z "${LOGIN:-}" ] && { [ -f "$CONF" ] && LOGIN=keine || LOGIN=passwort; }
     choose LOGIN "Anmeldung" passwort keine ;;
   cloudflare)
     ask HOST "Adresse, an die die App bindet (cloudflared muss sie erreichen)" 127.0.0.1
     ask ORIGIN "Öffentliche Adresse, z. B. https://herdr.example.com" ""
     echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, access = Cloudflare Access (Zero Trust)"
     # Frühere Installationen mit Access behalten Access als Vorgabe
-    [ -z "${LOGIN:-}" ] && { [ -n "${CF_TEAM:-}" ] && LOGIN=access || LOGIN=passwort; }
+    [ -z "${LOGIN:-}" ] && { { [ -f "$CONF" ] || [ -n "${CF_TEAM:-}" ]; } && LOGIN=access || LOGIN=passwort; }
     choose LOGIN "Anmeldung" passwort access
     if [ "$LOGIN" = access ]; then
       ask CF_TEAM "Cloudflare-Access-Team, z. B. meinteam.cloudflareaccess.com" ""
