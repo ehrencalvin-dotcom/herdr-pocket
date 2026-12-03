@@ -244,3 +244,26 @@ test("Auftrag mit eigener Telegram-Gruppe: wird geprüft, gespeichert und als HE
   await s.run(j.id);
   expect(envs[1]).toEqual({ HERDR_TELEGRAM_CHAT: "-standard" });
 });
+
+test("JobStore mit anderem Anbieter: Lauf über runner statt claude -p, ohne runner-Ergebnis wieder Claude", async () => {
+  const d = mkdtempSync(join(tmpdir(), "jobs-alt-"));
+  const spawned: string[][] = [];
+  const s = new JobStore(d, async cmd => { spawned.push(cmd); return { code: 0, out: '{"result":"von Claude"}', err: "" }; }, async () => []);
+  const prompts: string[] = [];
+  s.runner = async (_j, prompt) => { prompts.push(prompt); return { code: 0, text: "von Codex", cost: 0, ok: true, err: "" }; };
+  const j = s.upsert({ name: "Prüfen", prompt: "Schau nach", cwd: d, cron: "0 7 * * *", model: "sonnet", effort: "medium" });
+  expect(await s.run(j.id, true)).toMatchObject({ ok: true, text: "von Codex", cost: 0 });
+  expect(spawned).toEqual([]);
+  expect(prompts[0]).toStartWith("Schau nach");
+  s.runner = async () => null;
+  expect((await s.run(j.id, true)).text).toBe("von Claude");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Optimieren über anderen Anbieter: ask bekommt System und Nutzertext, Codeblock wird entfernt", async () => {
+  let got: any = null;
+  const r = await optimizePrompt(async () => { throw new Error("kein claude"); }, { prompt: "mach mal" }, "opus", "agent", async a => { got = a; return "```\nBitte mach X.\n```"; });
+  expect(r).toBe("Bitte mach X.");
+  expect(got.user).toContain("mach mal");
+  expect(got.system.length).toBeGreaterThan(50);
+});

@@ -75,13 +75,19 @@ const cache = new Map<string, string>();
 export const summaryKey = (sessionId: string, since: number, lastAt: number) => sessionId + ":" + since + ":" + lastAt;
 export const cachedSummary = (k: string) => cache.get(k) ?? null;
 
-export async function summarize(exec: Exec, it: BriefItem, since: number): Promise<string> {
+export async function summarize(exec: Exec, it: BriefItem, since: number, ask?: (a: { system: string; user: string; claudeModel?: string; timeoutMs?: number }) => Promise<string>): Promise<string> {
   const k = summaryKey(it.sessionId, since, it.lastAt);
   const c = cache.get(k);
   if (c) return c;
+  if (ask) {
+    const s = (await ask({ system: "Du fasst Arbeitsstände knapp auf Deutsch zusammen.", user: briefPrompt(it), claudeModel: "haiku", timeoutMs: 90_000 })).trim().replace(/\s*[\u2013\u2014]\s*/g, ", ");
+    if (!s) throw new Error("Zusammenfassung ging nicht");
+    cache.set(k, s);
+    return s;
+  }
   const r = await exec(["claude", "-p", briefPrompt(it), "--model", "haiku", "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config"],
     { cwd: "/tmp", timeoutMs: 60_000 });
-  const s = r.out.trim().replace(/\s*[–—]\s*/g, ", ");
+  const s = r.out.trim().replace(/\s*[\u2013\u2014]\s*/g, ", ");
   if (r.code !== 0 || !s) throw new Error((r.err || r.out).trim().slice(0, 200) || "Zusammenfassung ging nicht");
   cache.set(k, s);
   return s;

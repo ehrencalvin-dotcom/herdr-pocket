@@ -25,6 +25,7 @@ import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spaw
 import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
 import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
+import { loadAi, saveAi, aiKey, pickProvider, canRunJobs, complete as aiComplete, talkStarter, runCodexJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
@@ -170,6 +171,15 @@ const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
   return done;
 }, () => broadcastJobs(), undefined, (j): Record<string, string> => { const c = jobChat(j); return c ? { HERDR_TELEGRAM_CHAT: c } : {}; });
 setInterval(() => jobs.tick(), 30_000);
+
+// Hintergrund-KI (Stufe 3): Anbieter für Optimierer, Zusammenfassung, Gespräch und Aufträge, siehe ai.ts
+let aiSettings = loadAi(STATE_DIR);
+const aiProvider = () => pickProvider(aiSettings, FEATURES.kinds || ["claude"]);
+const aiCtx = (): AiCtx | null => { const provider = aiProvider(); return provider ? { provider, settings: aiSettings, key: aiKey(STATE_DIR), spawn: jobSpawn } : null; };
+// Für Claude bleibt alles wie bisher (eigene Aufrufe); ask nur bei Codex und eigener API
+const aiAsk = () => { const c = aiCtx(); return c && c.provider !== "claude" ? (a: Ask) => aiComplete(c, a) : undefined; };
+jobs.runner = (j, prompt, timeoutMs) => aiProvider() === "codex" ? runCodexJob(jobSpawn, prompt, j.cwd, timeoutMs) : Promise.resolve(null);
+const aiView = () => { const p = aiProvider(); return { ...aiSettings, hasKey: !!aiKey(STATE_DIR), effective: p, jobs: canRunJobs(p) }; };
 function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
 
 // Gespräche je Agent; nach 10 Minuten ohne Nachricht beendet
@@ -277,7 +287,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(aiProvider()) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
 }
 
 // WebSocket-Verteilung
@@ -446,7 +456,9 @@ async function briefItems(): Promise<{ since: number; items: BriefItem[] }> {
 }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
-const fail = (status: number, error: string) => json({ error }, status);
+// Cloudflare ersetzt 502 und 504 vom Ursprung durch eine eigene HTML-Seite, dann sähe die App nur „Server nicht erreichbar“.
+// Fehler eines Dienstes hinter der App (KI, Telegram, herdr) deshalb als 424 bzw. 503 melden, damit die Meldung ankommt.
+const fail = (status: number, error: string) => json({ error }, status === 502 ? 424 : status === 504 ? 503 : status);
 const agentOf = (pane: string) => poller.snapshot.agents.find(a => a.id === pane);
 const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".json": "application/json" };
 
@@ -654,9 +666,11 @@ async function route(req: Request, url: URL): Promise<Response> {
     return new Response(Bun.file(f), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(name), "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
   }
   // ---------- Gespräch ----------
-  // Diese Funktionen laufen über "claude -p": ohne eingeschaltetes Claude klar ablehnen statt mit einem Prozessfehler
-  if (req.method === "POST" && !FEATURES.kinds.includes("claude") && (/^\/api\/talk\//.test(p) || ["/api/jobs", "/api/optimize", "/api/jobs/optimize", "/api/brief/summarize"].includes(p) || /^\/api\/jobs\/[^/]+\/run$/.test(p)))
-    return fail(409, "Braucht Claude Code, das ist unter Einstellungen, Funktionen nicht eingeschaltet");
+  // Diese Funktionen brauchen einen KI-Anbieter (Aufträge: Claude oder Codex); ohne klar ablehnen statt mit einem Prozessfehler
+  if (req.method === "POST" && (/^\/api\/talk\//.test(p) || ["/api/optimize", "/api/jobs/optimize", "/api/brief/summarize"].includes(p)) && !aiProvider())
+    return fail(409, "Kein KI-Anbieter eingerichtet: unter Einstellungen, Hintergrund-KI Claude, Codex oder eine eigene API wählen");
+  if (req.method === "POST" && (p === "/api/jobs" || /^\/api\/jobs\/[^/]+\/run$/.test(p)) && !canRunJobs(aiProvider()))
+    return fail(409, "Aufträge brauchen Claude Code oder Codex als Hintergrund-KI");
   if (req.method === "POST" && (r = m(/^\/api\/talk\/([^/]+)$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
@@ -668,7 +682,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     let t = talks.get(a.id);
     if (!t || t.closed || b.reset) {
       t?.close();
-      t = new Talk(startClaude("/tmp", TOOL_ENV), talkModel(STATE_DIR), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
+      t = new Talk(talkStarter(aiCtx()!, startClaude("/tmp", TOOL_ENV)), talkModel(STATE_DIR), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
       talks.set(a.id, t);
     } else {
       const news = feedSince(info?.feed || [], t.seen);
@@ -747,11 +761,11 @@ async function route(req: Request, url: URL): Promise<Response> {
     try { return json(jobs.upsert(await body())); } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
   }
   if (req.method === "POST" && p === "/api/optimize") {
-    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, b.model || "opus", "agent") }); }
+    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, b.model || "opus", "agent", aiAsk()) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if (req.method === "POST" && p === "/api/jobs/optimize") {
-    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, b, b.optModel || "opus") }); }
+    try { const b = await body(); return json({ prompt: await optimizePrompt(jobSpawn, b, b.optModel || "opus", "job", aiAsk()) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if ((r = m(/^\/api\/jobs\/([\w-]+)(\/run|\/runs)?$/))) {
@@ -801,6 +815,17 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   // Funktionen an- und abschalten (wie install.sh): features.json, dazu Antwortknöpfe und Abo-Anzeige in Claudes Einstellungen
   if (req.method === "GET" && p === "/api/settings/features") return json(featureView());
+  // Hintergrund-KI: Anbieter, Adresse und Modell der eigenen API; der Schlüssel wird nie zurückgegeben
+  if (req.method === "GET" && p === "/api/settings/ai") return json(aiView());
+  if (req.method === "PUT" && p === "/api/settings/ai") {
+    try { aiSettings = saveAi(STATE_DIR, await body()); talks.forEach(t => t.close()); talks.clear(); scheduleState(); return json(aiView()); }
+    catch (e) { if (e instanceof AiError) return fail(e.status, e.message); throw e; }
+  }
+  if (req.method === "POST" && p === "/api/settings/ai/test") {
+    const c = aiCtx(); if (!c) return fail(409, "Kein KI-Anbieter eingerichtet");
+    try { const t = await aiComplete(c, { system: "Antworte mit genau einem Wort.", user: "Sag: bereit", claudeModel: "haiku", timeoutMs: 120_000 }); return json({ ok: true, provider: c.provider, text: t.slice(0, 200) }); }
+    catch (e: any) { return fail(502, String(e?.message || e).slice(0, 300)); }
+  }
   if (req.method === "PUT" && p === "/api/settings/features") {
     const b = await body();
     try {
@@ -916,7 +941,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await briefItems();
     const errors: string[] = [];
     await mapLimit(b.items.filter(x => !x.summary), 3, async it => {
-      try { it.summary = await summarize(exec, it, b.since); } catch (e: any) { errors.push(it.project + ": " + (e?.message || e)); }
+      try { it.summary = await summarize(exec, it, b.since, aiAsk()); } catch (e: any) { errors.push(it.project + ": " + (e?.message || e)); }
     });
     return json({ ...b, errors });
   }

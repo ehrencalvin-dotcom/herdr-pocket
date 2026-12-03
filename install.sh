@@ -182,6 +182,13 @@ yesno ANSWERS "Antwortknöpfe: Regel in die globale Anweisungsdatei jedes gewäh
 { on AG_CODEX || on AG_OPENCODE; } && yesno AGENT_TIPS "Tipps für Codex und opencode in der App (Karte mit „Wusste ich schon“)" j || AGENT_TIPS=${AGENT_TIPS:-n}
 on AG_CLAUDE && yesno TIPS "Tipps in Claude Code (Plugin „You should know“ mit „Wusste ich schon“)" j || TIPS=${TIPS:-n}
 on AG_CLAUDE && yesno USAGE "Abo-Anzeige im Kopf der App (Statuszeile in ~/.claude/settings.json)" j || USAGE=${USAGE:-n}
+# Hintergrund-KI (Optimierer, Zusammenfassung, Gespräch): ohne Claude und Codex braucht es eine OpenAI-kompatible API
+if ! on AG_CLAUDE && ! on AG_CODEX; then
+  echo "   Hintergrund-KI: ohne Claude und Codex über eine OpenAI-kompatible API (z. B. Ollama, LiteLLM, OpenAI). Leer = später in der App."
+  ask AI_BASE "Adresse der API, z. B. http://127.0.0.1:11434/v1" "${AI_BASE:-}"
+  [ -n "$AI_BASE" ] && ask AI_MODEL "Modell" "${AI_MODEL:-${LOCAL_MODEL:-}}"
+  [ -n "$AI_BASE" ] && secret AI_KEY_NEW "API-Schlüssel (bei lokalen Diensten leer)"
+fi
 yesno GH "GitHub CLI für Pull Requests und CI" j
 yesno SEARCH "Suche über alle Verläufe (ripgrep)" j
 if [ "$ACCESS" != lokal ]; then
@@ -192,7 +199,7 @@ else FIREWALL=n; fi
 # Antworten speichern (ohne Schlüssel)
 {
   echo "# herdr-pocket install.sh: Antworten des Assistenten (bash install.sh liest sie als Vorgabe)"
-  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM; do
+  for v in AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH FIREWALL FW_FROM AI_BASE AI_MODEL; do
     printf '%s=%q\n' "$v" "${!v:-}"
   done
 } | write_if_changed "$CONF" 600 && ok "Antworten gespeichert: $CONF" || true
@@ -550,6 +557,15 @@ jq -n --argjson k "[$(IFS=,; echo "${kinds[*]}")]" --arg m "$LOCAL_MODEL" \
   '{kinds: $k, localModel: $m, telegram: $tg, mail: $mail, search: $s, gh: $gh, browser: $br, agentTips: $at}' 2>/dev/null \
   | write_if_changed "$STATE/features.json" 600 && ok "Bausteine für die App: $STATE/features.json" || true
 [ -s "$STATE/features.json" ] || die "features.json fehlt (jq installiert?)"
+# Eigene API für die Hintergrund-KI: nur eintragen, wenn gefragt und beantwortet; was in der App gewählt ist, bleibt sonst
+if [ -n "${AI_BASE:-}" ] && [ -n "${AI_MODEL:-}" ]; then
+  case "$AI_BASE" in http://*|https://*) ;; *) die "Adresse der API muss mit http:// oder https:// beginnen" ;; esac
+  jq -n --arg b "${AI_BASE%/}" --arg m "$AI_MODEL" '{provider: "openai", baseUrl: $b, model: $m}' \
+    | write_if_changed "$STATE/ai.json" 600 && ok "Hintergrund-KI: $AI_MODEL über ${AI_BASE%/}" || true
+fi
+if [ -n "${AI_KEY_NEW:-}" ]; then
+  printf '%s' "$AI_KEY_NEW" | write_if_changed "$STATE/ai-key" 600 && ok "Schlüssel der Hintergrund-KI gespeichert" || true
+fi
 
 {
   echo "[Unit]"

@@ -155,7 +155,9 @@ const OPTIMIZE_AGENT_SYSTEM = "Du überarbeitest eine Nachricht, die gleich an e
   "Marken für Anhänge wie [Bild 1] oder [Datei 2] und Befehle mit Schrägstrich am Anfang (z. B. /compact) bleiben unverändert stehen. " +
   "Keine Gedankenstriche, stattdessen Komma, Punkt oder Doppelpunkt. Gib nur die überarbeitete Nachricht zurück, ohne Einleitung, ohne Kommentar, ohne Codeblock.";
 
-export async function optimizePrompt(spawn: Spawn, j: { name?: string; prompt?: string; cwd?: string; email?: string; telegram?: boolean }, model = "opus", kind: "job" | "agent" = "job"): Promise<string> {
+// ask: anderer Anbieter (Codex, eigene API) statt claude -p; bekommt System- und Nutzertext
+export type AskFn = (a: { system: string; user: string; claudeModel?: string; cwd?: string; timeoutMs?: number }) => Promise<string>;
+export async function optimizePrompt(spawn: Spawn, j: { name?: string; prompt?: string; cwd?: string; email?: string; telegram?: boolean }, model = "opus", kind: "job" | "agent" = "job", ask?: AskFn): Promise<string> {
   if (!JOB_MODELS.includes(model)) throw new JobError(400, "Unbekanntes Modell");
   const prompt = String(j.prompt || "").trim();
   if (!prompt) throw new JobError(400, "Aufgabe fehlt");
@@ -164,6 +166,12 @@ export async function optimizePrompt(spawn: Spawn, j: { name?: string; prompt?: 
   const user = kind === "agent" ? "Ordner des Agenten: " + (j.cwd || "(unbekannt)") + "\n\nNachricht, die du überarbeiten sollst:\n<<<\n" + prompt + "\n>>>" : "Name des Auftrags: " + (j.name || "(ohne Namen)") + "\nOrdner: " + (j.cwd || "(unbekannt)") + "\nErgebnis geht automatisch per: " + to +
     "\n\nAufgabe, die du überarbeiten sollst:\n<<<\n" + prompt + "\n>>>";
   let cwd = "/tmp"; try { if (j.cwd && statSync(j.cwd).isDirectory()) cwd = j.cwd; } catch {}
+  if (ask) {
+    const t = (await ask({ system: kind === "agent" ? OPTIMIZE_AGENT_SYSTEM : OPTIMIZE_SYSTEM, user, claudeModel: model, cwd, timeoutMs: 180_000 }).catch(e => { throw new JobError(502, String(e?.message || e)); }))
+      .trim().replace(/^```\w*\n([\s\S]*?)\n```$/, "$1").trim();
+    if (!t) throw new JobError(502, "Optimieren ging nicht");
+    return t;
+  }
   const r = await spawn(["claude", "-p", "--model", model, "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
     "--system-prompt", kind === "agent" ? OPTIMIZE_AGENT_SYSTEM : OPTIMIZE_SYSTEM, "--output-format", "json", user], cwd, 180_000);
   const res = parseResult(r.out);
@@ -176,6 +184,8 @@ export type Deliver = (job: Job, run: Run) => Promise<string[]>;
 export class JobStore {
   jobs: Job[] = [];
   running = new Map<string, number>();
+  // Anderer Anbieter für Läufe (Codex); null = claude -p
+  runner: ((j: Job, prompt: string, timeoutMs: number) => Promise<{ code: number; text: string; cost: number; ok: boolean; err: string } | null>) | null = null;
   private lastMinute = new Map<string, string>();
   // envOf: zusätzliche Umgebung je Lauf, z. B. HERDR_TELEGRAM_CHAT, damit Skripte des Auftrags in seine Gruppe schreiben
   constructor(private dir: string, private spawn: Spawn, private deliver: Deliver, private onChange: () => void = () => {}, private timeoutMs = 30 * 60_000, private envOf: (j: Job) => Record<string, string> = () => ({})) {
@@ -222,8 +232,9 @@ export class JobStore {
     this.running.set(id, at); this.onChange();
     let run: Run;
     try {
-      const r = await this.spawn(claudeArgs(j, lastOk), j.cwd, this.timeoutMs, this.envOf(j));
-      const res = parseResult(r.out);
+      const alt = this.runner ? await this.runner(j, jobPrompt(j, new Date(), lastOk), this.timeoutMs) : null;
+      const r = alt ? { code: alt.code, out: "", err: alt.err } : await this.spawn(claudeArgs(j, lastOk), j.cwd, this.timeoutMs, this.envOf(j));
+      const res = alt ? { text: alt.text, cost: alt.cost, ok: alt.ok } : parseResult(r.out);
       run = { at, ms: Date.now() - at, ok: r.code === 0 && res.ok, text: res.text || r.err.trim().slice(-2000), cost: res.cost, manual, delivered: [] };
       if (r.code !== 0 && !res.text) run.error = r.err.trim().slice(-500) || "Beendet mit Code " + r.code;
     } catch (e: any) {

@@ -16,15 +16,15 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Antwortknöpfe (`antworten`-Block) | ✓ | ✓ | ✓ | Regel in der globalen Datei jedes Agents (`CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`) |
 | `!`-Befehle senden und im Chat sehen | ✓ | ✗ | ✗ | Chatverlauf |
 | Vorlesen | ✓ | ✓ | ✓ | Chatverlauf |
-| Live-Gespräch | ✓ | ✗ | ✗ | läuft über `claude -p` (Stufe 3) |
+| Live-Gespräch | ✓ | ✓ | ✓ | über die Hintergrund-KI: `claude -p`, `codex exec` oder eigene API (gestreamt) |
 | Modell, Modus, Effort wechseln | ✓ | ✗ | ✗ | nur Claude-Optionen |
 | Neu starten, Schlafen legen, Aufwecken | ✓ | ✓ | ✓ | `claude --resume`, `codex resume`, `opencode --session`; Codex braucht die Sitzung vom herdr-Hook (Hook-Vertrauen) |
 | Slash-Befehle vervollständigen | ✓ | ✓ | ✓ | Claude: eingebaut plus `~/.claude`, Projekt, Plugins; Codex und opencode: feste, im Programm geprüfte Liste |
 | Kosten, Token, Abo-Anzeige | ✓ | ✗ | ✗ | bewusst nur Claude: Codex läuft übers ChatGPT-Abo, opencode oft mit lokaler KI, Listenpreise wären irreführend |
 | Suche in allen Verläufen | ✓ | ✓ | ✓ | Claude und Codex per ripgrep, opencode per SQLite; Fortsetzen aus der Suche je Agent |
-| Zusammenfassung (Briefing) | ◐ | ◐ | ◐ | Zählung nur aus Claude-Verläufen, Text über `claude -p --model haiku` |
-| Aufträge (geplante Läufe) | ✓ | ✗ | ✗ | `claude -p`; ohne Claude geht der ganze Tab nicht |
-| Nachricht verbessern (Optimierer) | ✓ | ✗ | ✗ | `claude -p` |
+| Zusammenfassung (Briefing) | ◐ | ◐ | ◐ | Zählung nur aus Claude-Verläufen, Text über die Hintergrund-KI |
+| Aufträge (geplante Läufe) | ✓ | ✓ | ✗ | `claude -p` oder `codex exec` (schreibt nur im Ordner, darf ins Netz); eine reine API hat keine Werkzeuge |
+| Nachricht verbessern (Optimierer) | ✓ | ✓ | ✓ | über die Hintergrund-KI |
 | Browser für die Agents (MCP) | ✓ | ✓ | ✓ | `claude mcp add`, `[mcp_servers.browser]` in `~/.codex/config.toml`, `mcp.browser` in `opencode.json` |
 | E-Mail aus Aufträgen | ✓ | ✗ | ✗ | Gmail-MCP in Claude |
 | Tipps („Wusste ich schon“, „Im Chat besprechen“) | ✓ | ✓ | ✓ | Claude: Plugin `cc-plugin-you-should-know@builtin`; Codex und opencode: eigener Katalog `install/tips/*.json`, gemerkt in `tips.json` |
@@ -32,7 +32,7 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Fehler melden | ✓ | ✓ | ✓ | `gh issue create`, sonst vorausgefüllte GitHub-Seite |
 | Git-Tab, Vorschau, Anhänge, Push, Telegram, Sprache | ✓ | ✓ | ✓ | unabhängig vom Agent |
 
-**Stand nach Stufe 1 und 2 (Chat):** Chat, Antwortknöpfe, Zitieren, Vorlesen, Browser und Tipps gehen mit allen drei Agents. Seit Stufe 2 auch Freigaben, Neustart, Schlafen, Suche und Slash-Befehle. Noch an Claude gebunden: Modell- und Moduswechsel, Kosten, Gespräch, Aufträge, Optimierer, Zusammenfassung (Stufe 3).
+**Stand nach Stufe 1 und 2 (Chat):** Chat, Antwortknöpfe, Zitieren, Vorlesen, Browser und Tipps gehen mit allen drei Agents. Seit Stufe 2 auch Freigaben, Neustart, Schlafen, Suche und Slash-Befehle. Seit Stufe 3 laufen Gespräch, Optimierer, Zusammenfassung und Aufträge über eine wählbare Hintergrund-KI (Einstellungen, Hintergrund-KI). Nur noch an Claude gebunden: Modell- und Moduswechsel, Kosten, E-Mail aus Aufträgen.
 
 **Wichtig für Codex:** Codex führt den herdr-Hook erst aus, wenn man ihm einmal vertraut („Hooks need review“, Auswahl „Trust all and continue“). Ohne das meldet Codex weder Status noch Sitzung an herdr, und die App zeigt nur das Terminal.
 
@@ -89,8 +89,8 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 4. Suche, Kosten und Slash-Befehle für Codex und opencode.
 5. Tipps für Codex und opencode in der App selbst: eigener Tippkatalog je Agent im Repo, dieselbe Karte mit „Wusste ich schon“ und „Im Chat besprechen“, gemerkt wird auf dem Server (wählbar im Assistenten).
 
-**Stufe 3, Hintergrund-KI ohne Claude**
-- Aufträge, Gespräch, Zusammenfassung und Optimierer über einen wählbaren Anbieter: Claude (`claude -p`), Codex (`codex exec`) oder eine OpenAI-kompatible API (Schlüssel, z. B. OpenAI, LiteLLM, Ollama).
+**Stufe 3, Hintergrund-KI ohne Claude (erledigt 2026-12-03)**
+- Aufträge, Gespräch, Zusammenfassung und Optimierer über einen wählbaren Anbieter: Claude (`claude -p`), Codex (`codex exec`) oder eine OpenAI-kompatible API (z. B. OpenAI, LiteLLM, Ollama). „Automatisch“ nimmt Claude, sonst Codex, sonst die eigene API. Der Schlüssel liegt in `ai-key` im Zustandsordner (nur für den Dienst lesbar) oder in `HERDR_APP_AI_KEY`. Der Assistent fragt nach der API, wenn weder Claude noch Codex gewählt ist.
 
 **Stufe 4, Betrieb wie im Unternehmen**
 1. Eigene Anmeldung ohne Cloudflare: Passwort mit Passkey oder TOTP, dazu OIDC (Google, Microsoft Entra, Keycloak) und Login über einen Proxy-Header.

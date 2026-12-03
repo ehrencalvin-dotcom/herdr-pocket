@@ -2237,6 +2237,22 @@ test("Ohne Claude: Aufträge-Tab und Optimieren ausgeblendet", async () => {
   } finally { st.features = was; }
 });
 
+test("Ohne Claude, aber mit Codex als Hintergrund-KI: Aufträge und Optimieren wieder da", async () => {
+  const st = STATE as any, was = st.features;
+  st.features = { kinds: ["codex", "opencode"], localModel: "", telegram: true, mail: false, search: true, gh: true };
+  st.ai = { provider: "codex", jobs: true };
+  try {
+    const w = await boot();
+    const d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    expect([...d.querySelectorAll('[data-tab="jobs"]')].some((b: any) => !b.hidden)).toBe(true);
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(d.querySelector("[data-optimize]")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { st.features = was; delete st.ai; }
+});
+
 test("Einstellungen Funktionen: an- und abschalten, nicht Installiertes grau", async () => {
   const w = await openSettings();
   const d = w.document;
