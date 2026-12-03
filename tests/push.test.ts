@@ -80,3 +80,11 @@ test("shouldNotify: stummgeschalteter Agent meldet nur noch Freigaben", () => {
   expect(shouldNotify("blocked", S(), at(12, 0), true)).toBe(true);
   expect(shouldNotify("done", S(), at(12, 0), false)).toBe(true);
 });
+
+test("pushPayload: fertig mit letzter Antwort als Text, Markdown entfernt, nur wenn gewünscht", async () => {
+  const { pushPayload, plainReply } = await import("../server/push.ts");
+  expect(plainReply("## Fertig\n\n**Alle** Tests sind `grün`. Siehe [PR](https://x/1).\n\n```js\ncode()\n```")).toBe("Fertig Alle Tests sind grün. Siehe PR.");
+  const p = pushPayload({ id: "w1:p1", project: "app" } as any, "done", "de", null, true, "Alles erledigt");
+  expect(p.body).toBe("Alles erledigt");
+  expect(pushPayload({ id: "w1:p1", project: "app" } as any, "done", "de", null, false, "geheim").body).toBe("");
+});
