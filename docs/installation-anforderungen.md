@@ -64,7 +64,8 @@ Die App kann in die Terminals tippen und startet ohne Anmeldung nicht.
 
 | Variante | Einstellungen | Braucht |
 |---|---|---|
-| A. Cloudflare Tunnel und Access (empfohlen für Zugriff von unterwegs) | `HERDR_APP_ORIGIN`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` oder `CF_ACCESS_AUD_FILE`, `HERDR_APP_EMAIL` | Cloudflare-Konto mit Domain, Zero Trust Team, Tunnel (`cloudflared`), Access-App mit genau einer erlaubten Mail |
+| A0. Eigene Anmeldung der App (Standard bei VPN und Tunnel) | `HERDR_APP_AUTH=local`, `HERDR_APP_ORIGIN`; Passwort mit `bun server/authcli.ts passwort` (der Assistent fragt danach) | nichts weiter; Authenticator-App und Passkeys richtet man danach in der App ein (Passkeys brauchen HTTPS oder localhost) |
+| A. Cloudflare Tunnel und Access (empfohlen für Zugriff von unterwegs) | `HERDR_APP_ORIGIN`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` oder `CF_ACCESS_AUD_FILE`, `HERDR_APP_EMAIL` | Cloudflare-Konto mit Domain, Zero Trust Team, Tunnel (Token; der Assistent installiert `cloudflared` als Dienst), Access-App mit genau einer erlaubten Mail. Statt Access geht auch der Tunnel mit der eigenen Anmeldung (A0) |
 | B. Nur im eigenen Netz oder VPN (Tailscale, WireGuard) | `HERDR_APP_AUTH=none`, `HERDR_APP_ORIGIN` (die Adresse, die im Browser steht) | vertrauenswürdiges Netz, `HOST` nur auf die VPN-Adresse |
 | C. Nur lokal zum Ausprobieren | `HERDR_APP_DEV=1`, `HOST=127.0.0.1` | nichts |
 
@@ -156,7 +157,7 @@ Diese Dinge laufen auf dem Entwicklungsrechner mit, gehören aber nicht zur App 
 
 ## Fragen für den Assistenten
 
-1. Wie greifst du zu: Cloudflare, VPN oder nur lokal? (Abschnitt 5)
+1. Wie greifst du zu: Cloudflare, VPN oder nur lokal? Und wie meldest du dich an: Passwort der App, Cloudflare Access oder (nur im VPN) gar nicht? (Abschnitt 5)
 2. Welche Agents: Claude Code, Codex, opencode? (Abschnitt 4)
 3. Browser für die Agents? (Abschnitt 9, braucht Docker)
 4. Sprachnachrichten, Vorlesen mit KI-Stimme? (Schlüssel jetzt oder später in der App)

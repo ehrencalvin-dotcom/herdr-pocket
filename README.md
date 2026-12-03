@@ -81,6 +81,12 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 - **Share target:** On Android, the installed app appears in the share menu. Shared text and files land in the chat input of the agent you pick.
 - **Cleanup:** Attachments and pasted images older than the configured period (default 30 days) are deleted hourly.
 
+## Language, sign-in, moving to another machine
+
+- **Language:** The interface is in English by default; German can be picked per device under *Settings > Language*. Push notifications, job e-mails and the background AI (talk, summaries, job results) follow the language last chosen. Chat content, terminal output and code are never translated.
+- **Own sign-in:** Without Cloudflare Access the app can protect itself: a password (argon2id), optionally a second step with an authenticator app (TOTP, QR code in the settings), or passkeys (fingerprint, face, device PIN) that sign you in without the password. Sessions last 30 days and can be ended on all devices. Forgot the password? `bun server/authcli.ts passwort` on the machine sets a new one, `zweiter-faktor-weg` removes the authenticator, `abmelden` ends all sessions.
+- **Export and import:** *Settings > Back up and move* downloads settings, jobs, pinned agents and tips as one file. Keys, passwords and the sign-in are only included if you ask for it, and then encrypted with a password of your choice (PBKDF2-SHA256 with 600,000 rounds, AES-256-GCM). Importing shows what will be replaced and restarts the app.
+
 ## Requirements
 
 - A Linux machine running the [herdr](https://github.com/herdrdev/herdr) server (tested with herdr 0.9.5)
@@ -100,7 +106,7 @@ git clone https://github.com/essendyx/herdr-pocket.git ~/herdr-pocket
 bash ~/herdr-pocket/install.sh
 ```
 
-The wizard (German) asks for every part and sets up only what you pick: herdr, Claude Code, Codex, opencode, access (Cloudflare Access, VPN only, or local), the browser container with the Playwright MCP server, voice messages, Telegram, e-mail for jobs, answer buttons and the usage status line in your Claude settings, GitHub CLI, search and a firewall for the port. Run it again to change your choices; parts you deselect are removed again (data stays). Answers are kept in `~/.config/herdr-app/install.conf`, `--yes` reuses them without questions. What each part needs is listed in [`docs/installation-anforderungen.md`](docs/installation-anforderungen.md).
+The wizard (German) asks for every part and sets up only what you pick: herdr, Claude Code, Codex, opencode, access (VPN with the app's own password sign-in, a Cloudflare Tunnel with that password or with Cloudflare Access, or local only); for a tunnel it installs `cloudflared` as a service from the tunnel token you paste, the browser container with the Playwright MCP server, voice messages, Telegram, e-mail for jobs, answer buttons and the usage status line in your Claude settings, GitHub CLI, search and a firewall for the port. Run it again to change your choices; parts you deselect are removed again (data stays). Answers are kept in `~/.config/herdr-app/install.conf`, `--yes` reuses them without questions. What each part needs is listed in [`docs/installation-anforderungen.md`](docs/installation-anforderungen.md).
 
 The app only shows what is set up. The wizard writes `~/.config/herdr-app/features.json`; without that file the app detects it at start:
 
@@ -142,7 +148,7 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 | `CF_ACCESS_TEAM_DOMAIN` | | Cloudflare Access team domain, e.g. `myteam.cloudflareaccess.com` |
 | `CF_ACCESS_AUD` / `CF_ACCESS_AUD_FILE` | | Application AUD tag, directly or from a file |
 | `HERDR_APP_EMAIL` | | The one email address allowed in |
-| `HERDR_APP_AUTH` | | Set to `none` to run without login (trusted networks only, see below) |
+| `HERDR_APP_AUTH` | | `local` = the app's own sign-in (password, authenticator app, passkeys; set the password with `bun server/authcli.ts passwort`). `none` = no login (trusted networks only, see below) |
 | `HERDR_APP_STATE` | `~/.config/herdr-app` | State: push keys, settings, pins, sleeping agents, queue, usage |
 | `HERDR_APP_IMAGE_DIR` | `$HERDR_APP_STATE/images` | Where pasted images are stored |
 | `HERDR_APP_BROWSER_UPSTREAM` | | Optional. Address of a [Selkies](https://github.com/selkies-project/selkies) web UI showing the browser your agents drive with Claude in Chrome, e.g. `http://127.0.0.1:7684`. Adds a **Browser** tab (see below) |
@@ -152,7 +158,7 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 
 ## Updates and CI
 
-Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit and UI tests, then a complete install from scratch on a fresh Ubuntu runner with every part switched on (`tests/e2e/install-e2e.sh`). That run checks each part, updates the app from inside the app (including the restart through systemd), switches parts off again in the app and in the wizard and checks that they are gone. With the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) it also starts a real Claude agent and waits for its answer.
+Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit and UI tests, then a complete install from scratch on fresh runners (`tests/e2e/install-e2e.sh`): Ubuntu 24.04 and 22.04 with every part switched on, arm64 (without the browser, Chrome has no Linux arm64 build), and two runs that together leave out every part once and check it is really absent, one of them with the password sign-in. The full run checks each part, updates the app from inside the app (including the restart through systemd), switches parts off again in the app and in the wizard and checks that they are gone. With the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) it also starts a real Claude agent and waits for its answer.
 
 The app checks GitHub every 30 minutes. A new version shows up as a dot on the settings tab and under *Settings > Update* with its commits, and installs with one tap, but only when the CI run for that commit passed and the app folder has no local changes. The update fast-forwards, runs `bun install`, starts the new version on a spare port as a probe and only then restarts (exit code 75, `Restart=on-failure`). If the probe fails, the old version stays.
 
@@ -161,6 +167,7 @@ The app checks GitHub every 30 minutes. A new version shows up as a dot on the s
 This app can type into your terminals. Treat it like SSH access to the machine.
 
 - The server **refuses to start** without authentication, unless you explicitly set `HERDR_APP_AUTH=none`.
+- Either the app's own sign-in (`HERDR_APP_AUTH=local`: password plus authenticator app, or a passkey; failed attempts are throttled, the session cookie is `HttpOnly`, `SameSite=Strict` and only its hash is stored), or Cloudflare Access:
 - The recommended setup is a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) with a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) application in front. The server verifies the Access JWT itself (signature, audience, issuer, email), so a misconfigured tunnel does not open it up.
 - Writes need a matching `Origin` and a custom header (CSRF), the WebSocket checks the origin.
 - Bind `HOST` to an address only your proxy or tunnel can reach, and firewall the port.
