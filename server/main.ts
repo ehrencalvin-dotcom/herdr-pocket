@@ -3,7 +3,7 @@ import { DialogWatch } from "./dialogwatch.ts";
 import { usageView } from "./usage.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
-import { versionAssets, assetVersions } from "./assets.ts";
+import { versionPage } from "./assets.ts";
 import { statSync, mkdirSync, readFileSync, readdirSync } from "fs";
 import { homedir } from "os";
 import { join, extname, normalize } from "path";
@@ -1205,8 +1205,8 @@ async function serveStatic(p: string): Promise<Response> {
   const rel = normalize(p === "/" ? "/index.html" : p).replace(/^(\.\.[/\\])+/, "");
   const f = Bun.file(join(WEB, rel));
   if (!rel.startsWith("/") || !(await f.exists())) return new Response("Nicht gefunden", { status: 404 });
-  if (rel === "/index.html") {
-    const html = versionAssets(await f.text(), assetVersions(WEB));
+  if (rel.endsWith(".html")) {
+    const html = versionPage(await f.text(), WEB);
     return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   }
   return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": "no-cache" } });
