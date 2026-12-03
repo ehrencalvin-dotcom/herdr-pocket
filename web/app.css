@@ -470,7 +470,13 @@ input, textarea, select { font-size: 16px !important; }
 .inrow .msgwrap textarea { padding-right: 38px; }
 .clearmsg { position: absolute; right: 6px; bottom: 6px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; color: var(--muted); background: var(--surface-2); }
 .clearmsg[hidden] { display: none; }
-.quota { flex-wrap: wrap; row-gap: 4px; }
+.quota { flex-wrap: wrap; row-gap: 4px; flex-direction: column; align-items: stretch; }
+/* Je Abo eine Zeile: Name links fest, die Zellen 5 h und Woche mit fester Breite, damit sie untereinander stehen.
+   Reicht der Platz nicht, rutscht die ganze Woche-Zelle in die nächste Zeile, nie ein Teil davon. */
+.quota .qline { position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; row-gap: 2px; padding-left: 62px; }
+.quota .qline > span:first-child { position: absolute; left: 0; top: 0; }
+.quota .qline .q { white-space: nowrap; min-width: 118px; }
+.quota .qline .mini { width: 32px; }
 .quota .q small { color: var(--muted); opacity: 0.8; font-size: 11.5px; }
 /* Agent-Arten */
 .cfgmini.kind-codex, .cfg.kind-codex { color: #7fb4ff; border-color: color-mix(in srgb, #7fb4ff 45%, var(--line)); }

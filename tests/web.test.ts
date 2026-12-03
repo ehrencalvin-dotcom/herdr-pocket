@@ -2237,6 +2237,28 @@ test("Ohne Claude: Aufträge-Tab und Optimieren ausgeblendet", async () => {
   } finally { st.features = was; }
 });
 
+test("Abo-Zeilen: Claude und ChatGPT untereinander, ChatGPT allein auch", async () => {
+  const st = STATE as any, wu = st.usage;
+  const later = Date.now() + 3 * 3600_000;
+  st.usage = { at: 0, five: { pct: 40, resetsAt: later }, week: { pct: 20, resetsAt: later } };
+  st.usageCodex = { at: 0, five: { pct: 7, resetsAt: later }, week: { pct: 85, resetsAt: later } };
+  try {
+    let w = await boot(); let d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    const lines = [...d.querySelectorAll("#quota .qline")].map((x: any) => x.textContent);
+    expect(lines.length).toBe(2);
+    expect(lines[0]).toContain("Claude"); expect(lines[1]).toContain("ChatGPT"); expect(lines[1]).toContain("85 %");
+    expect(d.querySelectorAll("#quota .qline")[1].querySelector(".mini.hot")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+    st.usage = null;
+    w = await boot(); d = w.document;
+    await new Promise(r => setTimeout(r, 50));
+    expect((d.getElementById("quota") as any).hidden).toBe(false);
+    expect([...d.querySelectorAll("#quota .qline")].map((x: any) => x.textContent.slice(0, 7))).toEqual(["ChatGPT"]);
+    await w.happyDOM.abort(); w.close();
+  } finally { st.usage = wu; delete st.usageCodex; }
+});
+
 test("Ohne Claude, aber mit Codex als Hintergrund-KI: Aufträge und Optimieren wieder da", async () => {
   const st = STATE as any, was = st.features;
   st.features = { kinds: ["codex", "opencode"], localModel: "", telegram: true, mail: false, search: true, gh: true };

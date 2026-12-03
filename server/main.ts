@@ -12,7 +12,7 @@ import { Actions, ActionError } from "./actions.ts";
 import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
-import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback } from "./agentlogs.ts";
+import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback, codexUsage } from "./agentlogs.ts";
 import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
@@ -289,7 +289,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(aiProvider()) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)) };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(aiProvider()) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
 
 // WebSocket-Verteilung
@@ -334,11 +334,14 @@ setInterval(async () => {
 }, 1000);
 
 // Verläufe beobachten: geänderte Datei heißt neuer Feed
+let codexUsageKey = "";
 const lastMtime = new Map<string, number>();
 const lastSid = new Map<string, string>();
 setInterval(() => {
   const um = (() => { try { return statSync(join(STATE_DIR, "usage.json")).mtimeMs; } catch { return 0; } })();
   if (um !== usageMtime) { usageMtime = um; scheduleState(); }
+  // Codex-Abo: steht in der neuesten Verlaufsdatei, bei Änderung neu senden
+  if ((FEATURES.kinds || []).includes("codex")) { const cu = JSON.stringify(codexUsage()); if (cu !== codexUsageKey) { codexUsageKey = cu; scheduleState(); } }
   const tm = tipMtimeNow();
   if (tm !== tipMtime) { const first = tipMtime < 0; tipMtime = tm; if (!first) { scheduleState(); for (const a of poller.snapshot.agents) broadcast({ type: "feed", pane: a.id }); } }
   for (const a of poller.snapshot.agents) {

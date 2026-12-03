@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseCodex, codexPath, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists, guessCodexSession } from "../server/agentlogs.ts";
+import { parseCodex, codexPath, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists, guessCodexSession, parseCodexLimits } from "../server/agentlogs.ts";
 
 const L = (o: any) => JSON.stringify(o);
 const ev = (item: any, ts = "2026-12-03T10:00:00.000Z") => L({ timestamp: ts, type: "event_msg", payload: { type: "item_completed", item } });
@@ -145,4 +145,14 @@ test("Codex ohne Hook: neueste Sitzung im selben Ordner nach Prozessstart, fremd
   expect(guessCodexSession(start, "/w/p", new Set(), home, now)).toBe(D);
   expect(guessCodexSession(start, "/w/p", new Set([D]), home, now)).toBe(B);
   expect(guessCodexSession(start, "/w/leer", new Set(), home, now)).toBeNull();
+});
+
+test("Codex-Abo: neueste rate_limits, nach Fensterlänge zugeordnet, abgelaufene Fenster weg", () => {
+  const rl = (p5: number, pw: number, r5: number, rw: number) => L({ timestamp: "2026-12-03T10:00:00.000Z", type: "event_msg", payload: { type: "token_count", rate_limits: {
+    primary: { used_percent: p5, window_minutes: 300, resets_at: r5 }, secondary: { used_percent: pw, window_minutes: 10080, resets_at: rw } } } });
+  const now = 1_000_000;
+  const text = [rl(50, 10, now + 100, now + 9000), L({ type: "event_msg", payload: { type: "agent_message" } }), rl(12.6, 3.2, now + 200, now + 9000)].join("\n");
+  expect(parseCodexLimits(text, now)).toEqual({ at: Date.parse("2026-12-03T10:00:00.000Z"), five: { pct: 13, resetsAt: (now + 200) * 1000 }, week: { pct: 3, resetsAt: (now + 9000) * 1000 } });
+  expect(parseCodexLimits(rl(40, 5, now - 1, now + 50), now)!.five).toBeNull();
+  expect(parseCodexLimits("kein json", now)).toBeNull();
 });

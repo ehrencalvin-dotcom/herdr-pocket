@@ -253,10 +253,12 @@
       if (!w) return "";
       const d = new Date(w.resetsAt), soon = w.resetsAt - Date.now() < 86400000;
       const when = soon ? d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("de-DE", { weekday: "short" }) + " " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-      return '<span class="q" title="Zurückgesetzt ' + esc(when) + '">' + label + ' <span class="mini' + (w.pct >= 80 ? " hot" : "") + '"><i style="width:' + w.pct + '%"></i></span>' + w.pct + ' %<small>bis ' + esc(when) + '</small></span>';
+      return '<span class="q" title="Zurückgesetzt ' + esc(when) + '">' + label + ' <span class="mini' + (w.pct >= 80 ? " hot" : "") + '"><i style="width:' + w.pct + '%"></i></span>' + w.pct + ' %<small>' + esc(when) + '</small></span>';
     };
-    $("#quota").innerHTML = U ? '<span>Claude-Abo</span>' + qw("5 h", U.five) + qw("Woche", U.week) : "";
-    $("#quota").hidden = !U;
+    // Je Abo eine Zeile: Claude (Statuszeile) und ChatGPT (aus den Codex-Verläufen)
+    const C = S.usageCodex, line = (name, u) => '<div class="qline"><span>' + name + '</span>' + (qw("5 h", u.five) || '<span class="q"></span>') + (qw("Woche", u.week) || '<span class="q"></span>') + '</div>';
+    $("#quota").innerHTML = (U ? line("Claude", U) : "") + (C ? line("ChatGPT", C) : "");
+    $("#quota").hidden = !U && !C;
     $("#tabBadge").textContent = c.blocked;
     $("#tabBadge").hidden = !c.blocked;
     $("#counts").hidden = state.list === "spaces";

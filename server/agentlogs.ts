@@ -8,6 +8,7 @@ import { join } from "path";
 import { statSync, readdirSync, readFileSync, openSync, readSync, closeSync } from "fs";
 import { splitAnswers, readTail, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
 import { snippet, type SessionHits } from "./search.ts";
+import type { Usage, Window } from "./usage.ts";
 
 const MAX_DIFF_LINES = 300;
 const MAX_FEED = 600;
@@ -367,4 +368,61 @@ export function codexSessionFallback(a: { id: string; kind: string; cwd: string 
   const sid = p ? guessCodexSession(p.start, a.cwd, taken, codexHome(), now) : null;
   guessAt.set(a.id, { at: now, sid });
   return sid;
+}
+
+// ---------- Codex-Abo (5 Stunden, Woche) ----------
+// Codex schreibt die Grenzen des ChatGPT-Abos in jede Verlaufsdatei (token_count.rate_limits). Die neueste Angabe zählt.
+let cxUsage: { file: string; mtime: number; u: Usage | null } | null = null;
+function newestRollout(home: string, now: number): string | null {
+  let best: { f: string; t: number } | null = null;
+  for (const d of [now, now - 86400_000, now - 2 * 86400_000]) {
+    const x = new Date(d), dir = join(home, "sessions", String(x.getFullYear()), String(x.getMonth() + 1).padStart(2, "0"), String(x.getDate()).padStart(2, "0"));
+    let files: string[] = []; try { files = readdirSync(dir); } catch { continue; }
+    for (const f of files) {
+      if (!f.endsWith(".jsonl")) continue;
+      try { const t = statSync(join(dir, f)).mtimeMs; if (!best || t > best.t) best = { f: join(dir, f), t }; } catch {}
+    }
+    if (best) break;
+  }
+  return best?.f ?? null;
+}
+export function parseCodexLimits(text: string, nowSec = Date.now() / 1000): Usage | null {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"rate_limits"')) continue;
+    let o: any; try { o = JSON.parse(lines[i]); } catch { continue; }
+    const rl = o?.payload?.rate_limits || o?.payload?.info?.rate_limits;
+    if (!rl) continue;
+    const win = (w: any): Window => {
+      if (!w || typeof w.used_percent !== "number") return null;
+      const r = Number(w.resets_at) || 0;
+      if (r && r <= nowSec) return { pct: 0, resetsAt: 0 };   // Fenster abgelaufen: wieder frei
+      return { pct: Math.round(Math.max(0, Math.min(100, w.used_percent))), resetsAt: r * 1000 };
+    };
+    // Nach Fensterlänge zuordnen, nicht nach primary/secondary
+    let five: Window = null, week: Window = null;
+    for (const w of [rl.primary, rl.secondary]) {
+      if (!w) continue;
+      const m = Number(w.window_minutes) || 0;
+      if (m > 0 && m <= 24 * 60) five = win(w); else if (m > 24 * 60) week = win(w);
+    }
+    if (!five && !week) return null;
+    const at = Date.parse(o.timestamp || "") || 0;
+    return { at, five: five && five.resetsAt ? five : null, week: week && week.resetsAt ? week : null };
+  }
+  return null;
+}
+export function codexUsage(home = codexHome(), now = Date.now()): Usage | null {
+  const f = newestRollout(home, now);
+  if (!f) return null;
+  let mtime = 0; try { mtime = statSync(f).mtimeMs; } catch { return null; }
+  if (cxUsage && cxUsage.file === f && cxUsage.mtime === mtime) return cxUsage.u;
+  let u: Usage | null = null;
+  try {
+    const st = statSync(f), size = Math.min(st.size, 512 * 1024);
+    const fd = openSync(f, "r"); const buf = Buffer.alloc(size); readSync(fd, buf, 0, size, st.size - size); closeSync(fd);
+    u = parseCodexLimits(buf.toString("utf8"), now / 1000);
+  } catch {}
+  cxUsage = { file: f, mtime, u };
+  return u;
 }
