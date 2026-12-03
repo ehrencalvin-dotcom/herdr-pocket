@@ -5,7 +5,7 @@
 import { Database } from "bun:sqlite";
 import { homedir } from "os";
 import { join } from "path";
-import { statSync } from "fs";
+import { statSync, readdirSync, readFileSync, openSync, readSync, closeSync } from "fs";
 import { splitAnswers, readTail, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
 import { snippet, type SessionHits } from "./search.ts";
 
@@ -292,4 +292,79 @@ export function agentSessionExists(kind: string, sessionId: string, path?: strin
   if (kind === "codex") return !!codexPath(sessionId);
   if (kind === "opencode") { const d = db(path); try { return !!d?.query("select 1 from session where id = ?").get(sessionId); } catch { return false; } }
   return false;
+}
+
+// ---------- Codex-Sitzung ohne Hook ----------
+// Neuere Codex-Versionen führen Sitzungen in einem gemeinsamen Hintergrunddienst (codex app-server daemon). Die Hooks laufen
+// dort mit der Umgebung des Fensters, das den Dienst gestartet hat, und melden die Sitzung an das falsche Fenster.
+// Ersatz: Codex-Prozess des Fensters über HERDR_PANE_ID in /proc finden, dann die neueste Verlaufsdatei im selben Ordner,
+// die nach dem Start dieses Prozesses begonnen hat. Sitzungen anderer Fenster werden übersprungen.
+
+export type ProcInfo = { pid: number; pane: string; start: number };
+let bootMs = 0;
+function procStart(pid: number): number {
+  try {
+    if (!bootMs) bootMs = Number(readFileSync("/proc/stat", "utf8").match(/^btime (\d+)/m)?.[1] || 0) * 1000;
+    const st = readFileSync("/proc/" + pid + "/stat", "utf8");
+    const f = st.slice(st.lastIndexOf(")") + 2).split(" ");
+    return bootMs + Number(f[19]) * 10;   // starttime in Ticks (100 je Sekunde)
+  } catch { return 0; }
+}
+// Codex-Oberflächen (nicht der Hintergrunddienst) mit ihrem Fenster
+export function codexProcs(): ProcInfo[] {
+  const out: ProcInfo[] = [];
+  let pids: string[] = [];
+  try { pids = readdirSync("/proc").filter(x => /^\d+$/.test(x)); } catch { return out; }
+  for (const p of pids) {
+    try {
+      const cmd = readFileSync("/proc/" + p + "/cmdline", "utf8").split("\0");
+      if (!cmd[0] || !/(^|\/)codex$/.test(cmd[0]) || cmd.includes("app-server")) continue;
+      const pane = readFileSync("/proc/" + p + "/environ", "utf8").split("\0").find(e => e.startsWith("HERDR_PANE_ID="))?.slice(14);
+      if (pane) out.push({ pid: Number(p), pane, start: procStart(Number(p)) });
+    } catch {}
+  }
+  return out;
+}
+// Kopf einer Verlaufsdatei: Ordner und Beginn
+const heads = new Map<string, { cwd: string; at: number }>();
+function rolloutHead(f: string): { cwd: string; at: number } | null {
+  const h = heads.get(f); if (h) return h;
+  try {
+    const fd = openSync(f, "r"); const buf = Buffer.alloc(16384); const n = readSync(fd, buf, 0, buf.length, 0); closeSync(fd);
+    const t = buf.toString("utf8", 0, n);
+    const cwd = t.match(/"cwd":"((?:[^"\\]|\\.)*)"/)?.[1];
+    const at = Date.parse(t.match(/"timestamp":"([^"]+)"/)?.[1] || "");
+    if (!cwd || !at) return null;
+    const r = { cwd: JSON.parse('"' + cwd + '"'), at }; heads.set(f, r); return r;
+  } catch { return null; }
+}
+export function guessCodexSession(procStart: number, cwd: string, taken: Set<string>, home = codexHome(), now = Date.now()): string | null {
+  if (!procStart || !cwd) return null;
+  const root = join(home, "sessions");
+  let best: { sid: string; at: number } | null = null;
+  // Tagesordner vom Prozessstart bis heute (UTC und Ortszeit können sich um einen Tag unterscheiden)
+  for (let d = procStart - 86400_000; d <= now + 86400_000; d += 86400_000) {
+    const x = new Date(d), dir = join(root, String(x.getFullYear()), String(x.getMonth() + 1).padStart(2, "0"), String(x.getDate()).padStart(2, "0"));
+    let files: string[] = []; try { files = readdirSync(dir); } catch { continue; }
+    for (const f of files) {
+      const sid = f.match(/^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/)?.[1];
+      if (!sid || taken.has(sid)) continue;
+      const h = rolloutHead(join(dir, f));
+      if (!h || h.cwd !== cwd || h.at < procStart - 5000) continue;
+      if (!best || h.at > best.at) best = { sid, at: h.at };
+    }
+  }
+  return best?.sid ?? null;
+}
+// Für den Poller: höchstens alle 5 s je Fenster nachsehen
+const guessAt = new Map<string, { at: number; sid: string | null }>();
+export function codexSessionFallback(a: { id: string; kind: string; cwd: string }, all: { id: string; sessionId: string | null }[], now = Date.now()): string | null {
+  if (a.kind !== "codex") return null;
+  const c = guessAt.get(a.id);
+  if (c && now - c.at < 5000) return c.sid;
+  const p = codexProcs().find(x => x.pane === a.id);
+  const taken = new Set(all.filter(x => x.id !== a.id && x.sessionId).map(x => x.sessionId!));
+  const sid = p ? guessCodexSession(p.start, a.cwd, taken, codexHome(), now) : null;
+  guessAt.set(a.id, { at: now, sid });
+  return sid;
 }

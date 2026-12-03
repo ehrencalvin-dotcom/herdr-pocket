@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseCodex, codexPath, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists } from "../server/agentlogs.ts";
+import { parseCodex, codexPath, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists, guessCodexSession } from "../server/agentlogs.ts";
 
 const L = (o: any) => JSON.stringify(o);
 const ev = (item: any, ts = "2026-12-03T10:00:00.000Z") => L({ timestamp: ts, type: "event_msg", payload: { type: "item_completed", item } });
@@ -129,4 +129,20 @@ test("Codex-Suche: Treffer in Nachrichten mit Ordner und Sitzung, Kontextblöcke
   expect(r[0]).toMatchObject({ sessionId: sid, kind: "codex", cwd: "/w/proj", project: "proj", last: Date.parse("2026-12-03T10:01:00.000Z") });
   expect(r[0].hits.map(h => h.role + ":" + h.snippet)).toEqual(["claude:Das zebra steht im Zoo.", "du:Wo steht das Zebra?"]);
   expect(await searchCodex("Giraffe", home)).toEqual([]);
+});
+
+test("Codex ohne Hook: neueste Sitzung im selben Ordner nach Prozessstart, fremde und ältere nicht", () => {
+  const home = mkdtempSync(join(tmpdir(), "codex-"));
+  const day = join(home, "sessions", "2026", "12", "03");
+  mkdirSync(day, { recursive: true });
+  const mk = (sid: string, ts: string, cwd: string) => writeFileSync(join(day, "rollout-2026-12-03T10-00-00-" + sid + ".jsonl"), L({ timestamp: ts, type: "session_meta", payload: { id: sid, cwd } }) + "\n");
+  const A = "aaaaaaaa-1111-2222-3333-444444444444", B = "bbbbbbbb-1111-2222-3333-444444444444", C = "cccccccc-1111-2222-3333-444444444444", D = "dddddddd-1111-2222-3333-444444444444";
+  mk(A, "2026-12-03T09:00:00.000Z", "/w/p");   // vor dem Prozessstart
+  mk(B, "2026-12-03T10:00:05.000Z", "/w/p");
+  mk(C, "2026-12-03T10:00:09.000Z", "/w/anders");
+  mk(D, "2026-12-03T10:00:20.000Z", "/w/p");   // nach /new die neuere
+  const start = Date.parse("2026-12-03T10:00:00.000Z"), now = Date.parse("2026-12-03T10:05:00.000Z");
+  expect(guessCodexSession(start, "/w/p", new Set(), home, now)).toBe(D);
+  expect(guessCodexSession(start, "/w/p", new Set([D]), home, now)).toBe(B);
+  expect(guessCodexSession(start, "/w/leer", new Set(), home, now)).toBeNull();
 });
