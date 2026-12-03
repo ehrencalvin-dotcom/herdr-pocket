@@ -82,3 +82,8 @@ test("proxyPreview: Dev-Server aus meldet 502", async () => {
   const r = await proxyPreview(new Request("https://app/x"), { ...P, port: 1 }, "/", true, false);
   expect(r.status).toBe(502);
 });
+
+test("previewRequestHeaders: das Sitzungs-Cookie der eigenen Anmeldung geht nie an den Dev-Server", () => {
+  const h = previewRequestHeaders(new Headers({ cookie: "herdr_session=geheim; sid=abc; __Host-herdr_session=x; CF_AppSession=y" }), "http://127.0.0.1:5173");
+  expect(h.get("cookie")).toBe("sid=abc");
+});

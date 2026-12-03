@@ -19,9 +19,3 @@ export function makeVerifier(o: { jwks: JWTVerifyGetKey; aud: string; iss: strin
 export function accessVerifier(issuer: string, aud: string, emails: string[]) {
   return makeVerifier({ jwks: createRemoteJWKSet(new URL(`${issuer}/cdn-cgi/access/certs`)), aud, iss: issuer, emails });
 }
-
-// origin leer (nur Entwicklung auf localhost): nur der eigene Header zählt
-export function checkCsrf(req: Request, origin: string): boolean {
-  if (req.method === "GET" || req.method === "HEAD") return true;
-  return (!origin || req.headers.get("origin") === origin) && req.headers.get("x-herdr-app") === "1";
-}

@@ -67,8 +67,7 @@ test("Sitzung läuft 30 Tage nach der letzten Nutzung ab", async () => {
 test("Gegen Durchprobieren: nach vielen Fehlversuchen gesperrt, auch das richtige Passwort", async () => {
   const { a, tick } = make();
   await a.setPassword("ein langes passwort");
-  for (let i = 0; i < 20; i++) { await a.login("falsch", undefined, undefined, "").catch(() => {}); tick(60_000); }
-  tick(-60_000 * 5);
+  for (let i = 0; i < 20; i++) { await a.login("falsch", undefined, undefined, "").catch(() => {}); tick(30_000); }
   await expect(a.login("ein langes passwort", undefined, undefined, "")).rejects.toThrow("Zu viele Fehlversuche");
   tick(16 * 60_000);
   expect((await a.login("ein langes passwort", undefined, undefined, "")).token).toBeTruthy();
@@ -124,4 +123,30 @@ test("Passkey: einrichten, damit allein anmelden, Fremde und Wiederholungen abge
   await expect(a.passkeyLogin({ id: d.id, ...(await d.get(a.challenge(), 5)) }, "")).rejects.toThrow("Zähler");
   a.removePasskey(d.id);
   await expect(a.passkeyLogin({ id: d.id, ...(await d.get(a.challenge(), 9)) }, "")).rejects.toThrow("nicht eingetragen");
+});
+
+test("Gegen Aussperren: Fehlversuche einer Adresse sperren eine andere nicht", async () => {
+  const { a, tick } = make();
+  await a.setPassword("ein langes passwort");
+  for (let i = 0; i < 20; i++) { await a.login("falsch", undefined, undefined, "", "6.6.6.6").catch(() => {}); tick(30_000); }
+  await expect(a.login("ein langes passwort", undefined, undefined, "", "6.6.6.6")).rejects.toThrow("Zu viele Fehlversuche");
+  expect((await a.login("ein langes passwort", undefined, undefined, "", "1.2.3.4")).token).toBeTruthy();
+});
+
+test("Passkey-Anfragen ohne Anmeldung: Zahl der offenen Challenges ist begrenzt", () => {
+  const { a } = make();
+  const first = a.challenge();
+  for (let i = 0; i < 5000; i++) a.challenge();
+  expect(a.openChallenges()).toBeLessThanOrEqual(200);
+  expect(first).toBeTruthy();
+});
+
+test("Passwort ändern beendet alle anderen Sitzungen, die eigene bleibt", async () => {
+  const { a } = make();
+  await a.setPassword("ein langes passwort");
+  const t1 = (await a.login("ein langes passwort", undefined, undefined, "")).token!;
+  const t2 = (await a.login("ein langes passwort", undefined, undefined, "")).token!;
+  await a.setPassword("ein neues langes passwort", "ein langes passwort", req(t1));
+  expect(a.check(req(t1))).toBe(true);
+  expect(a.check(req(t2))).toBe(false);
 });

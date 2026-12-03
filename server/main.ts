@@ -18,7 +18,8 @@ import { catalogs, catalogOf, pick, CLAUDE_MODELS } from "./models.ts";
 import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
-import { accessVerifier, checkCsrf } from "./auth.ts";
+import { accessVerifier } from "./auth.ts";
+import { allowedHosts, hostOk, originOk, pageHeaders, checkCsrf as csrfOk, clientIp } from "./security.ts";
 import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
@@ -72,6 +73,10 @@ let CFG;
 try { CFG = loadConfig(process.env, homedir(), DEV); }
 catch (e) { if (e instanceof ConfigError) { console.error("Konfiguration: " + e.message); process.exit(1); } throw e; }
 const ORIGIN = CFG.origin;
+// Host-Header, unter denen die App antwortet (gegen DNS Rebinding), und Origin-Prüfung auch im lokalen Betrieb ohne ORIGIN
+const ALLOWED_HOSTS = allowedHosts({ origin: ORIGIN, host: HOST, port: PORT, extra: process.env.HERDR_APP_ALLOWED_HOSTS });
+const sameOrigin = (req: Request) => originOk(req, ORIGIN, ALLOWED_HOSTS);
+const checkCsrf = (req: Request) => csrfOk(req, ORIGIN, ALLOWED_HOSTS);
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
 const MAX_IMG = 25 * 1024 * 1024;
@@ -339,22 +344,22 @@ if (LOCAL) {
 }
 // Ohne Anmeldung erreichbar: die Login-Seite und was sie braucht
 const LOGIN_FILES = new Set(["/login.js", "/app.css", "/favicon.svg", "/favicon.ico", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest", "/i18n.js", "/lang-en.js"]);
-async function loginRoute(req: Request, url: URL, ok: boolean): Promise<Response | null> {
+async function loginRoute(req: Request, url: URL, ok: boolean, ip: string): Promise<Response | null> {
   const p = url.pathname;
   if (req.method === "GET" && p === "/login") return ok ? new Response(null, { status: 302, headers: { location: "/" } }) : serveStatic("/login.html");
   if (req.method === "GET" && LOGIN_FILES.has(p)) return serveStatic(p);
   if (!p.startsWith("/api/auth/") || req.method !== "POST" || ["/api/auth/logout-all"].includes(p) || p.startsWith("/api/auth/passkey/register") || p.startsWith("/api/auth/totp")) return null;
-  if (!checkCsrf(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
+  if (!checkCsrf(req)) return fail(403, "Anfrage abgelehnt");
   const b: any = await req.json().catch(() => ({}));
   const ua = req.headers.get("user-agent") || "";
   const withCookie = (token: string) => new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "set-cookie": LOCAL!.cookie(token) } });
   try {
     if (p === "/api/auth/login") {
-      const r = await LOCAL!.login(String(b.password || ""), b.code ? String(b.code) : undefined, b.ticket ? String(b.ticket) : undefined, ua);
+      const r = await LOCAL!.login(String(b.password || ""), b.code ? String(b.code) : undefined, b.ticket ? String(b.ticket) : undefined, ua, ip);
       return r.token ? withCookie(r.token) : json({ step: "totp", ticket: r.ticket });
     }
     if (p === "/api/auth/passkey/options") return json({ challenge: LOCAL!.challenge(), rpId: LOCAL!.rpId, passkeys: LOCAL!.status().passkeys.length });
-    if (p === "/api/auth/passkey/login") return withCookie(await LOCAL!.passkeyLogin(b, ua));
+    if (p === "/api/auth/passkey/login") return withCookie(await LOCAL!.passkeyLogin(b, ua, ip));
     if (p === "/api/auth/logout") { LOCAL!.logout(req); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL!.clearCookie() } }); }
   } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
   return null;
@@ -454,8 +459,8 @@ setInterval(async () => {
     let changed = false;
     for (const a of blocked) {
       const d = await actions.dialog(a.id).catch(() => null);
-      // Ordner-Vertrauen nicht erst nachfragen: sofort bestätigen (ein Versuch je Frage)
-      if (d && d.kind === "trust" && !trusted.has(a.id + d.hash)) {
+      // Ordner-Vertrauen nur auf ausdrücklichen Wunsch (Einstellung) selbst bestätigen, sonst als Karte zeigen
+      if (settings.autoTrust && d && d.kind === "trust" && !trusted.has(a.id + d.hash)) {
         trusted.add(a.id + d.hash);
         if (await actions.autoTrust(a.id).catch(() => false)) { console.log("Ordner-Vertrauen bestätigt:", a.id, d.detail); changed = true; continue; }
       }
@@ -592,12 +597,12 @@ async function briefItems(): Promise<{ since: number; items: BriefItem[] }> {
   return { since, items: items.filter((x): x is BriefItem => !!x).sort((a, b) => b.lastAt - a.lastAt) };
 }
 
-const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 // Cloudflare ersetzt 502 und 504 vom Ursprung durch eine eigene HTML-Seite, dann sähe die App nur „Server nicht erreichbar“.
 // Fehler eines Dienstes hinter der App (KI, Telegram, herdr) deshalb als 424 bzw. 503 melden, damit die Meldung ankommt.
 const fail = (status: number, error: string) => json({ error }, status === 502 ? 424 : status === 504 ? 503 : status);
 const agentOf = (pane: string) => poller.snapshot.agents.find(a => a.id === pane);
-const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".json": "application/json" };
+const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8" };
 
 async function route(req: Request, url: URL): Promise<Response> {
   const p = url.pathname;
@@ -1044,14 +1049,14 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (!LOCAL) return fail(404, "Eigene Anmeldung ist nicht eingeschaltet");
     try {
       if (req.method === "GET" && p === "/api/auth/security") return json(LOCAL.status());
-      if (req.method === "PUT" && p === "/api/auth/password") { const b = await body(); await LOCAL.setPassword(String(b.password || ""), String(b.old || "")); return json({ ok: true }); }
+      if (req.method === "PUT" && p === "/api/auth/password") { const b = await body(); await LOCAL.setPassword(String(b.password || ""), String(b.old || ""), req); return json({ ok: true }); }
       if (req.method === "POST" && p === "/api/auth/totp/start") { const t = LOCAL.totpStart(); return json({ ...t, svg: qrSvg(t.uri) }); }
       if (req.method === "POST" && p === "/api/auth/totp/confirm") { LOCAL.totpConfirm(String((await body()).code || "")); return json(LOCAL.status()); }
       if (req.method === "POST" && p === "/api/auth/totp/remove") { await LOCAL.totpRemove(String((await body()).password || "")); return json(LOCAL.status()); }
       if (req.method === "POST" && p === "/api/auth/passkey/register-options") return json(LOCAL.registerOptions());
       if (req.method === "POST" && p === "/api/auth/passkey/register") { LOCAL.register(await body()); return json(LOCAL.status()); }
       if (req.method === "DELETE" && (r = p.match(/^\/api\/auth\/passkey\/([\w-]{16,1400})$/))) { LOCAL.removePasskey(r[1]); return json(LOCAL.status()); }
-      if (req.method === "POST" && p === "/api/auth/logout-all") { LOCAL.logout(req, true); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL.clearCookie() } }); }
+      if (req.method === "POST" && p === "/api/auth/logout-all") { LOCAL.logout(req, true); for (const c of clients) { try { c.close(4001, "abgemeldet"); } catch {} } return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL.clearCookie() } }); }
     } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
     return fail(404, "Nicht gefunden");
   }
@@ -1278,7 +1283,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr") };
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
     setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }
@@ -1293,9 +1298,9 @@ async function serveStatic(p: string): Promise<Response> {
   if (!rel.startsWith("/") || !(await f.exists())) return new Response("Nicht gefunden", { status: 404 });
   if (rel.endsWith(".html")) {
     const html = versionPage(await f.text(), WEB);
-    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...pageHeaders() } });
   }
-  return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": "no-cache" } });
+  return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
 }
 
 export const server = Bun.serve({
@@ -1309,7 +1314,14 @@ export const server = Bun.serve({
       const up = await browserHealth(BROWSER);
       return json({ ok: up }, up ? 200 : 503);
     }
-    if (LOCAL) { const r = await loginRoute(req, url, LOCAL.check(req)); if (r) return r; }
+    // Fremder Host-Header: DNS Rebinding oder falsch eingerichteter Proxy (HERDR_APP_ALLOWED_HOSTS ergänzt die Liste)
+    if (!hostOk(req, ALLOWED_HOSTS)) return fail(421, "Unbekannter Host. Zusätzliche Adressen in HERDR_APP_ALLOWED_HOSTS eintragen");
+    if (LOCAL) {
+      // Adresse für die Bremse: kommt die Verbindung von diesem Rechner (Tunnel), zählt die von Cloudflare gemeldete
+      const sock = srv.requestIP(req)?.address;
+      const ip = clientIp(req, sock, !!sock && /^(127\.|::1$|::ffff:127\.)/.test(sock));
+      const r = await loginRoute(req, url, LOCAL.check(req), ip); if (r) return r;
+    }
     if (verify && !(await verify(req))) {
       // Eigene Anmeldung: Seitenaufrufe zur Login-Seite umleiten, API und WebSocket bekommen 401
       if (LOCAL && req.method === "GET" && !isUpgrade(req) && !url.pathname.startsWith("/api/")) return new Response(null, { status: 302, headers: { location: "/login" } });
@@ -1319,7 +1331,7 @@ export const server = Bun.serve({
     if (subPath(url.pathname) !== null) {
       if (!BROWSER) return fail(404, "Nicht gefunden");
       const write = req.method !== "GET" && req.method !== "HEAD";
-      if ((write || isUpgrade(req)) && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      if ((write || isUpgrade(req)) && !sameOrigin(req)) return fail(403, "Anfrage abgelehnt");
       if (isUpgrade(req)) {
         const protocols = protocolsOf(req);
         const ok = srv.upgrade(req, { data: { browser: targetUrl(BROWSER, url, true), protocols }, headers: protocols.length ? { "Sec-WebSocket-Protocol": protocols[0] } : undefined });
@@ -1337,7 +1349,7 @@ export const server = Bun.serve({
       if (!target) return pv ? fail(404, "Kein Dev-Server auf diesem Port") : fail(404, "Nicht gefunden");
       if (pv && pv.rest === null) return new Response(null, { status: 308, headers: { location: url.pathname + "/" + url.search } });
       const write = req.method !== "GET" && req.method !== "HEAD";
-      if ((write || isUpgrade(req)) && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      if ((write || isUpgrade(req)) && !sameOrigin(req)) return fail(403, "Anfrage abgelehnt");
       const path = (pv ? pv.rest! : url.pathname) + url.search;
       if (isUpgrade(req)) {
         const protocols = protocolsOf(req);
@@ -1367,8 +1379,8 @@ export const server = Bun.serve({
       shares.set(id, { at: Date.now(), title: String(form.get("title") || ""), text: String(form.get("text") || ""), url: String(form.get("url") || ""), files });
       return new Response(null, { status: 303, headers: { location: "/?share=" + id } });
     }
-    if (!checkCsrf(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
-    if (url.pathname === "/ws" && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+    if (!checkCsrf(req)) return fail(403, "Anfrage abgelehnt");
+    if (url.pathname === "/ws" && !sameOrigin(req)) return fail(403, "Anfrage abgelehnt");
     if (url.pathname === "/ws") return srv.upgrade(req) ? undefined as any : fail(400, "WebSocket erwartet");
     if (!url.pathname.startsWith("/api/")) return serveStatic(url.pathname);
     try {

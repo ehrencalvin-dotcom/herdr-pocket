@@ -1,0 +1,75 @@
+import { test, expect } from "bun:test";
+import { allowedHosts, hostOk, originOk, pageHeaders, previewHeaders, stripOwnCookies, LoginThrottle } from "../server/security.ts";
+
+const req = (h: Record<string, string>) => new Request("http://x/", { headers: h });
+
+test("allowedHosts: Host aus ORIGIN, localhost und Bind-Adresse mit Port, zusätzliche aus der Umgebung", () => {
+  const a = allowedHosts({ origin: "https://herdr.example.com", host: "192.168.1.5", port: 7683, extra: "herdr.lan:7683, Other.Example " });
+  expect([...a].sort()).toEqual(["127.0.0.1:7683", "192.168.1.5:7683", "[::1]:7683", "herdr.example.com", "herdr.lan:7683", "localhost:7683", "other.example"].sort());
+});
+
+test("allowedHosts: 0.0.0.0 als Bind-Adresse wird nicht erlaubt", () => {
+  expect(allowedHosts({ origin: "", host: "0.0.0.0", port: 80, extra: "" }).has("0.0.0.0:80")).toBe(false);
+});
+
+test("hostOk: DNS Rebinding mit fremdem Host wird abgelehnt, erlaubte Hosts ohne Rücksicht auf Groß- und Kleinschreibung", () => {
+  const a = allowedHosts({ origin: "", host: "127.0.0.1", port: 7683, extra: "" });
+  expect(hostOk(req({ host: "evil.example:7683" }), a)).toBe(false);
+  expect(hostOk(req({ host: "LOCALHOST:7683" }), a)).toBe(true);
+  expect(hostOk(req({ host: "127.0.0.1:7683" }), a)).toBe(true);
+  expect(hostOk(req({}), a)).toBe(false);
+});
+
+test("originOk: mit ORIGIN genau dieser, ohne ORIGIN nur http mit erlaubtem Host", () => {
+  const a = allowedHosts({ origin: "", host: "127.0.0.1", port: 7683, extra: "" });
+  expect(originOk(req({ origin: "https://h.example" }), "https://h.example", a)).toBe(true);
+  expect(originOk(req({ origin: "https://evil.example" }), "https://h.example", a)).toBe(false);
+  expect(originOk(req({ origin: "http://localhost:7683" }), "", a)).toBe(true);
+  expect(originOk(req({ origin: "http://evil.example" }), "", a)).toBe(false);
+  expect(originOk(req({ origin: "null" }), "", a)).toBe(false);
+  expect(originOk(req({}), "", a)).toBe(false);
+});
+
+test("pageHeaders: CSP ohne fremde Skripte, kein Framing von außen, nosniff, Referrer", () => {
+  const h = pageHeaders();
+  expect(h["content-security-policy"]).toContain("script-src 'self'");
+  expect(h["content-security-policy"]).toContain("frame-ancestors 'self'");
+  expect(h["content-security-policy"]).toContain("object-src 'none'");
+  expect(h["content-security-policy"]).not.toContain("unsafe-eval");
+  expect(h["x-frame-options"]).toBe("SAMEORIGIN");
+  expect(h["x-content-type-options"]).toBe("nosniff");
+  expect(h["referrer-policy"]).toBe("same-origin");
+});
+
+test("previewHeaders: Vorschau läuft in einem eigenen, undurchsichtigen Origin", () => {
+  const h = previewHeaders();
+  expect(h["content-security-policy"]).toMatch(/^sandbox /);
+  expect(h["content-security-policy"]).toContain("allow-scripts");
+  expect(h["content-security-policy"]).not.toContain("allow-same-origin");
+});
+
+test("stripOwnCookies: Sitzung der App und Cloudflare gehen nicht an den Dev-Server", () => {
+  expect(stripOwnCookies("a=1; herdr_session=geheim; CF_Authorization=x; __Host-herdr_session=y; b=2; herdr_preview=5173"))
+    .toBe("a=1; b=2");
+  expect(stripOwnCookies("herdr_session=geheim")).toBe("");
+  expect(stripOwnCookies(null)).toBe("");
+});
+
+test("LoginThrottle: Fehlversuche je Adresse, ein Angreifer sperrt den Besitzer nicht aus", () => {
+  let now = 0;
+  const t = new LoginThrottle({ perIp: 5, global: 100, windowMs: 1000, now: () => now });
+  for (let i = 0; i < 5; i++) { expect(t.allowed("1.1.1.1")).toBe(true); t.fail("1.1.1.1"); }
+  expect(t.allowed("1.1.1.1")).toBe(false);
+  expect(t.allowed("2.2.2.2")).toBe(true);
+  now = 1001;
+  expect(t.allowed("1.1.1.1")).toBe(true);
+});
+
+test("LoginThrottle: globale Obergrenze gegen verteilte Versuche, Speicher bleibt begrenzt", () => {
+  const t = new LoginThrottle({ perIp: 5, global: 10, windowMs: 1000, now: () => 0, maxIps: 50 });
+  for (let i = 0; i < 10; i++) t.fail("10.0.0." + i);
+  expect(t.allowed("9.9.9.9")).toBe(false);
+  const u = new LoginThrottle({ perIp: 5, global: 1e9, windowMs: 1000, now: () => 0, maxIps: 50 });
+  for (let i = 0; i < 1000; i++) u.fail("10.0." + (i >> 8) + "." + (i & 255));
+  expect(u.size()).toBeLessThanOrEqual(50);
+});

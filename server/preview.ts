@@ -3,6 +3,7 @@
 // gehen über das Cookie herdr_preview an den zuletzt geöffneten Port, solange die App den Pfad nicht selbst kennt.
 import { readlinkSync } from "fs";
 import { responseHeaders } from "./browser.ts";
+import { stripOwnCookies } from "./security.ts";
 
 export const PREFIX = "/preview";
 export const COOKIE = "herdr_preview";
@@ -74,7 +75,7 @@ export function previewRequestHeaders(h: Headers, upstream: string): Headers {
     const l = k.toLowerCase();
     if (DROP_REQ.has(l) || l.startsWith("cf-") || l.startsWith("x-forwarded-") || l === "x-real-ip" || l.startsWith("x-herdr")) return;
     if (l === "cookie") {
-      const keep = v.split(/;\s*/).filter(c => c && !/^(CF_Authorization|CF_AppSession|herdr_preview)=/i.test(c)).join("; ");
+      const keep = stripOwnCookies(v);
       if (keep) out.set("cookie", keep);
       return;
     }
