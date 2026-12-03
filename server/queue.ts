@@ -37,6 +37,11 @@ export class PromptQueue {
   drop(pane: string, id: string): boolean { return this.take(pane, id) !== null; }
   // Nicht zugestellte Nachricht wieder vorne einreihen
   restore(pane: string, e: QueueEntry) { (this.q[pane] ||= []).unshift(e); this.save(); }
+  // Agents, deren Nachricht beim Statuswechsel nicht zugestellt werden konnte (z. B. Menü offen) und die seitdem
+  // mindestens quietMs untätig sind: für einen neuen Versuch (main.ts)
+  due(agents: { id: string; status: Status; since: number }[], now = Date.now(), quietMs = 20_000): string[] {
+    return agents.filter(a => (a.status === "idle" || a.status === "done") && this.q[a.id]?.length && now - a.since >= quietMs).map(a => a.id);
+  }
   onStatus(pane: string, to: Status): QueueEntry | null {
     if (to !== "idle" && to !== "done") return null;
     const l = this.q[pane];

@@ -495,6 +495,18 @@ poller.addEventListener("status", (e: any) => {
   for (const h of hooks.onStatus) { try { h(agent, from, to, settings); } catch (err) { console.error(err); } }
 });
 
+// Zustellung beim Statuswechsel gescheitert und der Agent bleibt fertig: alle 20 s erneut versuchen
+const delivering = new Set<string>();
+setInterval(() => {
+  for (const id of queue.due(poller.snapshot.agents)) {
+    if (delivering.has(id)) continue;
+    const a = agentOf(id), next = a && queue.onStatus(id, a.status);
+    if (!next) continue;
+    delivering.add(id);
+    actions.sendPrompt(id, next.text).catch(() => queue.restore(id, next)).finally(() => { delivering.delete(id); scheduleState(); });
+  }
+}, 20_000);
+
 // Rückgängig nach dem Beenden
 const undo = new Map<string, { info: any; exp: number }>();
 // Zwischenspeicher je Pane: Einträge geschlossener Panes und abgelaufene Rückgängig-Token aufräumen
@@ -956,6 +968,8 @@ async function route(req: Request, url: URL): Promise<Response> {
       try {
         const r = await applyImageUpdate(STATE_DIR, await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO));
         activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
+        // Scheitert der Neustart in ctl (Rücksprung auf das alte Image), läuft dieser Prozess weiter: dann wieder freigeben
+        setTimeout(() => { updateBusy = false; broadcast({ type: "update", data: updateView() }); }, 3 * 60_000);
         return json({ ok: true, ...r, restarting: true });   // ctl startet die App mit dem neuen Image neu
       } catch (e: any) {
         updateBusy = false; broadcast({ type: "update", data: updateView() });
