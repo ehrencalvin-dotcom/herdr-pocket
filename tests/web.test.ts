@@ -39,6 +39,7 @@ beforeAll(() => {
       const body = req.method === "GET" ? null : await req.json().catch(() => null);
       calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body });
       const J = (d: any) => Response.json(d);
+      if (u.pathname.startsWith("/api/setup")) { const r = setupApi(req.method, u.pathname, body); if (r) return J(r); }
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname === "/api/update") return J(UPD);
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
@@ -173,6 +174,28 @@ function ev2(w: any, file: any) {
   Object.defineProperty(ev, "clipboardData", { value: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "" } });
   return ev;
 }
+// Einrichtungsassistent: gefälschte Konten und Anmeldungen; SETUP.next[p] = was der nächste Abruf der Anmeldung liefert
+let SETUP: any = null;
+function setupReset(show = true) {
+  SETUP = { show, done: !show, steps: ["claude", "codex", "gh"],
+    accounts: [{ provider: "claude", installed: true, loggedIn: false, account: null }, { provider: "codex", installed: true, loggedIn: false, account: null }, { provider: "gh", installed: true, loggedIn: true, account: "alexdev" }],
+    logins: { claude: null, codex: null, gh: null }, next: {} as any };
+}
+function setupApi(m: string, p: string, body: any) {
+  if (!SETUP) return null;
+  if (p === "/api/setup") return { show: SETUP.show, done: SETUP.done, steps: SETUP.steps, accounts: SETUP.accounts, logins: SETUP.logins };
+  if (p === "/api/setup/done") { SETUP.done = true; SETUP.show = false; return { ok: true }; }
+  const mm = p.match(/^\/api\/setup\/login\/(\w+)(\/code)?$/);
+  if (!mm) return null;
+  const prov = mm[1];
+  const base = { provider: prov, url: null, code: null, needsCode: prov === "claude", error: null, account: null, startedAt: Date.now() };
+  if (m === "POST" && !mm[2]) SETUP.logins[prov] = { ...base, state: "starting" };
+  else if (m === "POST" && mm[2]) SETUP.logins[prov] = { ...SETUP.logins[prov], state: "verifying" };
+  else if (m === "DELETE") SETUP.logins[prov] = { ...SETUP.logins[prov], state: "cancelled" };
+  else if (m === "GET" && SETUP.next[prov]) { SETUP.logins[prov] = { ...SETUP.logins[prov], ...SETUP.next[prov] }; delete SETUP.next[prov]; }
+  return SETUP.logins[prov];
+}
+const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
 let LANG = "de";
 let noProjects = false;
 async function boot(pre?: (w: any) => void, path = "/") {
@@ -194,6 +217,8 @@ async function boot(pre?: (w: any) => void, path = "/") {
   (w as any).eval(await Bun.file(join(WEB, "app.js")).text());
   (w as any).eval(await Bun.file(join(WEB, "jobs.js")).text());
   (w as any).eval(await Bun.file(join(WEB, "talk.js")).text());
+  (w as any).HERDR_SETUP_POLL = 20;
+  (w as any).eval(await Bun.file(join(WEB, "setup.js")).text());
   for (let i = 0; i < 50 && !FakeWS.last; i++) await new Promise(r => setTimeout(r, 20));
   await new Promise(r => setTimeout(r, 20));
   FakeWS.last!.push({ type: "state", data: STATE });
@@ -2843,4 +2868,123 @@ test("Docker: Browser-Neustart nur mit Steuerdienst", async () => {
     expect(w.document.querySelector("[data-brestart]")).toBeNull();
     await w.happyDOM.abort(); w.close();
   } finally { delete (BSTAT as any).canRestart; Object.assign(BSTAT, was); }
+});
+
+test("Einrichtungsassistent beim ersten Besuch: Claude mit Code, Codex mit Einmalcode, GitHub schon angemeldet, fertig", async () => {
+  setupReset(true);
+  try {
+    const w = await boot();
+    const d = w.document;
+    await tick(100);
+    const wiz = () => d.querySelector(".setupwiz") as any;
+    expect(wiz()).not.toBeNull();
+    expect(wiz().getAttribute("role")).toBe("dialog");
+    expect(wiz().textContent).toContain("Willkommen");
+    // Schrittleiste: Willkommen, drei Konten, Abschluss; Übersicht nennt den Stand
+    expect(wiz().querySelectorAll("[data-step-item]").length).toBe(5);
+    expect(wiz().textContent).toContain("alexdev");
+    (wiz().querySelector("[data-setup-next]") as any).click();
+    await tick();
+    expect(wiz().querySelector("h2")!.textContent).toContain("Claude");
+
+    // Claude: Anmeldung starten, Seite öffnen, Code einfügen
+    calls.length = 0;
+    SETUP.next.claude = { state: "waiting", url: "https://claude.ai/oauth/authorize?x=1" };
+    (wiz().querySelector("[data-login-start]") as any).click();
+    await tick(120);
+    expect(calls.some(c => c.m === "POST" && c.p === "/api/setup/login/claude")).toBe(true);
+    const open = wiz().querySelector("a[data-login-open]") as any;
+    expect(open.getAttribute("href")).toBe("https://claude.ai/oauth/authorize?x=1");
+    expect(open.getAttribute("target")).toBe("_blank");
+    expect(open.getAttribute("rel")).toContain("noopener");
+    const inp = wiz().querySelector("input[data-login-code]") as any;
+    inp.value = "abc#def";
+    (wiz().querySelector("[data-login-submit]") as any).click();
+    await tick();
+    expect(calls.find(c => c.p === "/api/setup/login/claude/code")!.body).toEqual({ code: "abc#def" });
+    expect(wiz().textContent).toContain("Code wird geprüft");
+    SETUP.next.claude = { state: "done", account: "alex@example.com" };
+    SETUP.accounts[0] = { provider: "claude", installed: true, loggedIn: true, account: "alex@example.com" };
+    await tick(120);
+    expect(wiz().textContent).toContain("Angemeldet als");
+    expect(wiz().textContent).toContain("alex@example.com");
+    (wiz().querySelector("[data-setup-next]") as any).click();
+    await tick();
+
+    // Codex: Einmalcode groß, Seite öffnen; dann überspringen
+    expect(wiz().querySelector("h2")!.textContent).toContain("Codex");
+    SETUP.next.codex = { state: "waiting", url: "https://auth.openai.com/codex/device", code: "HPIL-UOYJZ" };
+    (wiz().querySelector("[data-login-start]") as any).click();
+    await tick(120);
+    expect(wiz().querySelector("[data-login-codebox]")!.textContent).toContain("HPIL-UOYJZ");
+    expect(wiz().querySelector("a[data-login-open]")!.getAttribute("href")).toBe("https://auth.openai.com/codex/device");
+    expect(wiz().textContent).toContain("Warte auf deine Bestätigung");
+    calls.length = 0;
+    (wiz().querySelector("[data-setup-skip]") as any).click();
+    await tick();
+    // Überspringen bricht die laufende Anmeldung ab
+    expect(calls.some(c => c.m === "DELETE" && c.p === "/api/setup/login/codex")).toBe(true);
+
+    // GitHub ist schon angemeldet: kein Start-Knopf, direkt weiter
+    expect(wiz().querySelector("h2")!.textContent).toContain("GitHub");
+    expect(wiz().querySelector("[data-login-start]")).toBeNull();
+    expect(wiz().textContent).toContain("alexdev");
+    (wiz().querySelector("[data-setup-next]") as any).click();
+    await tick();
+
+    // Abschluss: Übersicht, dann zur App; der Server merkt sich „fertig“
+    expect(wiz().textContent).toContain("Einrichtung abgeschlossen");
+    expect(wiz().textContent).toContain("Übersprungen");
+    calls.length = 0;
+    (wiz().querySelector("[data-setup-finish]") as any).click();
+    await tick();
+    expect(calls.some(c => c.m === "POST" && c.p === "/api/setup/done")).toBe(true);
+    expect(wiz()).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { SETUP = null; }
+});
+
+test("Einrichtungsassistent: Fehler mit Meldung und neuem Versuch; Später schließt und merkt sich das", async () => {
+  setupReset(true);
+  try {
+    const w = await boot();
+    const d = w.document;
+    await tick(100);
+    const wiz = () => d.querySelector(".setupwiz") as any;
+    (wiz().querySelector("[data-setup-next]") as any).click();
+    await tick();
+    SETUP.next.claude = { state: "failed", error: "OAuth error: Invalid code" };
+    (wiz().querySelector("[data-login-start]") as any).click();
+    await tick(120);
+    expect(wiz().querySelector("[role=alert]")!.textContent).toContain("OAuth error: Invalid code");
+    calls.length = 0;
+    (wiz().querySelector("[data-login-start]") as any).click();
+    await tick();
+    expect(calls.some(c => c.m === "POST" && c.p === "/api/setup/login/claude")).toBe(true);
+    calls.length = 0;
+    (wiz().querySelector("[data-setup-later]") as any).click();
+    await tick();
+    expect(calls.some(c => c.p === "/api/setup/done")).toBe(true);
+    expect(calls.some(c => c.m === "DELETE" && c.p === "/api/setup/login/claude")).toBe(true);
+    expect(wiz()).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { SETUP = null; }
+});
+
+test("Einrichtungsassistent erscheint nicht, wenn alles eingerichtet ist; in den Einstellungen wieder zu öffnen", async () => {
+  setupReset(false);
+  try {
+    const w = await boot();
+    const d = w.document;
+    await tick(100);
+    expect(d.querySelector(".setupwiz")).toBeNull();
+    (d.querySelector('[data-tab="settings"]') as any).click();
+    await tick(200);
+    const btn = d.querySelector("[data-setup-open]") as any;
+    expect(btn).not.toBeNull();
+    btn.click();
+    await tick(100);
+    expect(d.querySelector(".setupwiz")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { SETUP = null; }
 });

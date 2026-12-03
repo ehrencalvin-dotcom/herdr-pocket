@@ -1251,7 +1251,8 @@
     const f = v.features, a = v.avail, INST = "nicht installiert, einrichten mit install.sh";
     const row = (key, label, sub, on, can) => '<div class="row"><div class="lbl">' + label + (sub ? '<small>' + esc(sub) + '</small>' : "") + '</div><button type="button" class="switch" role="switch" data-feat="' + key + '" aria-checked="' + !!on + '" aria-label="' + esc(label) + '"' + (can ? "" : " disabled") + '></button></div>';
     const kind = (k, label, sub) => row("kind:" + k, label, a[k] ? sub : INST, f.kinds.includes(k), a[k] || f.kinds.includes(k));
-    return kind("claude", "Claude Code", "Agent mit Claude-Abo") +
+    return '<div class="row"><div class="lbl">Einrichtungsassistent<small>Konten von Claude, Codex und GitHub anmelden</small></div><button type="button" class="btn" data-setup-open>Öffnen</button></div>' +
+      kind("claude", "Claude Code", "Agent mit Claude-Abo") +
       kind("codex", "Codex", "Agent mit ChatGPT-Abo" + (v.docker ? " · Sandbox: Container" : "")) +
       kind("opencode", "Lokale KI", "opencode mit lokalem Modell") +
       (f.kinds.includes("opencode") ? '<div class="row col">' + field("fModel", "Name des lokalen Modells", f.localModel, 'placeholder="z. B. Qwen 3.5 9B" maxlength="40"') + '</div>' : "") +

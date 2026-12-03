@@ -59,6 +59,8 @@ import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable } from "./ctlclient.ts";
+import { Accounts, AccountError, ACCOUNT_PROVIDERS, type AccountProvider } from "./accounts.ts";
+import { setupSteps, setupDone, markSetupDone, shouldShow } from "./setup.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
@@ -132,6 +134,14 @@ async function runUpdateCheck() {
 }
 setTimeout(runUpdateCheck, 20_000);
 setInterval(runUpdateCheck, 30 * 60_000);
+// Einrichtungsassistent: Konten von Claude, Codex und GitHub anmelden (die CLIs laufen wie die Agents unter TOOL_ENV)
+const accounts = new Accounts({ env: TOOL_ENV, home: homedir() });
+async function setupView() {
+  const steps = setupSteps(FEATURES);
+  const acc = await Promise.all(steps.map(p => accounts.status(p)));
+  const done = setupDone(STATE_DIR);
+  return { show: shouldShow(done, acc), done, steps, accounts: acc, logins: Object.fromEntries(steps.map(p => [p, accounts.view(p)])) };
+}
 const featureView = () => ({ docker: DOCKER, features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
   try {
@@ -944,6 +954,23 @@ async function route(req: Request, url: URL): Promise<Response> {
     } catch (e: any) {
       updateBusy = false; broadcast({ type: "update", data: updateView() });
       if (e instanceof UpdateError) return fail(e.status, e.message);
+      throw e;
+    }
+  }
+  // Einrichtungsassistent: Stand der Konten, Anmeldung über die CLIs, „fertig“ merkt sich der Server
+  if (req.method === "GET" && p === "/api/setup") return json(await setupView());
+  if (req.method === "POST" && p === "/api/setup/done") { markSetupDone(STATE_DIR); return json({ ok: true }); }
+  const lm = p.match(/^\/api\/setup\/login\/([a-z]+)(\/code)?$/);
+  if (lm) {
+    const prov = lm[1] as AccountProvider;
+    if (!ACCOUNT_PROVIDERS.includes(prov)) return fail(404, "Unbekanntes Konto");
+    try {
+      if (!lm[2] && req.method === "POST") return json(await accounts.start(prov));
+      if (!lm[2] && req.method === "GET") return json(accounts.view(prov));
+      if (!lm[2] && req.method === "DELETE") { accounts.cancel(prov); return json(accounts.view(prov)); }
+      if (lm[2] && req.method === "POST") { const b = await body(); return json(await accounts.submitCode(prov, typeof b?.code === "string" ? b.code : "")); }
+    } catch (e) {
+      if (e instanceof AccountError) return fail(e.status, e.message);
       throw e;
     }
   }
