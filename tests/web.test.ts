@@ -3483,3 +3483,54 @@ test("Deutsch: Zahlen und Kosten mit Komma", async () => {
   expect(I.pl(3, "{n} Datei", "{n} Dateien")).toBe("3 Dateien");
   await w.happyDOM.abort(); w.close();
 });
+
+test("Service Worker: ohne Server eine kleine Offline-Seite, API und Vorschau bleiben unberührt", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  const h: Record<string, any> = {};
+  const self: any = { addEventListener: (t: string, f: any) => { h[t] = f; }, navigator: { language: "de-DE" }, skipWaiting() {}, clients: { claim() {} } };
+  const fetchFail = () => Promise.reject(new TypeError("offline"));
+  new Function("self", "fetch", "Response", "URL", src)(self, fetchFail, Response, URL);
+  const run = (url: string, mode = "navigate", method = "GET") => {
+    let got: any = null;
+    h.fetch({ request: { url, mode, method }, respondWith: (p: any) => { got = p; } });
+    return got;
+  };
+  const r = await run("https://x.test/");
+  expect(r.status).toBe(503);
+  const html = await r.text();
+  expect(html).toContain("Keine Verbindung");
+  expect(html).toContain("location.reload()");
+  expect(run("https://x.test/api/state")).toBeNull();
+  expect(run("https://x.test/preview/3000/")).toBeNull();
+  expect(run("https://x.test/app.js", "no-cors")).toBeNull();
+  expect(run("https://x.test/", "navigate", "POST")).toBeNull();
+});
+
+test("Login: zweimal Enter schickt nur einen Versuch", async () => {
+  const w = new Window({ url: "http://127.0.0.1/login", settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
+  const html = (await Bun.file(join(WEB, "login.html")).text()).replace(/<script[^>]*><\/script>/g, "").replace(/<link[^>]*>/g, "");
+  w.document.write(html);
+  w.localStorage.setItem("herdr-lang", "de");
+  let n = 0, release: any = null;
+  (w as any).fetch = (p: string) => {
+    if (p === "/api/auth/login") { n++; return new Promise(r => { release = () => r({ ok: false, status: 401, json: async () => ({ error: "Falsches Passwort" }) }); }); }
+    return Promise.resolve({ ok: true, json: async () => ({}) });
+  };
+  for (const f of ["lang-en.js", "i18n.js", "login.js"]) (w as any).eval(await Bun.file(join(WEB, f)).text());
+  const d = w.document;
+  (d.getElementById("pw") as any).value = "x";
+  const form = d.getElementById("pwForm")!;
+  form.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  form.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(10);
+  expect(n).toBe(1);
+  expect((d.querySelector("#pwForm button") as any).disabled).toBe(true);
+  release();
+  await tick(10);
+  expect(d.getElementById("err")!.textContent).toBe("Falsches Passwort");
+  expect((d.querySelector("#pwForm button") as any).disabled).toBe(false);
+  form.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(10);
+  expect(n).toBe(2);
+  await w.happyDOM.abort(); w.close();
+});

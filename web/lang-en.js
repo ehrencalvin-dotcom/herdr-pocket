@@ -179,6 +179,7 @@ window.I18N_EN = {
 "Beendet Claude, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf": "Stops Claude if no message arrived for this long (about 300 MB per agent). Pinned and working agents stay. They stay in the list with a dashed outline, tap to wake them",
 "Beendet den Agent, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf": "Stops the agent if no message arrived for this long (about 300 MB per agent). Pinned and working agents stay. They stay in the list with a dashed outline, tap to wake them",
 "Befehl an die Shell": "Command to the shell",
+"Befehle": "Commands",
 "Bei deinen Seiten anmelden": "Sign in to your sites",
 "Bei diesem Agent lässt sich kein Modell wählen": "This agent has no model choice",
 "Beim Einschalten lädt die App Chrome herunter (etwa 1,1 GB, auf der Platte rund 4,5 GB) und verbindet ihn mit den Agents": "Turning it on downloads Chrome (about 1.1 GB, about 4.5 GB on disk) and connects it to the agents",

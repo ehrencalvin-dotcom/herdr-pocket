@@ -480,10 +480,10 @@
     }
     if (x.t === "text") {
       // Zitieren an jeder Antwort, Vorlesen an der letzten einer Runde
-      const k = hashStr(x.v); quoteTexts[k] = x.v;
+      const k = hashStr(x.v); delete quoteTexts[k]; quoteTexts[k] = x.v; cap(quoteTexts, 600);
       let btns = '<button type="button" class="speakbtn quotebtn" data-quote="' + k + '" title="Zitieren und antworten (markierter Teil oder ganze Antwort)" aria-label="Zitieren" data-i18n>' + QUOTE_SVG + '</button>';
       if (speakable && SPEAK) {
-        speakTexts[k] = x.v;
+        delete speakTexts[k]; speakTexts[k] = x.v; cap(speakTexts, 600);
         btns = '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen" data-i18n>' + SPEAK_SVG + '</button>' + btns;
       }
       return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + '</div>';
@@ -603,6 +603,7 @@
   function autoBlockHTML(d) {
     if (d.autoBlock == null) return "";
     const end = autoEnd[d.hash] || (autoEnd[d.hash] = Date.now() + d.autoBlock * 1000);
+    cap(autoEnd, 100);
     const left = Math.max(0, Math.round((end - Date.now()) / 1000));
     const [pre, post] = T("⚠ Wird in {zeit} automatisch abgelehnt").split("{zeit}");
     return '<div class="autoblock" data-noi18n>' + esc(pre) + '<span class="cd" data-end="' + Number(end) + '">' + mmss(left) + '</span>' + esc(post || "") + '</div>';
@@ -903,6 +904,8 @@
   const SPEAK_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
   let speaking = null;
   const speakTexts = {};
+  // Merklisten für Texte am Feed: nur die jüngsten behalten (Objekte behalten die Einfügereihenfolge)
+  const cap = (o, max) => { const ks = Object.keys(o); if (ks.length > max) for (const k of ks.slice(0, ks.length - max)) delete o[k]; };
   const autoRead = store.get("autoRead", {});
   const readKey = a => a.sessionId || a.id;
   const hashStr = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return "t" + (h >>> 0).toString(36); };
@@ -2676,7 +2679,10 @@
       if (!a) return;
       const on = !a.pinned; a.pinned = on; renderList();
       const path = t.dataset.pinAgent ? "/api/agents/" + enc(t.dataset.pinAgent) + "/pin" : "/api/sessions/" + enc(t.dataset.pinSession) + "/pin";
-      API.put(path, { pinned: on }).then(refreshState).catch(err => { a.pinned = !on; renderList(); toast(err.message); });
+      const pk = t.dataset.pinAgent ? "a" + t.dataset.pinAgent : "s" + t.dataset.pinSession;
+      pinPending[pk] = on;
+      API.put(path, { pinned: on }).then(() => { delete pinPending[pk]; refreshState(); })
+        .catch(err => { delete pinPending[pk]; const b = t.dataset.pinAgent ? byId(t.dataset.pinAgent) : (S.sleeping || []).find(x => x.sessionId === t.dataset.pinSession); if (b) b.pinned = !on; renderList(); toast(err.message); });
       return;
     }
     if (t.dataset.wake) { wake(t.dataset.wake, t.closest(".card") || t); return; }
@@ -2992,7 +2998,10 @@
   // Autovervollständigung für Slash-Befehle (eingebaut, eigene, Projekt, Plugins), Liste pro Agent einmal vom Server
   const cmds = {};
   let slash = null;   // { items, i }
-  function closeSlash() { slash = null; const el = $(".slash"); if (el) el.remove(); }
+  function closeSlash() {
+    slash = null; const el = $(".slash"); if (el) el.remove();
+    const ta = $("#msg"); if (ta) { ta.setAttribute("aria-expanded", "false"); ta.removeAttribute("aria-activedescendant"); }
+  }
   function updateSlash(ta) {
     const id = state.agent, m = !state.shell && id && ta.value.match(/^\/(\S*)$/);
     if (!m) { closeSlash(); return; }
@@ -3014,8 +3023,10 @@
     // Über die ganze Eingabezeile, nicht nur so breit wie das Textfeld (am Handy sitzen Foto- und Mikrofon-Knopf daneben)
     const ta0 = $("#msg"), wrap = ta0 && (ta0.closest(".inrow") || ta0.closest(".msgwrap")); if (!wrap || !slash) return;
     let el = $(".slash");
-    if (!el) { el = document.createElement("div"); el.className = "slash"; el.setAttribute("role", "listbox"); el.addEventListener("mousedown", e => e.preventDefault()); wrap.appendChild(el); }
-    el.innerHTML = slash.items.map((c, k) => '<button type="button" role="option" class="' + (k === slash.i ? "on" : "") + '" data-slash="' + esc(c.name) + '"><b>/' + esc(c.name) + '</b>' + (c.desc ? '<small>' + esc(c.desc) + '</small>' : "") + '</button>').join("");
+    if (!el) { el = document.createElement("div"); el.className = "slash"; el.id = "slashList"; el.setAttribute("role", "listbox"); el.setAttribute("aria-label", T("Befehle")); el.setAttribute("data-noi18n", ""); el.addEventListener("mousedown", e => e.preventDefault()); wrap.appendChild(el); }
+    // Das Textfeld bleibt im Fokus; Screenreader folgen der markierten Zeile über aria-activedescendant
+    ta0.setAttribute("aria-controls", "slashList"); ta0.setAttribute("aria-expanded", "true"); ta0.setAttribute("aria-activedescendant", "slash" + slash.i);
+    el.innerHTML = slash.items.map((c, k) => '<button type="button" role="option" id="slash' + k + '" tabindex="-1" aria-selected="' + (k === slash.i) + '" class="' + (k === slash.i ? "on" : "") + '" data-slash="' + esc(c.name) + '"><b>/' + esc(c.name) + '</b>' + (c.desc ? '<small>' + esc(c.desc) + '</small>' : "") + '</button>').join("");
     const on = el.querySelector(".on"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest" });
   }
   function pickSlash(name) {
@@ -3125,8 +3136,14 @@
 
   // Live-Daten
   function refreshState() { API.get("/api/state").then(onState).catch(() => {}); }
+  // Anheften läuft noch beim Server: ein älterer Stand dazwischen soll den Knopf nicht kurz zurückschalten
+  const pinPending = {};
   function onState(next) {
     const prev = S;
+    for (const k in pinPending) {
+      const a = k[0] === "a" ? (next.agents || []).find(x => x.id === k.slice(1)) : (next.sleeping || []).find(x => x.sessionId === k.slice(1));
+      if (a) a.pinned = pinPending[k];
+    }
     S = next; loaded = true;
     if (prev.agents.length) autoSpeak(prev);
     noteDialogs();
@@ -3288,8 +3305,6 @@
   if (isDesk()) app.dataset.mview = "main";
   markTabs(); renderAll(); pollScreen();
 })();
-// iOS Safari ignoriert user-scalable=no teilweise: Pinch-Gesten zusätzlich abfangen
-["gesturestart", "gesturechange", "gestureend"].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
 // iOS schiebt die Seite beim Öffnen der Tastatur nach oben und lässt sie dort stehen: immer zurück auf 0
 (() => {
   const typing = () => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
