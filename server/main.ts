@@ -179,8 +179,8 @@ const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
     const smtp = loadSmtp(STATE_DIR);
     if (smtp && smtpReady()) {
       const en = L() === "en";
-      const text = (r.ok ? "" : tr("Der Auftrag ist fehlgeschlagen.", L()) + "\n\n") + (r.text || r.error || tr("(keine Ausgabe)", L())) + "\n\n-- \nherdr, " + (en ? "job “" : "Auftrag „") + j.name + "“, " + new Date(r.at).toLocaleString(en ? "en-US" : "de-DE");
-      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : tr("Fehlgeschlagen: ", L())) + j.name, text);
+      const text = (r.ok ? "" : tr("Der Auftrag ist fehlgeschlagen.", L()) + "\n\n") + (r.text || r.error || tr("(keine Ausgabe)", L())) + "\n\n-- \n" + appName() + ", " + (en ? "job “" : "Auftrag „") + j.name + "“, " + new Date(r.at).toLocaleString(en ? "en-US" : "de-DE");
+      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : tr("Fehlgeschlagen: ", L())) + j.name, text, undefined, appName());
       done.push("mail");
     }
   }
@@ -215,6 +215,8 @@ const activity = new Activity();
 let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
 // Sprache für Push-Nachrichten und Mails: die zuletzt in der App gewählte
 const L = () => settings.lang || "en";
+// Name der App (Einstellungen), auch Absendername von Mails
+const appName = () => settings.name || "herdr";
 setAppLang(L());
 if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
@@ -878,7 +880,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && p === "/api/settings/mail/test") {
     const s = loadSmtp(STATE_DIR); if (!s) return fail(409, "Kein Mailserver eingerichtet");
     const to = String((await body()).to || s.from).trim();
-    try { await sendMail(s, smtpPass(STATE_DIR), [to], tr("herdr: Testmail", L()), tr("Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken.", L())); return json({ ok: true, to }); }
+    try { await sendMail(s, smtpPass(STATE_DIR), [to], appName() + ": " + tr("Testmail", L()), tr("Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken.", L()).replace("herdr", appName()), undefined, appName()); return json({ ok: true, to }); }
     catch (e: any) { return fail(e instanceof MailError ? e.status : 424, String(e?.message || e).slice(0, 300)); }
   }
   // Zustand sichern und umziehen: Export als JSON (Geheimnisse nur verschlüsselt), Import mit Vorschau, danach Neustart
