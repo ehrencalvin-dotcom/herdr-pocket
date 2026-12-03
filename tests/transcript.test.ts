@@ -203,3 +203,20 @@ test("readSlim: große Bilder und api-request-blob verdrängen den Verlauf nicht
   const t2 = await readSlim(f, 20_000);
   expect(parseTranscript(t2).feed.filter(x => x.t === "user").map((x: any) => x.v)).toEqual(["Erste Frage", "Zweite Frage"]);
 });
+
+test("!-Befehl aus dem Terminal wird ein bash-Eintrag mit Zeit und Ausgabe", () => {
+  const L = (o: any) => JSON.stringify(o);
+  const t = [
+    L({ type: "user", timestamp: "2026-12-02T22:47:17.843Z", message: { role: "user", content: "<bash-input> ping -c 1 192.168.30.1</bash-input>" } }),
+    L({ type: "user", timestamp: "2026-12-02T22:47:19.960Z", message: { role: "user", content: "<bash-stdout>PING ok\n1 received\nTo x\n   a..b  main -&gt; main</bash-stdout><bash-stderr>warn &amp; mehr</bash-stderr>" } }),
+    L({ type: "user", timestamp: "2026-12-02T22:48:00.000Z", message: { role: "user", content: "<bash-input>true</bash-input>" } }),
+    L({ type: "user", timestamp: "2026-12-02T22:48:01.000Z", message: { role: "user", content: "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>" } }),
+    L({ type: "user", timestamp: "2026-12-02T22:49:00.000Z", message: { role: "user", content: "<bash-input>sleep 60</bash-input>" } }),
+  ].join("\n");
+  const f = parseTranscript(t).feed as any[];
+  expect(f.map(x => x.t)).toEqual(["bash", "bash", "bash"]);
+  expect(f[0]).toEqual({ t: "bash", cmd: "ping -c 1 192.168.30.1", at: Date.parse("2026-12-02T22:47:17.843Z"), out: "PING ok\n1 received\nTo x\n   a..b  main -> main", err: "warn & mehr" });
+  expect(f[1].out).toBe("");
+  expect(f[1].err).toBeUndefined();
+  expect(f[2].out).toBeUndefined();
+});

@@ -8,7 +8,8 @@ export type FeedItem =
   | { t: "compact"; trigger: string; v: string }
   | { t: "text"; v: string }
   | { t: "tool"; k: string; a: string; s: "ok" | "run" | "err" }
-  | { t: "diff"; f: string; add: number; del: number; lines: string[]; more?: number };
+  | { t: "diff"; f: string; add: number; del: number; lines: string[]; more?: number }
+  | { t: "bash"; cmd: string; at: number; out?: string; err?: string; more?: number };
 export type PlanStep = [string, "done" | "run" | "todo"];
 export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; cfgAt: number; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null; dropped: { id: string; at: number; reason: string } | null };
 
@@ -60,6 +61,10 @@ function compactText(s: string): string {
     .replace(/\n*If you need specific details from before compaction[\s\S]*$/, "")
     .trim();
 }
+// "!"-Befehle aus dem Terminal: <bash-input> und danach <bash-stdout>/<bash-stderr> (HTML-maskiert)
+const MAX_BASH_LINES = 200;
+const unesc = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+const tagText = (s: string, tag: string) => { const m = new RegExp("<" + tag + ">([\\s\\S]*?)</" + tag + ">").exec(s); return m ? unesc(m[1]).replace(/\s+$/, "") : ""; };
 const isInternal = (s: string) => /^\s*<(system-reminder|command-|local-command|task-notification|bash-)/.test(s);
 
 // "Fable 5.2" -> "claude-fable-5-2"; volle IDs bleiben
@@ -210,6 +215,22 @@ export function parseTranscript(text: string): SessionInfo {
         continue;
       }
       const t = userText(content);
+      if (t && /^\s*<bash-input>/.test(t)) {
+        feed.push({ t: "bash", cmd: tagText(t, "bash-input").trim(), at: Date.parse(o.timestamp) || 0 });
+        dropped = null;
+        continue;
+      }
+      if (t && /^\s*<bash-(stdout|stderr)>/.test(t)) {
+        const b = [...feed].reverse().find(x => x.t === "bash") as Extract<FeedItem, { t: "bash" }> | undefined;
+        if (b && b.out === undefined) {
+          const lines = tagText(t, "bash-stdout").split("\n");
+          b.out = lines.slice(-MAX_BASH_LINES).join("\n");
+          if (lines.length > MAX_BASH_LINES) b.more = lines.length - MAX_BASH_LINES;
+          const err = tagText(t, "bash-stderr");
+          if (err) b.err = err.split("\n").slice(-MAX_BASH_LINES).join("\n");
+        }
+        continue;
+      }
       if (t && t.trim() && !isInternal(t)) { feed.push({ t: "user", v: t }); dropped = null; }
     }
   }

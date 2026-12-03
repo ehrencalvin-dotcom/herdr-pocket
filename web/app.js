@@ -365,6 +365,15 @@
   // Feed
   function itemHTML(x, speakable) {
     if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + '</div>';
+    if (x.t === "bash") {
+      const tm = x.at ? new Date(x.at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "";
+      const out = [x.out || "", x.err || ""].filter(Boolean).join("\n"), n = out ? out.split("\n").length : 0;
+      const body = x.out === undefined ? '<div class="bash-run">läuft …</div>'
+        : !out ? '<div class="bash-run">keine Ausgabe</div>'
+        : '<details class="bash-out"' + (n <= 8 ? " open" : "") + '><summary>Ausgabe, ' + n + (n === 1 ? " Zeile" : " Zeilen") + (x.more ? ", " + x.more + " ältere ausgeblendet" : "") + '</summary>' +
+          (x.out ? '<pre>' + esc(x.out) + '</pre>' : "") + (x.err ? '<pre class="err">' + esc(x.err) + '</pre>' : "") + '</details>';
+      return '<div class="msg-bash"><div class="bash-cmd"><code>' + esc(x.cmd.startsWith("!") ? x.cmd : "! " + x.cmd) + '</code>' + (tm ? '<small>' + tm + '</small>' : "") + '</div>' + body + '</div>';
+    }
     if (x.t === "text" && speakable && SPEAK) {
       const k = hashStr(x.v); speakTexts[k] = x.v;
       return '<div class="msg-text">' + mdText(x.v) + '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen">' + SPEAK_SVG + '</button></div>';
@@ -540,6 +549,18 @@
       '<p>Bereit. Schreib die erste Nachricht, dann legt Claude los.</p>' +
       '<small class="wver">Claude Code ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
   }
+  // Schnellantwort: endet die letzte Antwort mit einer Ja/Nein-Frage ("Soll ich …?"), Knöpfe Ja und Nein darunter
+  const YESNO = /^(soll|sollen|möchtest|willst|darf|dürfen|kann|können|passt|ist|sind|machen|mache|nehme|nehmen|lege|legen|starte|starten|baue|bauen|räume|übernehme|wollen|magst|hast|habe|gibt|klingt)\b/i;
+  function quickQuestion(v) {
+    const lines = String(v || "").trim().split("\n").map(l => l.trim()).filter(Boolean);
+    const last = (lines[lines.length - 1] || "").replace(/[*_`]/g, "");
+    if (!/\?$/.test(last) || last.length > 240) return null;
+    const q = last.split(/(?<=[.!:])\s+/).pop();
+    return YESNO.test(q) ? q : null;
+  }
+  function quickHTML(q) {
+    return '<div class="quick" title="' + esc(q) + '"><button type="button" class="btn primary" data-quick="Ja">Ja</button><button type="button" class="btn" data-quick="Nein">Nein</button></div>';
+  }
   function feedHTML(a) {
     const F = feeds[a.id];
     if (!F) return '<div class="loading">Lade Verlauf …</div>';
@@ -561,6 +582,10 @@
     // Die letzte Gruppe gehört zur laufenden Runde, auch wenn gerade kein Werkzeug läuft (Claude denkt zwischen zwei Schritten)
     flush(a.status === "working" && F.feed.length && (F.feed[F.feed.length - 1].t === "tool" || F.feed[F.feed.length - 1].t === "diff"));
     if (a.status === "working") h += thinkingHTML(a, F);
+    const lastIt = F.feed[F.feed.length - 1];
+    if (lastIt && lastIt.t === "text" && a.status !== "working" && a.status !== "blocked" && !(F.pending || []).length && !(a.queue || []).length) {
+      const q = quickQuestion(lastIt.v); if (q) h += quickHTML(q);
+    }
     // Während der Arbeit geschickt: Claude Code hat sie eingereiht und nimmt sie nach dem laufenden Schritt auf
     (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small>wartet, Claude liest sie nach dem laufenden Schritt</small></div>'; });
     if (a.status === "blocked" && a.dialog) h += dialogHTML(a.dialog);
@@ -2045,6 +2070,15 @@
       }
       if (key === "1" && !(opt && /^Chat/i.test(opt.label))) tipOpen[id] = true;
       act(() => API.post("/api/agents/" + enc(id) + "/tip", { key })).then(() => { setTimeout(() => loadFeed(id), 700); setTimeout(() => loadFeed(id), 2000); }).catch(() => {});
+      return;
+    }
+    if (t.dataset.quick) {
+      const id = state.agent, v = t.dataset.quick; if (!id || t.disabled) return;
+      t.closest(".quick").querySelectorAll("button").forEach(b => { b.disabled = true; });
+      t.textContent = "Sende …";
+      act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: v }), "Gesendet: " + v)
+        .then(() => { setTimeout(() => loadFeed(id), 700); })
+        .catch(() => { renderMain(); });
       return;
     }
     if (t.dataset.runline) {

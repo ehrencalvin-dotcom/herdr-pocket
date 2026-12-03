@@ -160,6 +160,15 @@ svg { display: block; }
 .perm .opts.multi button kbd { font-size: 16px; padding: 0 4px; background: none; }
 .perm .opts.multi button.on kbd { color: var(--accent); }
 .perm.ask-q .opts button.primary { justify-content: center; text-align: center; font-weight: 600; background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.msg-bash { align-self: flex-end; max-width: 85%; min-width: 0; border: 1px solid var(--line); border-radius: 16px 16px 4px 16px; background: var(--surface-2); overflow: hidden; }
+.msg-bash .bash-cmd { display: flex; align-items: baseline; gap: 10px; padding: 8px 12px; }
+.msg-bash .bash-cmd code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; white-space: pre-wrap; word-break: break-all; }
+.msg-bash .bash-cmd small { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.msg-bash .bash-run { padding: 0 12px 8px; color: var(--muted); font-size: 13px; }
+.msg-bash .bash-out { border-top: 1px solid var(--line); }
+.msg-bash .bash-out summary { padding: 6px 12px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.msg-bash .bash-out pre { margin: 0; padding: 0 12px 10px; font-size: 12px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
+.msg-bash .bash-out pre.err { color: #d14343; }
 .msg-user.pending { opacity: 0.6; outline: 1px dashed currentColor; outline-offset: -1px; }
 .msg-user.pending small { display: block; margin-top: 4px; font-size: 12px; opacity: 0.85; }
 .thinking { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--working); font-size: 14px; font-weight: 500; }
@@ -849,3 +858,7 @@ input, textarea, select { font-size: 16px !important; }
 .row.tgrow .lbl { flex: 1 1 220px; }
 .row.tgrow .btnrow .btn { padding: 6px 10px; font-size: 13.5px; }
 .tgdef { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: var(--accent-fg, #fff); font-size: 11.5px; vertical-align: 1px; }
+
+/* Schnellantwort unter einer Ja/Nein-Frage */
+.feed .quick { align-self: flex-end; display: flex; gap: 8px; }
+.feed .quick .btn { min-width: 72px; }

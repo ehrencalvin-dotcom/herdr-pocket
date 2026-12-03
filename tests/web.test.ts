@@ -75,6 +75,8 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
       if (u.pathname.endsWith("/commands") && manyCmds) return J({ commands: Array.from({ length: 20 }, (_, i) => ({ name: "cmd" + i, desc: "" })) });
       if (u.pathname.endsWith("/commands")) return J({ commands: [{ name: "clear", desc: "Leeren" }, { name: "compact", desc: "Zusammenfassen" }, { name: "commit-commands:commit", desc: "Commit" }, { name: "mcp", desc: "MCP" }] });
+      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null });
+      if (u.pathname.endsWith("/feed") && withBash) return J({ feed: [{ t: "text", v: "Bitte so:\n```\n! ping -c 1 gw\n```" }, { t: "bash", cmd: "ping -c 1 gw", at: Date.parse("2026-12-02T22:47:17Z"), out: "PING gw\n1 received", err: "warn <x>" }, { t: "bash", cmd: "sleep 9", at: Date.parse("2026-12-02T22:50:00Z") }, { t: "text", v: "Ok" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/feed") && withHist) return J({ feed: [{ t: "user", v: "erste" }, { t: "text", v: "Antwort" }, { t: "user", v: "zweite\nmit Zeile" }, { t: "user", v: "dritte" }], screen: null, dialog: null, tip: null, auth: null, panel: null });
       if (u.pathname.endsWith("/feed") && withSpinner) return J({ feed: [{ t: "user", v: "a" }, { t: "tool", k: "Bash", a: "x", s: "ok" }, { t: "tool", k: "Bash", a: "y", s: "ok" }, { t: "user", v: "b" }, { t: "tool", k: "Bash", a: "z", s: "ok" }, { t: "tool", k: "Read", a: "q", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: { secs: 647, tokens: "11.2k", note: "thinking" }, pending: ["Und das <hier> bitte auch"] });
       if (u.pathname.endsWith("/feed") && withPanel) return J({ feed: [{ t: "user", v: "Hallo" }], screen: null, dialog: null, tip: null, auth: null, panel: { text: "Manage MCP servers\n❯ 1. higgsfield", footer: "↑↓ to navigate · Enter to confirm · Esc to cancel" } });
@@ -128,6 +130,8 @@ let withAuth = false;
 let withPanel = false;
 let withSpinner = false;
 let withHist = false;
+let withBash = false;
+let quickFeed: any[] | null = null;
 let manyCmds = false;
 let blockSend = false;
 let tipNow: any = null;
@@ -2111,4 +2115,58 @@ test("Gespräch: Reinreden in die Begrüßung stoppt die Wiedergabe und hört zu
   expect(d.querySelector(".tline.ai.cut")).not.toBeNull();
   (d.querySelector(".talk [data-talk-close]") as any).click();
   await w.happyDOM.abort(); w.close();
+});
+
+test("!-Befehle stehen im Chat an ihrer Stelle: rechts, mit Uhrzeit, Ausgabe aufklappbar, laufende ohne Ausgabe", async () => {
+  withBash = true;
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const order = [...d.querySelectorAll(".feed .msg-text, .feed .msg-bash")].map(e => e.className.split(" ")[0]);
+    expect(order).toEqual(["msg-text", "msg-bash", "msg-bash", "msg-text"]);
+    const [b1, b2] = [...d.querySelectorAll(".feed .msg-bash")];
+    expect(b1.querySelector(".bash-cmd code")!.textContent).toBe("! ping -c 1 gw");
+    expect(b1.querySelector(".bash-cmd small")!.textContent).toMatch(/^\d\d:\d\d$/);
+    expect(b1.querySelector("details.bash-out")!.hasAttribute("open")).toBe(true);
+    expect(b1.querySelector("pre")!.textContent).toBe("PING gw\n1 received");
+    expect(b1.querySelector("pre.err")!.innerHTML).toBe("warn &lt;x&gt;");
+    expect(b1.querySelector("summary")!.textContent).toBe("Ausgabe, 3 Zeilen");
+    expect(b2.querySelector(".bash-run")!.textContent).toBe("läuft …");
+    await w.happyDOM.abort(); w.close();
+  } finally { withBash = false; }
+});
+
+test("Ja/Nein-Frage am Ende der Antwort bekommt Knöpfe, die als Nachricht senden", async () => {
+  const ag = STATE.agents[1] as any, was = ag.status;
+  ag.status = "idle";
+  try {
+    const open = async (feed: any[]) => {
+      quickFeed = feed;
+      const w = await boot();
+      (w.document.querySelector('[data-agent="w1:p2"]') as any).click();
+      await new Promise(r => setTimeout(r, 100));
+      return w;
+    };
+    let w = await open([{ t: "user", v: "mach" }, { t: "text", v: "Fertig, Tests grün.\n\nNoch nicht committet. **Soll ich committen und pushen?**" }]);
+    const btns = [...w.document.querySelectorAll(".feed .quick button")] as any[];
+    expect(btns.map(b => b.textContent)).toEqual(["Ja", "Nein"]);
+    calls.length = 0;
+    btns[0].click();
+    await new Promise(r => setTimeout(r, 50));
+    expect(calls.find(c => c.p.endsWith("/prompt"))!.body).toEqual({ text: "Ja" });
+    expect(btns[1].disabled).toBe(true);
+    await w.happyDOM.abort(); w.close();
+    // keine Ja/Nein-Frage, Frage mitten im Text, oder schon beantwortet: keine Knöpfe
+    for (const f of [
+      [{ t: "text", v: "Welche Farbe hättest du gern?" }],
+      [{ t: "text", v: "Soll ich das machen?\n\nIch mache es einfach." }],
+      [{ t: "text", v: "Soll ich?" }, { t: "user", v: "Ja" }],
+    ]) {
+      w = await open(f);
+      expect(w.document.querySelector(".feed .quick")).toBeNull();
+      await w.happyDOM.abort(); w.close();
+    }
+  } finally { ag.status = was; quickFeed = null; }
 });
