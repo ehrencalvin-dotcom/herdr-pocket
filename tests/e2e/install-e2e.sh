@@ -7,6 +7,9 @@
 #
 # Nur auf einem Wegwerf-Rechner ausführen: installiert Pakete, Docker-Container, Firewall-Regeln und Benutzerdienste.
 # Optional: CLAUDE_CODE_OAUTH_TOKEN (aus "claude setup-token") testet zusätzlich einen echten Claude-Agent.
+# Varianten (CI-Matrix):
+#   E2E_OHNE="AG_CODEX BROWSER ..."  diese Bausteine abwählen und prüfen, dass sie fehlen (sonst alle an)
+#   E2E_LOGIN=passwort                Anmeldung mit Passwort statt ohne (Zugang per VPN)
 set -euo pipefail
 [ "${CI:-}" = true ] || [ "${HERDR_POCKET_E2E:-}" = 1 ] || { echo "Nur im CI oder mit HERDR_POCKET_E2E=1 (Wegwerf-Rechner)"; exit 2; }
 
@@ -28,6 +31,13 @@ wait_for() { # wait_for SEKUNDEN befehl...
   for _ in $(seq 1 "$t"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; return 1
 }
 health() { curl -fsS -m 3 "$BASE/api/health"; }
+OHNE=" ${E2E_OHNE:-} "
+# on X: Baustein gewählt? (Browser gibt es nur auf x86_64)
+on() { case "$OHNE" in *" $1 "*) return 1 ;; esac; [ "$1" != BROWSER ] || [ "$(uname -m)" = x86_64 ]; }
+jn() { if on "$1"; then echo j; else echo n; fi; }
+tf() { if on "$1"; then echo true; else echo false; fi; }
+VOLL=0; [ -z "${E2E_OHNE:-}" ] && [ "$(uname -m)" = x86_64 ] && VOLL=1
+echo "Variante: ${E2E_OHNE:-alle Bausteine}, Anmeldung ${E2E_LOGIN:-keine}, $(uname -m), $(. /etc/os-release && echo "$PRETTY_NAME")"
 export BASE; export -f api
 dump_logs() {
   section "Protokolle"
@@ -48,32 +58,50 @@ jq --arg d "$HOME/projekte/e2e" '.hasCompletedOnboarding = true | .projects[$d].
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then systemctl --user set-environment CLAUDE_CODE_OAUTH_TOKEN="$CLAUDE_CODE_OAUTH_TOKEN"; echo "  Claude-Token für die Agents gesetzt"; fi
 cat > "$STATE/install.conf" <<EOF
 AG_CLAUDE=j
-AG_CODEX=j
-AG_OPENCODE=j
+AG_CODEX=$(jn AG_CODEX)
+AG_OPENCODE=$(jn AG_OPENCODE)
 LOCAL_MODEL='Testmodell 1B'
 ACCESS=vpn
+LOGIN=${E2E_LOGIN:-keine}
 PORT=$PORT
 PROJECTS=~/projekte
 HOST=127.0.0.1
 ORIGIN=$BASE
-BROWSER=j
-VOICE=j
-TELEGRAM=j
-MAIL=j
-ANSWERS=j
-TIPS=j
-AGENT_TIPS=j
-USAGE=j
-GH=j
-SEARCH=j
-FIREWALL=j
+BROWSER=$(jn BROWSER)
+VOICE=$(jn VOICE)
+TELEGRAM=$(jn TELEGRAM)
+MAIL=$(jn MAIL)
+ANSWERS=$(jn ANSWERS)
+TIPS=$(jn TIPS)
+AGENT_TIPS=$(jn AGENT_TIPS)
+USAGE=$(jn USAGE)
+GH=$(jn GH)
+SEARCH=$(jn SEARCH)
+FIREWALL=$(jn FIREWALL)
 FW_FROM=127.0.0.1
 EOF
-echo "  Antworten: alle Bausteine an"
+echo "  Antworten geschrieben"
+[ "${E2E_LOGIN:-}" = passwort ] && export APP_PW_NEW=e2e-passwort-123
 
 section "Installation (alle Bausteine)"
 GROQ_NEW=gsk_e2e_dummy bash "$APP/install.sh" --yes
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
+
+if [ "${E2E_LOGIN:-}" = passwort ]; then
+  section "Prüfen: Anmeldung mit Passwort"
+  check "App antwortet" wait_for 30 health
+  check "Unit mit eigener Anmeldung" grep -q HERDR_APP_AUTH=local "$HOME/.config/systemd/user/$UNIT"
+  check "auth.json nur für den Dienst lesbar" sh -c "[ \$(stat -c %a '$STATE/auth.json') = 600 ]"
+  check "ohne Anmeldung: Startseite leitet auf /login" sh -c "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' $BASE/ | grep -q '^302 .*/login'"
+  check "ohne Anmeldung: API gesperrt" sh -c "[ \$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Herdr-App: 1' $BASE/api/state) = 401 ]"
+  check "falsches Passwort abgelehnt" sh -c "! api POST /api/auth/login '{\"password\":\"falsch-falsch\"}'"
+  JAR="$HOME/.e2e-cookies"
+  check "Anmeldung mit Passwort" curl -fsS -m 10 -c "$JAR" -X POST -H "Origin: $BASE" -H "X-Herdr-App: 1" -H "Content-Type: application/json" -d '{"password":"e2e-passwort-123"}' "$BASE/api/auth/login"
+  # ab hier schickt jeder curl-Aufruf das Sitzungs-Cookie mit
+  printf 'cookie = "%s"\n' "$JAR" > "$HOME/.curlrc"
+  check "mit Anmeldung: API offen" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.agents'"
+  check "Sicherheitsstand: Passwort, kein zweiter Faktor" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/auth/security | jq -e '.configured and (.totp | not)'"
+fi
 
 section "Prüfen: Grundlagen und Agents"
 check "herdr.service läuft" systemctl --user is-active herdr.service
@@ -81,54 +109,79 @@ check "$UNIT läuft" systemctl --user is-active "$UNIT"
 check "App antwortet" wait_for 30 health
 check "herdr verbunden" wait_for 30 sh -c "curl -fsS $BASE/api/health | jq -e '.herdr == true'"
 check "Startseite wird ausgeliefert" curl -fsS -m 5 "$BASE/"
-for c in herdr claude codex opencode bun gh rg jq; do check "$c installiert" command -v "$c"; done
+for c in herdr claude bun jq; do check "$c installiert" command -v "$c"; done
+on AG_CODEX && check "codex installiert" command -v codex
+on AG_OPENCODE && check "opencode installiert" command -v opencode
+on GH && check "gh installiert" command -v gh
+on SEARCH && check "rg installiert" command -v rg
 check "herdr-Integration claude" sh -c "herdr integration status 2>&1 | grep -E '^claude: current'"
-check "herdr-Integration codex" sh -c "herdr integration status 2>&1 | grep -E '^codex: current'"
+on AG_CODEX && check "herdr-Integration codex" sh -c "herdr integration status 2>&1 | grep -E '^codex: current'"
 
 section "Prüfen: Bausteine"
 F="$STATE/features.json"
-check "features.json: alle Agents" jq -e '.kinds == ["claude","codex","opencode"]' "$F"
-check "features.json: Modellname" jq -e '.localModel == "Testmodell 1B"' "$F"
-check "features.json: Telegram, Mail, Suche, gh, Browser, Tipps an" jq -e '.telegram and .mail and .search and .gh and .browser and .agentTips' "$F"
+KINDS='["claude"'; on AG_CODEX && KINDS+=',"codex"'; on AG_OPENCODE && KINDS+=',"opencode"'; KINDS+=']'
+check "features.json: Agents $KINDS" jq -e --argjson k "$KINDS" '.kinds == $k' "$F"
+on AG_OPENCODE && check "features.json: Modellname" jq -e '.localModel == "Testmodell 1B"' "$F"
+check "features.json: Telegram, Mail, Suche, gh, Browser, Tipps wie gewählt" jq -e \
+  ".telegram == $(tf TELEGRAM) and .mail == $(tf MAIL) and .search == $(tf SEARCH) and .gh == $(tf GH) and .browser == $(tf BROWSER) and .agentTips == $(tf AGENT_TIPS)" "$F"
 check "features.json Rechte 600" sh -c "[ \$(stat -c %a '$F') = 600 ]"
-check "Zustand per API: Bausteine" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.features.kinds | length == 3'"
-check "Antwortknöpfe-Regel in CLAUDE.md" grep -q '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md"
-check "Browser-Regel in CLAUDE.md" grep -q '<!-- herdr-pocket:browser:start -->' "$HOME/.claude/CLAUDE.md"
-for f in "$HOME/.codex/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"; do
-  check "Antwortknöpfe-Regel in $f" grep -q '<!-- herdr-pocket:antworten:start -->' "$f"
-  check "Browser-Regel in $f" grep -q '<!-- herdr-pocket:browser:start -->' "$f"
+check "Zustand per API: Bausteine" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.features.kinds == $KINDS'"
+# hat: Regel vorhanden, wenn der Baustein gewählt ist, sonst nicht
+hat() {
+  local name=$1 x=$2 pat=$3 f=$4
+  if on "$x"; then check "$name in $f" grep -q "$pat" "$f"; else check "$name nicht in $f" sh -c "! grep -q '$pat' '$f' 2>/dev/null"; fi
+}
+hat "Antwortknöpfe-Regel" ANSWERS '<!-- herdr-pocket:antworten:start -->' "$HOME/.claude/CLAUDE.md"
+hat "Browser-Regel" BROWSER '<!-- herdr-pocket:browser:start -->' "$HOME/.claude/CLAUDE.md"
+for x in AG_CODEX AG_OPENCODE; do
+  f="$HOME/.codex/AGENTS.md"; [ $x = AG_OPENCODE ] && f="$HOME/.config/opencode/AGENTS.md"
+  on $x || continue
+  hat "Antwortknöpfe-Regel" ANSWERS '<!-- herdr-pocket:antworten:start -->' "$f"
+  hat "Browser-Regel" BROWSER '<!-- herdr-pocket:browser:start -->' "$f"
 done
-check "Tipps-Plugin eingeschaltet" jq -e '.enabledPlugins["cc-plugin-you-should-know@builtin"] == true' "$HOME/.claude/settings.json"
-check "Statuszeile eingetragen" jq -e '.statusLine.command | test("usage-statusline.sh")' "$HOME/.claude/settings.json"
-check "Groq-Key gespeichert (600)" sh -c "[ \$(stat -c %a '$STATE/groq.key') = 600 ]"
-check "Unit nutzt den Groq-Key" grep -q HERDR_APP_GROQ_KEY_FILE "$HOME/.config/systemd/user/$UNIT"
-check "Firewall-Tabelle aktiv" sudo nft list table inet herdr_pocket
-check "Chrome-Container läuft" sh -c "sudo docker ps --format '{{.Names}}' | grep -qx browser"
-check "Browser über die App erreichbar" wait_for 240 curl -fsS -m 5 "$BASE/api/health/browser"
-check "DevTools-Port nur lokal" sh -c "sudo docker port browser | grep -v '127.0.0.1' | wc -l | grep -qx 0"
-check "MCP-Server browser in Claude Code" sh -c "claude mcp get browser 2>&1 | grep -q '@playwright/mcp'"
-check "MCP-Server browser in Codex" sh -c "codex mcp list 2>&1 | grep -E '^browser +npx'"
-check "MCP-Server browser in opencode" jq -e '.mcp.browser.command | index("--cdp-endpoint")' "$HOME/.config/opencode/opencode.json"
-check "Einstellungen Funktionen per API" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/settings/features | jq -e '.answers.state == \"an\" and .usage == \"an\" and .tips and .avail.browser'"
+if on TIPS; then check "Tipps-Plugin eingeschaltet" jq -e '.enabledPlugins["cc-plugin-you-should-know@builtin"] == true' "$HOME/.claude/settings.json"
+else check "Tipps-Plugin nicht eingeschaltet" jq -e '.enabledPlugins["cc-plugin-you-should-know@builtin"] != true' "$HOME/.claude/settings.json"; fi
+if on USAGE; then check "Statuszeile eingetragen" jq -e '.statusLine.command | test("usage-statusline.sh")' "$HOME/.claude/settings.json"
+else check "keine Statuszeile" jq -e '.statusLine == null' "$HOME/.claude/settings.json"; fi
+if on VOICE; then
+  check "Groq-Key gespeichert (600)" sh -c "[ \$(stat -c %a '$STATE/groq.key') = 600 ]"
+  check "Unit nutzt den Groq-Key" grep -q HERDR_APP_GROQ_KEY_FILE "$HOME/.config/systemd/user/$UNIT"
+else check "Unit ohne Groq-Key" sh -c "! grep -q HERDR_APP_GROQ_KEY_FILE '$HOME/.config/systemd/user/$UNIT'"; fi
+if on FIREWALL; then check "Firewall-Tabelle aktiv" sudo nft list table inet herdr_pocket
+else check "keine Firewall-Tabelle" sh -c "! sudo nft list table inet herdr_pocket"; fi
+if on BROWSER; then
+  check "Chrome-Container läuft" sh -c "sudo docker ps --format '{{.Names}}' | grep -qx browser"
+  check "Browser über die App erreichbar" wait_for 240 curl -fsS -m 5 "$BASE/api/health/browser"
+  check "DevTools-Port nur lokal" sh -c "sudo docker port browser | grep -v '127.0.0.1' | wc -l | grep -qx 0"
+  check "MCP-Server browser in Claude Code" sh -c "claude mcp get browser 2>&1 | grep -q '@playwright/mcp'"
+  on AG_CODEX && check "MCP-Server browser in Codex" sh -c "codex mcp list 2>&1 | grep -E '^browser +npx'"
+  on AG_OPENCODE && check "MCP-Server browser in opencode" jq -e '.mcp.browser.command | index("--cdp-endpoint")' "$HOME/.config/opencode/opencode.json"
+else
+  check "kein Chrome-Container" sh -c "! sudo docker ps --format '{{.Names}}' 2>/dev/null | grep -qx browser"
+  check "kein MCP-Server browser in Claude Code" sh -c "! claude mcp get browser >/dev/null 2>&1"
+fi
+AN() { if on "$1"; then echo '"an"'; else echo '"aus"'; fi; }
+check "Einstellungen Funktionen per API" sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/settings/features | jq -e '.answers.state == $(AN ANSWERS) and .usage == $(AN USAGE) and .tips == $(tf TIPS) and .avail.browser == $(tf BROWSER)'"
 
 section "Prüfen: Shell-Agent über die App"
 P=$(api POST /api/agents '{"project":"e2e","shell":true,"newSpace":"e2e"}' | jq -r .pane || true)
 check "Shell gestartet ($P)" test -n "$P" -a "$P" != null
 check "Shell im Zustand sichtbar" wait_for 20 sh -c "curl -fsS -H 'X-Herdr-App: 1' $BASE/api/state | jq -e '.shells | map(.cwd) | index(\"$HOME/projekte/e2e\") != null'"
 
-if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ $VOLL = 1 ]; then
   section "Prüfen: echter Claude-Agent"
   A=$(api POST /api/agents '{"project":"e2e","prompt":"Antworte nur mit dem Wort E2E-OK und nichts sonst.","model":"haiku","mode":"default"}' | jq -r .pane || true)
   check "Claude gestartet ($A)" test -n "$A" -a "$A" != null
   check "Antwort im Chat" wait_for 240 sh -c "curl -fsS -H 'X-Herdr-App: 1' '$BASE/api/agents/$(printf %s "$A" | jq -sRr @uri)/feed' | jq -e '[.feed[] | select(.t == \"text\") | .v] | any(test(\"E2E-OK\"))'"
 else
-  echo "  übersprungen: kein CLAUDE_CODE_OAUTH_TOKEN"
+  echo "  übersprungen: kein CLAUDE_CODE_OAUTH_TOKEN oder nicht die volle Variante"
 fi
 
 section "Wiederholung ohne Änderung (idempotent)"
 IDEM_FILES=("$HOME/.config/systemd/user/$UNIT" "$F" "$HOME/.claude/CLAUDE.md" "$HOME/.claude/settings.json" "$STATE/install.conf"
   "$HOME/.codex/AGENTS.md" "$HOME/.codex/config.toml" "$HOME/.config/opencode/AGENTS.md" "$HOME/.config/opencode/opencode.json")
-sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null; }
+# fehlende Dateien (z. B. ohne Browser keine config.toml) zählen als fehlend, brechen aber nicht ab
+sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null || true; }
 before=$(sum)
 cp "$STATE/install.conf" "$STATE/install.conf.vorher"
 bash "$APP/install.sh" --yes >/dev/null
@@ -158,6 +211,13 @@ check "Update angestoßen" bash -c "api POST /api/update/apply | jq -e '.restart
 check "App mit neuem Prozess zurück" wait_for 90 sh -c "[ \"\$(systemctl --user show -p MainPID --value $UNIT)\" != $PID ] && curl -fsS $BASE/api/health"
 check "neuer Stand ausgecheckt" test "$(git -C "$APP" rev-parse HEAD)" = "$NEW"
 check "danach aktuell" bash -c "api POST /api/update/check | jq -e '.available == false'"
+
+if [ $VOLL = 0 ]; then
+  section "Ergebnis"
+  echo "  Abschalten und Abwählen nur in der vollen Variante"
+  if [ $FAILS = 0 ]; then echo "Alles bestanden"; else echo "$FAILS Prüfungen fehlgeschlagen"; exit 1; fi
+  exit 0
+fi
 
 section "Abschalten in der App"
 check "Codex, Telegram, Antwortknöpfe, Abo-Anzeige aus" bash -c "api PUT /api/settings/features '{\"kinds\":[\"claude\",\"opencode\"],\"telegram\":false,\"answers\":false,\"usage\":false}' | jq -e '.answers.state == \"aus\" and .usage == \"aus\"'"

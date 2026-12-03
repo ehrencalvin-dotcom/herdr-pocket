@@ -1,6 +1,7 @@
 // Geplante Aufträge: zu festen Zeiten (Cron, Ortszeit) läuft "claude -p" unbeaufsichtigt im gewählten Ordner,
 // mit Modell und Effort nach Wahl. Das Ergebnis geht auf Wunsch per Telegram und E-Mail raus (Mail per SMTP aus der App,
 // siehe mail.ts; ohne SMTP schickt der Agent sie mit seinem eigenen Mail-Werkzeug). Je Auftrag bleiben die letzten Läufe mit Ausgabe, Dauer und Kosten erhalten.
+import { langWord, langWordDat } from "./i18n.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 
@@ -118,7 +119,7 @@ export function jobPrompt(j: Job, now = new Date(), lastOk: number | null = null
     ? " Der letzte erfolgreiche Lauf dieses Auftrags begann am " + new Date(lastOk).toLocaleString("de-DE") + " (" + new Date(lastOk).toISOString() + ", Unix " + Math.floor(lastOk / 1000) + ")."
     : " Dieser Auftrag ist bisher noch nie erfolgreich gelaufen.";
   if (j.email && !appMail) p += " Schicke zum Schluss das Ergebnis als E-Mail an " + j.email + (j.email.includes(",") ? " (eine Mail mit allen als Empfänger, " : " (") + "mit deinem E-Mail-Werkzeug, z. B. Gmail send_gmail_message), Betreff mit dem Namen des Auftrags.";
-  p += " Deine letzte Antwort ist die Zusammenfassung für den Nutzer: kurz, auf Deutsch, das Wichtigste zuerst.";
+  p += " Deine letzte Antwort ist die Zusammenfassung für den Nutzer: kurz, " + langWordDat() + ", das Wichtigste zuerst.";
   p += " Gibt es nichts zu melden und verlangt die Aufgabe für diesen Fall keine Nachricht, beginne deine Antwort mit " + SILENT + " und schreib dahinter in einem Satz, was du geprüft hast (z. B. „" + SILENT + ": 14 Mails seit 07:00 geprüft, keine braucht eine Antwort“). Dann wird nichts zugestellt." +
     " " + SILENT + " nur, wenn du die Aufgabe wirklich vollständig ausführen konntest. Ging ein Werkzeug, ein Zugang (z. B. Gmail, Browser, MCP) oder ein Befehl nicht, oder bist du unsicher, ob du alles gesehen hast, melde das knapp als Problem, niemals als " + SILENT + ".";
   if (j.telegram) p += " Sie wird als Telegram-Nachricht am Handy gelesen: keine Tabellen, sondern kurze Listenpunkte (ein Punkt pro Fund, z. B. „- [Titel](URL) · Ort · Hinweis“), Links immer als [Titel](URL) statt nackter Adressen, Überschriften knapp.";

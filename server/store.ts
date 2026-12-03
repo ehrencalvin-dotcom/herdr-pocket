@@ -23,5 +23,13 @@ export function writeJson(name: string, value: unknown, dir = STATE_DIR) {
 }
 
 // sleepHours: untätige Agents nach so vielen Stunden schlafen legen (0 = aus), siehe sleep.ts
-export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean }; quiet: boolean; sleepHours: number };
-export const DEFAULT_SETTINGS: Settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12 };
+// lang: Sprache der Push-Nachrichten und Mails (die Oberfläche merkt sich die Sprache je Gerät)
+// name: Name der App (oben links, Titel des Tabs, Push), für alle Geräte gleich
+export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean }; quiet: boolean; sleepHours: number; lang: "en" | "de"; name: string };
+export const DEFAULT_SETTINGS: Settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12, lang: "en", name: "herdr" };
+// Name der App: ohne Steuerzeichen und spitze Klammern, höchstens 30 Zeichen, leer = herdr
+export function cleanName(v: unknown, prev = "herdr"): string {
+  if (typeof v !== "string") return prev;
+  const n = v.replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 30);
+  return n || "herdr";
+}

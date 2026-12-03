@@ -65,7 +65,7 @@
     }
     function browserSay(text, g) {
       if (!("speechSynthesis" in window)) { playing = false; next(); return; }
-      const u = new SpeechSynthesisUtterance(text); u.lang = "de-DE"; u.rate = 1.08;
+      const u = new SpeechSynthesisUtterance(text); u.lang = I18N.locale(); u.rate = 1.08;
       u.onstart = () => { if (g === gen) audible = true; };
       u.onend = u.onerror = () => { audible = false; if (g === gen) { playing = false; next(); } };
       speechSynthesis.speak(u);

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d7a70">
+<title>herdr</title>
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="loginpage">
+<main class="login">
+  <div class="brand"><b>herdr</b></div>
+  <form id="pwForm" autocomplete="on">
+    <label for="pw" data-i18n="Passwort">Passwort</label>
+    <input id="pw" type="password" autocomplete="current-password" required>
+    <button type="submit" class="btn primary" data-i18n="Anmelden">Anmelden</button>
+  </form>
+  <form id="codeForm" hidden autocomplete="off">
+    <label for="code" data-i18n="Code aus der Authenticator-App">Code aus der Authenticator-App</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required>
+    <button type="submit" class="btn primary" data-i18n="Bestätigen">Bestätigen</button>
+  </form>
+  <div class="or" id="pkWrap" hidden><span data-i18n="oder">oder</span></div>
+  <button type="button" class="btn" id="pkBtn" hidden data-i18n="Mit Passkey anmelden">Mit Passkey anmelden</button>
+  <p class="err" id="err" role="alert"></p>
+</main>
+<script src="/lang-en.js"></script>
+<script src="/i18n.js"></script>
+<script src="/login.js"></script>
+</body>
+</html>

@@ -40,17 +40,17 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 
 | Thema | Heute | Lücke |
 |---|---|---|
-| Betriebssystem | Linux mit systemd; Pakete über apt, dnf, pacman, zypper (im CI auf Debian, Fedora, Arch, openSUSE geprüft) | macOS (launchd) fehlt; komplette Installation im CI nur auf Ubuntu |
+| Betriebssystem | Linux mit systemd; Pakete über apt, dnf, pacman, zypper (im CI auf Debian, Fedora, Arch, openSUSE geprüft) | macOS (launchd) fehlt; komplette Installation im CI auf Ubuntu 22.04, 24.04 und arm64 |
 | Prozessorarchitektur | x86_64 und arm64 | Browser nur auf x86_64, der Assistent bietet ihn sonst nicht an |
 | Projektordner | `HERDR_APP_PROJECTS`, im Assistenten gefragt (Standard `~/src`) | erledigt |
-| Anmeldung | Cloudflare Access oder gar keine | keine eigene Anmeldung (Passwort, Passkey), kein OIDC (Google, Microsoft, Keycloak), kein Login über einen vorgeschalteten Proxy (oauth2-proxy, Authelia, Tailscale) |
+| Anmeldung | eigene (Passwort mit Authenticator-App oder Passkey), Cloudflare Access, oder gar keine (VPN) | kein OIDC (Google, Microsoft, Keycloak), kein Login über einen vorgeschalteten Proxy (oauth2-proxy, Authelia, Tailscale) |
 | Nutzer | genau eine E-Mail-Adresse | keine mehreren Nutzer, keine Rollen |
 | HTTPS | nur über Cloudflare | bei VPN und lokal nur http: keine Push-Nachrichten, iPhone-App eingeschränkt; kein eingebautes TLS (z. B. Caddy, `tailscale serve`) |
-| Cloudflare | Assistent gibt nur Anweisungen | Tunnel und Access-Anwendung von Hand anlegen |
+| Cloudflare | Assistent installiert `cloudflared` als Dienst aus dem Tunnel-Token | Tunnel und Access-Anwendung im Cloudflare-Dashboard anlegen |
 | Firewall | nur nftables | ufw/firewalld werden nicht erkannt |
-| Sprache der Oberfläche | nur Deutsch | kein Englisch |
+| Sprache der Oberfläche | Englisch (Standard) und Deutsch, je Gerät; Push, Mails und KI-Antworten in der zuletzt gewählten | Assistent nur auf Deutsch |
 | Updates | aus Git-Klon, nur CI-grüne Stände | ok; Versionsnummern und Änderungsliste für Nutzer fehlen |
-| Sicherung | Zustand in `~/.config/herdr-app` | kein Export/Import beim Umzug |
+| Sicherung | Export und Import in der App, Geheimnisse nur auf Wunsch und verschlüsselt | erledigt |
 
 ## 3. Abdeckung durch die Installation
 
@@ -58,6 +58,10 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 |---|---|---|
 | Agents, lokales Modell | ✓ | ✓ |
 | Zugang (Cloudflare, VPN, lokal), Port, Adresse | ✓ | ✗ |
+| Anmeldung: Passwort | ✓ | ✓ (ändern) |
+| Anmeldung: Authenticator-App, Passkeys | ✗ | ✓ |
+| Sprache | ✗ | ✓ je Gerät |
+| Export und Import | ✗ | ✓ |
 | Browser-Container, MCP | ✓ (alle Agents) | Tab ein/aus |
 | Sprachnachrichten (Groq) | ✓ | ✓ (eigener Bereich) |
 | Stimme (TTS) | ✗ (nur in der App) | ✓ |
@@ -92,9 +96,9 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 **Stufe 3, Hintergrund-KI ohne Claude (erledigt 2026-12-03)**
 - Aufträge, Gespräch, Zusammenfassung und Optimierer über einen wählbaren Anbieter: Claude (`claude -p`), Codex (`codex exec`) oder eine OpenAI-kompatible API (z. B. OpenAI, LiteLLM, Ollama). „Automatisch“ nimmt Claude, sonst Codex, sonst die eigene API. Der Schlüssel liegt in `ai-key` im Zustandsordner (nur für den Dienst lesbar) oder in `HERDR_APP_AI_KEY`. Der Assistent fragt nach der API, wenn weder Claude noch Codex gewählt ist.
 
-**Stufe 4, Betrieb wie im Unternehmen**
-1. Eigene Anmeldung ohne Cloudflare: Passwort mit Passkey oder TOTP, dazu OIDC (Google, Microsoft Entra, Keycloak) und Login über einen Proxy-Header.
-2. HTTPS im Assistenten: Caddy mit eigenem Zertifikat oder `tailscale serve`, Cloudflare-Tunnel per Token automatisch.
-3. Oberfläche auf Englisch umschaltbar.
-4. Zustand exportieren und importieren.
-5. CI-Matrix: Ubuntu, Debian, Fedora; x86_64 und arm64; mit und ohne jeden Baustein.
+**Stufe 4, Betrieb wie im Unternehmen (erledigt 2026-12-03)**
+1. Eigene Anmeldung ohne Cloudflare: Passwort (argon2id) plus Authenticator-App (TOTP, QR-Code in der App), oder Passkey allein. Sitzungen 30 Tage, auf allen Geräten abmelden, Notfall-Befehle in `server/authcli.ts`. Offen: OIDC und Login über einen Proxy-Header.
+2. HTTPS über Cloudflare Tunnel: der Assistent fragt nach dem Tunnel-Token und installiert `cloudflared` als Dienst. Offen: Caddy oder `tailscale serve`.
+3. Oberfläche auf Englisch als Standard, Deutsch umschaltbar (`web/i18n.js`, Wörterbuch `web/lang-en.js`).
+4. Zustand exportieren und importieren, Geheimnisse optional mit Passwort verschlüsselt (`server/backup.ts`).
+5. CI-Matrix: Installation auf Ubuntu 24.04, 22.04 und arm64; jeder Baustein einmal abgewählt; einmal mit Passwort-Anmeldung. Die Paketschicht weiter auf Debian, Fedora, Arch, openSUSE.

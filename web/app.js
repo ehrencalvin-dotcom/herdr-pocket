@@ -35,13 +35,13 @@
   const runSentAt = line => { const f = feeds[state.agent]; return (f && f.runsent && f.runsent[line]) || 0; };
   function markRunSent(line) { const f = feeds[state.agent]; if (f) (f.runsent = f.runsent || {})[line] = Date.now(); }
   function sentLabel(ts) {
-    const d = new Date(ts), hm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    return "✓ Gesendet " + (new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) + " " + hm);
+    const d = new Date(ts), hm = d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
+    return "✓ Gesendet " + (new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit" }) + " " + hm);
   }
   function runBtnHTML(line) {
     const ts = runSentAt(line);
     return ts
-      ? '<button type="button" class="btn sent" data-runline="' + esc(line) + '" data-sent="1" title="Gesendet am ' + esc(new Date(ts).toLocaleString("de-DE")) + ', nochmal senden mit zweitem Tippen">' + sentLabel(ts) + '</button>'
+      ? '<button type="button" class="btn sent" data-runline="' + esc(line) + '" data-sent="1" title="Gesendet am ' + esc(new Date(ts).toLocaleString(I18N.locale())) + ', nochmal senden mit zweitem Tippen">' + sentLabel(ts) + '</button>'
       : '<button type="button" class="btn primary" data-runline="' + esc(line) + '">Senden</button>';
   }
   // Antworttext mit Codeblöcken (```): eigener Kasten mit Kopieren; eine einzelne "!"-Zeile bekommt einen Senden-Knopf
@@ -140,6 +140,16 @@
   let screens = {};        // pane -> Bildschirmtext
   let activity = [];
   let settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12 };
+  // Name der App: vom Server, bis dahin der zuletzt bekannte (sonst springt der Titel beim Laden)
+  function showName(n) {
+    n = n || "herdr";
+    try { localStorage.setItem("herdr-name", n); } catch (_) {}
+    $("#appName").textContent = n;
+    document.querySelectorAll("[data-appname]").forEach(e => { e.textContent = n; });
+    document.title = n;
+    const m = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (m) m.content = n;
+  }
+  try { const n = localStorage.getItem("herdr-name"); if (n) showName(n); } catch (_) {}
   let seenDone = store.get("seenDone", {});
   let drafts = store.get("drafts", {});
   // Nachricht im Eingabefeld von Claude verbessern lassen: Modell wird gemerkt, Rückgängig je Agent
@@ -166,7 +176,7 @@
     if (h < 24) return pre + h + " Std";
     const d = new Date(ms);
     if (h < 48) return "gestern";
-    return d.toLocaleDateString("de-DE", { weekday: "short" }).replace(".", "");
+    return d.toLocaleDateString(I18N.locale(), { weekday: "short" }).replace(".", "");
   }
 
   function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove("show"), Math.min(8000, Math.max(2200, String(t).length * 65))); }
@@ -252,7 +262,7 @@
     const U = S.usage, qw = (label, w) => {
       if (!w) return "";
       const d = new Date(w.resetsAt), soon = w.resetsAt - Date.now() < 86400000;
-      const when = soon ? d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("de-DE", { weekday: "short" }) + " " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+      const when = soon ? d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString(I18N.locale(), { weekday: "short" }) + " " + d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
       return '<span class="q" title="Zurückgesetzt ' + esc(when) + '">' + label + ' <span class="mini' + (w.pct >= 80 ? " hot" : "") + '"><i style="width:' + w.pct + '%"></i></span>' + w.pct + ' %<small>' + esc(when) + '</small></span>';
     };
     // Je Abo eine Zeile: Claude (Statuszeile) und ChatGPT (aus den Codex-Verläufen)
@@ -382,7 +392,7 @@
   function itemHTML(x, speakable) {
     if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + '</div>';
     if (x.t === "bash") {
-      const tm = x.at ? new Date(x.at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "";
+      const tm = x.at ? new Date(x.at).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) : "";
       const out = [x.out || "", x.err || ""].filter(Boolean).join("\n"), n = out ? out.split("\n").length : 0;
       const body = x.out === undefined ? '<div class="bash-run">läuft …</div>'
         : !out ? '<div class="bash-run">keine Ausgabe</div>'
@@ -729,7 +739,7 @@
     const sum = f => it.reduce((n, x) => n + f(x), 0);
     const commits = sum(x => x.commits.length), files = sum(x => x.files.length), cost = sum(x => x.cost);
     const d = new Date(brief.since), today = new Date().toDateString() === d.toDateString();
-    const when = (today ? "" : d.toLocaleDateString("de-DE", { weekday: "short" }) + " ") + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const when = (today ? "" : d.toLocaleDateString(I18N.locale(), { weekday: "short" }) + " ") + d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
     const stats = [it.length + (it.length === 1 ? " Agent" : " Agents"), commits ? commits + (commits === 1 ? " Commit" : " Commits") : "", files ? files + (files === 1 ? " Datei" : " Dateien") : "", cost >= 0.01 ? usd(cost) : ""].filter(Boolean).join(" · ");
     let h = '<div class="brief' + (open ? " open" : "") + '"><button type="button" class="bhd" data-brief-toggle aria-expanded="' + open + '"><span class="bt">Seit ' + esc(when) + '</span><span class="bs">' + esc(stats) + '</span>' + CHEV + '</button>';
     if (open) {
@@ -779,7 +789,7 @@
     h += '<div class="list">' + ss.map(s => {
       const st = s.pane ? '<span class="pill working">läuft</span>' : s.sleeping ? '<span class="pill">schläft</span>' : '<span class="pill">beendet</span>';
       return '<button type="button" class="card tshit" data-ts-open="' + esc(s.sessionId) + '"><span class="proj">' + esc(s.project) + '</span>' +
-        '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
+        '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString(I18N.locale(), { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
         s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : s.kind === "codex" ? "Codex" : s.kind === "opencode" ? "opencode" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
     }).join("") + '</div>';
     if (tsearch.res.truncated) h += '<div class="hint">Sehr viele Treffer, nicht alle durchsucht. Genauer suchen hilft.</div>';
@@ -849,7 +859,7 @@
     const v = deVoice();
     parts.forEach((c, i) => {
       const u = new SpeechSynthesisUtterance(c);
-      u.lang = "de-DE"; if (v) u.voice = v; u.rate = 1.05;
+      u.lang = I18N.locale(); if (v) u.voice = v; u.rate = 1.05;
       if (i === parts.length - 1) u.onend = u.onerror = () => { if (speaking === key) { speaking = null; markSpeak(); } };
       speechSynthesis.speak(u);
     });
@@ -1057,7 +1067,7 @@
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
@@ -1079,7 +1089,7 @@
     else { state.actView = "costs"; setTab("activity"); }
     loadCosts();
   }
-  const dShort = k => new Date(k + "T12:00:00").toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" });
+  const dShort = k => new Date(k + "T12:00:00").toLocaleDateString(I18N.locale(), { weekday: "short", day: "numeric", month: "numeric" });
   function costsHTML() {
     let h = '<div class="costs"><div class="segw crange">' + [7, 30, 90].map(d => '<button type="button" data-cdays="' + d + '" aria-pressed="' + (costDays === d) + '">' + d + ' Tage</button>').join("") + '</div>';
     const c = costs;
@@ -1123,14 +1133,19 @@
   function settingsPane() {
     const ex = S.agents[0] ? S.agents[0].project : "Projekt";
     return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Einstellungen</b></div></div><div class="scroll gutter"><div class="set">' +
+      '<div class="gh">Sprache</div><div class="group"><div class="row"><div class="lbl">Sprache der App<small>Gilt für dieses Gerät</small></div><div class="chips">' +
+        '<button type="button" data-lang="en" aria-pressed="' + (I18N.lang === "en") + '">English</button><button type="button" data-lang="de" aria-pressed="' + (I18N.lang === "de") + '">Deutsch</button></div></div>' +
+        '<div class="row"><div class="field" style="flex:1;margin:0"><label for="sName">Name der App</label><input id="sName" maxlength="30" autocomplete="off" value="' + esc(settings.name || "herdr") + '"><small>Oben links, im Titel des Tabs und in Push-Nachrichten, auf allen Geräten</small></div><button type="button" class="btn" data-name-save>Speichern</button></div></div>' +
       '<div class="gh">So sieht eine Push-Nachricht aus</div>' +
-      '<div class="lock"><div class="clock">' + new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</div><div class="date">' + new Date().toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }) + '</div>' +
-        '<div class="notif"><div class="ic">h</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
+      '<div class="lock"><div class="clock">' + new Date().toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</div><div class="date">' + new Date().toLocaleDateString(I18N.locale(), { weekday: "long", day: "numeric", month: "long" }) + '</div>' +
+        '<div class="notif"><div class="ic">' + esc((settings.name || "h").charAt(0).toLowerCase()) + '</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
       '</div>' +
       '<div class="gh">Benachrichtigen, wenn ein Agent</div>' +
       '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
+      '<div id="secWrap"' + (integ.sec ? "" : " hidden") + '><div class="gh">Anmeldung</div><div class="group" id="secGroup">' + secSetHTML() + '</div></div>' +
+      '<div class="gh">Sichern und umziehen</div><div class="group" id="bkGroup">' + bkSetHTML() + '</div>' +
       '<div class="gh">Fehler melden</div>' +
       '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report>Melden</button></div></div>' +
       '<div class="gh">Update</div>' +
@@ -1165,7 +1180,7 @@
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
-  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null };
+  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null, sec: null, secTotp: null };
   // Funktionen an- und abschalten, wie im Installationsassistenten. Was nicht installiert ist, bleibt grau mit Hinweis.
   function featSetHTML() {
     const v = integ.feat;
@@ -1193,7 +1208,7 @@
   function updSetHTML() {
     const u = upd;
     if (!u) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
-    const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     const cur = u.current ? u.current.slice(0, 7) : "?";
     let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
       '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
@@ -1307,7 +1322,7 @@
     const b = integ.browser;
     if (!b) return '<div class="row"><div class="lbl">Lade …</div></div>';
     const c = b.container, m = b.mcp;
-    const since = c.since ? new Date(c.since).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    const since = c.since ? new Date(c.since).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     return '<div class="row"><div class="lbl">Chrome-Container<small>' + (c.state === "running" ? "läuft seit " + esc(since) : esc(c.state)) + '</small></div><button type="button" class="btn" data-brestart>Neu starten</button></div>' +
       '<div class="row"><div class="lbl">DevTools-Port<small>' + (b.cdp.ok ? esc(b.cdp.browser || "erreichbar") : "nicht erreichbar") + '</small></div></div>' +
       '<div class="row"><div class="lbl">MCP-Server in Claude Code<small>' + (m ? (m.connected ? "verbunden" : esc(m.status || "nicht verbunden")) + (m.version ? " · @playwright/mcp " + esc(m.version) : "") : "nicht eingetragen") + '</small></div><button type="button" class="btn" data-brefresh>Prüfen</button></div>' +
@@ -1368,6 +1383,109 @@
     const key = $("#aiKey") ? val("aiKey") : ""; if (key) body.key = key;
     return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); toast("Gespeichert"); });
   }
+  // Eigene Anmeldung (nur ohne Cloudflare): Passwort, Authenticator-App, Passkeys, Abmelden
+  const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  const pwField = (id, label, auto) => '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" type="password" autocomplete="' + auto + '"></div>';
+  function secSetHTML() {
+    const s = integ.sec; if (!s) return "";
+    const st = integ.secTotp, weak = !s.totp && !s.passkeys.length;
+    const day = t => new Date(t).toLocaleDateString(I18N.locale());
+    return (weak ? '<div class="row"><div class="lbl">Nur mit dem Passwort geschützt<small>Richte eine Authenticator-App oder einen Passkey ein, dann reicht ein erratenes Passwort nicht mehr.</small></div></div>' : "") +
+      '<div class="row col"><div class="lbl">Authenticator-App<small>' + (s.totp ? "Eingerichtet: nach dem Passwort fragt die Anmeldung nach einem Code." : "Code als zweiter Schritt nach dem Passwort (Google Authenticator, Aegis, 1Password …).") + '</small></div>' +
+      (s.totp
+        ? pwField("sPwT", "Passwort zum Entfernen", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-sec-totp-off>Entfernen</button></div>'
+        : st
+          ? '<div class="qrbox">' + st.svg + '</div><div class="hint">Mit der App scannen. Auf dem Handy selbst: <a href="' + esc(st.uri) + '">in der Authenticator-App öffnen</a>, oder den Schlüssel abtippen:</div><div class="secret">' + esc(st.secret.replace(/(.{4})/g, "$1 ").trim()) + '</div>' +
+            '<div class="field"><label for="sCode">Code aus der App</label><input id="sCode" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div><div class="btnrow"><button type="button" class="btn primary" data-sec-totp-ok>Bestätigen</button><button type="button" class="btn" data-sec-totp-cancel>Abbrechen</button></div>'
+          : '<div class="btnrow"><button type="button" class="btn primary" data-sec-totp>Einrichten</button></div>') +
+      '</div>' +
+      '<div class="row col"><div class="lbl">Passkeys<small>Anmelden mit Fingerabdruck, Gesicht oder Geräte-PIN, ganz ohne Passwort.</small></div>' +
+      s.passkeys.map(p => '<div class="pkrow"><span>' + esc(p.name) + '<small> seit ' + day(p.created) + (p.used ? ", zuletzt " + day(p.used) : "") + '</small></span><button type="button" class="btn" data-sec-pk-del="' + esc(p.id) + '">Entfernen</button></div>').join("") +
+      (window.PublicKeyCredential ? '<div class="btnrow"><button type="button" class="btn' + (s.passkeys.length ? "" : " primary") + '" data-sec-pk-add>Passkey hinzufügen</button></div>' : '<div class="hint">Dieser Browser kann keine Passkeys.</div>') +
+      '</div>' +
+      '<div class="row col"><div class="lbl">Passwort ändern</div>' + pwField("sOld", "Bisheriges Passwort", "current-password") + pwField("sNew", "Neues Passwort (mindestens 10 Zeichen)", "new-password") +
+      '<div class="btnrow"><button type="button" class="btn" data-sec-pw>Ändern</button></div></div>' +
+      '<div class="row"><div class="btnrow"><button type="button" class="btn" data-sec-logout>Abmelden</button><button type="button" class="btn" data-sec-logout-all>Alle Geräte abmelden</button></div></div>';
+  }
+  const paintSec = () => { const g = $("#secGroup"); if (g) g.innerHTML = secSetHTML(); const w = $("#secWrap"); if (w) w.hidden = !integ.sec; };
+  const deviceName = () => { const u = navigator.userAgent; return /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) ? "iPad" : /Android/.test(u) ? "Android" : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : /Linux/.test(u) ? "Linux" : "Passkey"; };
+  async function addPasskey() {
+    const o = await API.post("/api/auth/passkey/register-options");
+    const c = await navigator.credentials.create({ publicKey: { ...o, challenge: unb64u(o.challenge), user: { ...o.user, id: unb64u(o.user.id) }, excludeCredentials: o.excludeCredentials.map(x => ({ type: x.type, id: unb64u(x.id) })) } });
+    const r = c.response, pk = r.getPublicKey && r.getPublicKey();
+    if (!pk || !r.getAuthenticatorData) throw new Error("Dieser Browser ist für Passkeys zu alt");
+    integ.sec = await API.post("/api/auth/passkey/register", { id: b64u(c.rawId), clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.getAuthenticatorData()), publicKey: b64u(pk), alg: r.getPublicKeyAlgorithm(), name: deviceName() });
+    paintSec(); toast("Passkey hinzugefügt");
+  }
+  function secClick(t) {
+    const err = e => { if (e && e.name !== "NotAllowedError") toast(e.message); };
+    if (t.hasAttribute("data-sec-totp")) { API.post("/api/auth/totp/start").then(v => { integ.secTotp = v; paintSec(); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-totp-cancel")) { integ.secTotp = null; paintSec(); return true; }
+    if (t.hasAttribute("data-sec-totp-ok")) { API.post("/api/auth/totp/confirm", { code: val("sCode") }).then(v => { integ.sec = v; integ.secTotp = null; paintSec(); toast("Authenticator-App eingerichtet"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-totp-off")) { API.post("/api/auth/totp/remove", { password: $("#sPwT").value }).then(v => { integ.sec = v; paintSec(); toast("Authenticator-App entfernt"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-pk-add")) { addPasskey().catch(err); return true; }
+    if (t.dataset.secPkDel) { API.del("/api/auth/passkey/" + encodeURIComponent(t.dataset.secPkDel)).then(v => { integ.sec = v; paintSec(); toast("Passkey entfernt"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-pw")) { API.put("/api/auth/password", { old: $("#sOld").value, password: $("#sNew").value }).then(() => { $("#sOld").value = ""; $("#sNew").value = ""; toast("Passwort geändert"); }).catch(err); return true; }
+    if (t.hasAttribute("data-sec-logout") || t.hasAttribute("data-sec-logout-all")) {
+      API.post(t.hasAttribute("data-sec-logout") ? "/api/auth/logout" : "/api/auth/logout-all").finally(() => location.replace("/login"));
+      return true;
+    }
+    return false;
+  }
+  // Zustand exportieren und importieren
+  const bk = { secrets: false, file: null, name: "", check: null };
+  function bkSetHTML() {
+    const c = bk.check;
+    return '<div class="row col"><div class="lbl">Exportieren<small>Einstellungen, Aufträge, angeheftete Agents und Tipps als Datei. Laufendes (Aktivität, Verläufe) bleibt draußen.</small></div>' +
+      '<div class="row"><div class="lbl">Mit Geheimnissen<small>Schlüssel, Passwörter, Push und Anmeldung, verschlüsselt mit einem eigenen Passwort</small></div><button type="button" class="switch" role="switch" data-bk-sec aria-checked="' + bk.secrets + '" aria-label="Mit Geheimnissen"></button></div>' +
+      (bk.secrets ? pwField("bkPw", "Passwort für die Datei (mindestens 10 Zeichen)", "new-password") : "") +
+      '<div class="btnrow"><button type="button" class="btn primary" data-bk-export>Exportieren</button></div></div>' +
+      '<div class="row col"><div class="lbl">Importieren<small>Ersetzt die enthaltenen Einstellungen, danach startet die App neu.</small></div>' +
+      '<input type="file" id="bkFile" accept="application/json,.json" hidden><div class="btnrow"><button type="button" class="btn" data-bk-pick>' + (bk.name ? esc(bk.name) : "Datei wählen") + '</button></div>' +
+      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString(I18N.locale())) + ': ' + c.files.length + ' Dateien' + (c.jobs ? ", " + c.jobs + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
+      (bk.needPw ? pwField("bkInPw", "Passwort der Datei (leer: ohne Geheimnisse)", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-bk-check>Prüfen</button></div>' : "") +
+      (c ? '<div class="btnrow"><button type="button" class="btn primary" data-bk-import>Importieren und neu starten</button></div>' : "") + '</div>';
+  }
+  const paintBk = () => { const g = $("#bkGroup"); if (g) g.innerHTML = bkSetHTML(); };
+  function bkCheck() {
+    const pw = $("#bkInPw") ? $("#bkInPw").value : "";
+    return API.post("/api/backup/check", { file: bk.file, password: pw || undefined, skipSecrets: !pw }).then(c => {
+      bk.check = c; bk.pw = pw; bk.needPw = c.hasSecrets && !c.secret; paintBk();
+    });
+  }
+  function bkClick(t) {
+    const err = e => toast(e.message);
+    if (t.hasAttribute("data-bk-sec")) { bk.secrets = !bk.secrets; paintBk(); return true; }
+    if (t.hasAttribute("data-bk-export")) {
+      const pw = $("#bkPw") ? $("#bkPw").value : "";
+      API.post("/api/backup/export", { secrets: bk.secrets, password: pw }).then(e => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(e, null, 1)], { type: "application/json" }));
+        a.download = "herdr-export-" + e.created.slice(0, 10) + ".json"; document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        toast("Export erstellt");
+      }).catch(err);
+      return true;
+    }
+    if (t.hasAttribute("data-bk-pick")) {
+      const inp = $("#bkFile");
+      inp.onchange = () => {
+        const f = inp.files && inp.files[0]; if (!f) return;
+        f.text().then(txt => { bk.file = JSON.parse(txt); bk.name = f.name; bk.check = null; bk.needPw = !!bk.file.secrets; return bkCheck(); }).catch(e => { bk.file = null; bk.check = null; paintBk(); toast(e instanceof SyntaxError ? "Keine gültige Datei" : e.message); });
+      };
+      inp.click(); return true;
+    }
+    if (t.hasAttribute("data-bk-check")) { bkCheck().catch(err); return true; }
+    if (t.hasAttribute("data-bk-import")) {
+      API.post("/api/backup/import", { file: bk.file, password: bk.pw || undefined, skipSecrets: !bk.pw }).then(r => {
+        toast(r.done.length + " Dateien übernommen, die App startet neu");
+        setTimeout(() => location.reload(), 6000);
+      }).catch(err);
+      return true;
+    }
+    return false;
+  }
   function paintInteg() {
     const mg = $("#mailGroup"); if (mg && !(document.activeElement && /^m[A-Z]/.test(document.activeElement.id || ""))) mg.innerHTML = mailSetHTML();
     const ag = $("#aiGroup"); if (ag && !(document.activeElement && /^ai/.test(document.activeElement.id || ""))) ag.innerHTML = aiSetHTML();
@@ -1387,6 +1505,7 @@
     API.get("/api/settings/features").then(v => { integ.feat = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/ai").then(v => { integ.ai = v; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/mail").then(v => { integ.mail = v; paintInteg(); }).catch(e => toast(e.message));
+    API.get("/api/auth/security").then(v => { integ.sec = v; paintSec(); }).catch(() => { integ.sec = null; paintSec(); });
   }
   function saveTtsSet(extra) {
     const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice, talkModel: integ.tts.talkModel }, extra || {});
@@ -2106,7 +2225,7 @@
     const base = ta.value ? ta.value.replace(/\s*$/, " ") : "";
     let finalText = "";
     rec = new SR();
-    rec.lang = "de-DE"; rec.continuous = true; rec.interimResults = true;
+    rec.lang = I18N.locale(); rec.continuous = true; rec.interimResults = true;
     const mark = on => { const b = document.querySelector("[data-mic]"); if (b) b.classList.toggle("rec", on); };
     rec.onresult = ev => {
       clearTimeout(recWatch);
@@ -2289,7 +2408,7 @@
     if (t.hasAttribute("data-usage")) { const a = byId(state.agent); if (a && a.usage) usageSheet(a.usage); return; }
     if (t.hasAttribute("data-ctx")) {
       const a = byId(state.agent); if (!a) return;
-      if (a.ctx >= 80) confirmSheet("Kontext fast voll", "Noch " + (100 - a.ctx) + " % frei. /compact fasst den bisherigen Verlauf zusammen und macht Platz.", [
+      if (a.ctx >= 80) confirmSheet("Kontext fast voll", I18N.t("Noch {n} % frei. /compact fasst den bisherigen Verlauf zusammen und macht Platz.", { n: 100 - a.ctx }), [
         { l: "/compact senden", kind: "primary", act: () => sendKey("/compact") }, { l: "Später" }]);
       else toast("Kontext: " + a.ctx + " % belegt");
       return;
@@ -2416,6 +2535,18 @@
       return;
     }
     if (integClick(t)) return;
+    if (secClick(t)) return;
+    if (t.closest("[data-name-save]")) {
+      const n = $("#sName").value;
+      API.put("/api/settings", { ...settings, name: n }).then(s => { settings = s; $("#sName").value = s.name; showName(s.name); toast("Gespeichert"); }).catch(err => toast(err.message));
+      return;
+    }
+    if (t.dataset.lang) {
+      // Der Server schickt Push-Nachrichten und Mails in der zuletzt gewählten Sprache
+      if (t.dataset.lang !== I18N.lang) { const l = t.dataset.lang; settings.lang = l; API.put("/api/settings", settings).catch(() => {}).finally(() => I18N.set(l)); }
+      return;
+    }
+    if (bkClick(t)) return;
     if (t.hasAttribute("data-push-on")) { enablePush().catch(err => toast(err.message || "Push ging nicht")); return; }
     if (t.hasAttribute("data-push-test")) { act(() => API.post("/api/push/test"), "Testnachricht gesendet"); return; }
     if (t.hasAttribute("data-chip")) {
@@ -2657,7 +2788,7 @@
     }
   }
   API.connect(onMessage, online => { wsOnline = online; renderConn(); if (online) loadUpd(); });
-  API.get("/api/settings").then(s => { settings = s; }).catch(() => {});
+  API.get("/api/settings").then(s => { settings = s; showName(s.name); }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();

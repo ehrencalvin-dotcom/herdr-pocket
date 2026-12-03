@@ -1,0 +1,127 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, statSync, readFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { createHash } from "crypto";
+import { LocalAuth, base32, unbase32, totpCode, totpMatch, SESSION_COOKIE } from "../server/localauth.ts";
+
+const ORIGIN = "https://herdr.example.com";
+const b64u = (b: Uint8Array | ArrayBuffer) => Buffer.from(b as any).toString("base64url");
+const sha = (b: Uint8Array | string) => new Uint8Array(createHash("sha256").update(b).digest());
+const req = (token = "") => new Request(ORIGIN + "/", { headers: token ? { cookie: "a=b; " + SESSION_COOKIE + "=" + token } : {} });
+function make() { let t = 1_700_000_000_000; const a = new LocalAuth(mkdtempSync(join(tmpdir(), "auth-")), ORIGIN, () => t); return { a, tick: (ms: number) => { t += ms; }, now: () => t }; }
+
+test("TOTP: Testwert aus RFC 6238, Base32 hin und zurück, Code nur einmal gültig", () => {
+  const secret = base32(new TextEncoder().encode("12345678901234567890"));
+  expect(secret).toBe("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+  expect(Buffer.from(unbase32(secret)).toString()).toBe("12345678901234567890");
+  expect(totpCode(secret, 1)).toBe("287082");          // T = 59 s
+  expect(totpCode(secret, 37037036)).toBe("081804");   // T = 1111111109 s
+  expect(totpMatch(secret, "287082", 59_000)).toBe(1);
+  expect(totpMatch(secret, "287082", 89_000)).toBe(1); // eine Periode später noch gültig
+  expect(totpMatch(secret, "287082", 59_000, 1)).toBe(-1); // schon benutzt
+  expect(totpMatch(secret, "287082", 200_000)).toBe(-1);
+});
+
+test("Passwort: mindestens 10 Zeichen, Hash statt Klartext, Datei nur für den Dienst lesbar", async () => {
+  const { a } = make();
+  await expect(a.setPassword("kurz")).rejects.toThrow("mindestens 10");
+  await a.setPassword("ein langes passwort");
+  const p = join((a as any).dir, "auth.json");
+  expect(readFileSync(p, "utf8")).not.toContain("ein langes passwort");
+  expect(statSync(p).mode & 0o777).toBe(0o600);
+  await expect(a.setPassword("noch ein neues pw", "falsch!!!!")).rejects.toThrow("Bisheriges Passwort");
+  await a.setPassword("noch ein neues pw", "ein langes passwort");
+  await expect(a.login("ein langes passwort", undefined, undefined, "")).rejects.toThrow("Passwort stimmt nicht");
+});
+
+test("Anmeldung mit Passwort und TOTP: Ticket nach dem Passwort, Sitzung erst mit Code; Abmelden", async () => {
+  const { a, now, tick } = make();
+  await a.setPassword("ein langes passwort");
+  const { secret } = a.totpStart();
+  expect(() => a.totpConfirm("000000")).toThrow("Code stimmt nicht");
+  a.totpConfirm(totpCode(secret, Math.floor(now() / 30_000)));
+  tick(30_000);
+  const r1 = await a.login("ein langes passwort", undefined, undefined, "Handy");
+  expect(r1.token).toBeUndefined();
+  await expect(a.login("", "123456", r1.ticket, "")).rejects.toThrow("Code stimmt nicht");
+  const r2 = await a.login("", totpCode(secret, Math.floor(now() / 30_000)), r1.ticket, "Handy");
+  expect(a.check(req(r2.token))).toBe(true);
+  expect(a.check(req("falsch"))).toBe(false);
+  expect(a.cookie(r2.token!)).toContain("HttpOnly; SameSite=Lax; Max-Age=2592000; Secure");
+  a.logout(req(r2.token));
+  expect(a.check(req(r2.token))).toBe(false);
+  // Sitzungsdatei enthält nur Hashes
+  expect(readFileSync(join((a as any).dir, "auth-sessions.json"), "utf8")).not.toContain(r2.token!);
+});
+
+test("Sitzung läuft 30 Tage nach der letzten Nutzung ab", async () => {
+  const { a, tick } = make();
+  await a.setPassword("ein langes passwort");
+  const { token } = await a.login("ein langes passwort", undefined, undefined, "");
+  tick(20 * 86400_000); expect(a.check(req(token))).toBe(true);
+  tick(20 * 86400_000); expect(a.check(req(token))).toBe(true);
+  tick(31 * 86400_000); expect(a.check(req(token))).toBe(false);
+});
+
+test("Gegen Durchprobieren: nach vielen Fehlversuchen gesperrt, auch das richtige Passwort", async () => {
+  const { a, tick } = make();
+  await a.setPassword("ein langes passwort");
+  for (let i = 0; i < 20; i++) { await a.login("falsch", undefined, undefined, "").catch(() => {}); tick(60_000); }
+  tick(-60_000 * 5);
+  await expect(a.login("ein langes passwort", undefined, undefined, "")).rejects.toThrow("Zu viele Fehlversuche");
+  tick(16 * 60_000);
+  expect((await a.login("ein langes passwort", undefined, undefined, "")).token).toBeTruthy();
+});
+
+// Ein Passkey wie vom Browser: ECDSA P-256, Signatur als DER über authenticatorData + SHA-256(clientDataJSON)
+async function device() {
+  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const spki = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
+  const ad = (flags: number, count: number) => { const b = new Uint8Array(37); b.set(sha("herdr.example.com")); b[32] = flags; new DataView(b.buffer).setUint32(33, count); return b; };
+  const cd = (type: string, challenge: string, origin = ORIGIN) => new TextEncoder().encode(JSON.stringify({ type, challenge, origin }));
+  const der = (raw: Uint8Array) => {
+    const int = (v: Uint8Array) => { let i = 0; while (i < 31 && v[i] === 0) i++; v = v.slice(i); if (v[0] & 0x80) v = new Uint8Array([0, ...v]); return [2, v.length, ...v]; };
+    const body = [...int(raw.slice(0, 32)), ...int(raw.slice(32))]; return new Uint8Array([0x30, body.length, ...body]);
+  };
+  return {
+    id: b64u(crypto.getRandomValues(new Uint8Array(20))), spki,
+    create: (challenge: string, flags = 5) => ({ clientDataJSON: b64u(cd("webauthn.create", challenge)), authenticatorData: b64u(ad(flags, 0)), publicKey: b64u(spki), alg: -7 }),
+    async get(challenge: string, count = 0, origin = ORIGIN) {
+      const c = cd("webauthn.get", challenge, origin), a = ad(5, count);
+      const data = new Uint8Array(a.length + 32); data.set(a); data.set(sha(c), a.length);
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, kp.privateKey, data));
+      return { clientDataJSON: b64u(c), authenticatorData: b64u(a), signature: b64u(der(sig)) };
+    },
+  };
+}
+
+test("Passkey: einrichten, damit allein anmelden, Fremde und Wiederholungen abgelehnt", async () => {
+  const { a } = make();
+  await a.setPassword("ein langes passwort");
+  const d = await device();
+  const opt = a.registerOptions();
+  expect(opt.rp.id).toBe("herdr.example.com");
+  expect(opt.authenticatorSelection.userVerification).toBe("required");
+  expect(() => a.register({ id: d.id, ...d.create(opt.challenge, 1) })).toThrow("ohne Bestätigung");
+  const opt2 = a.registerOptions();
+  a.register({ id: d.id, ...d.create(opt2.challenge), name: "Pixel" });
+  expect(a.status().passkeys.map(p => p.name)).toEqual(["Pixel"]);
+
+  const c = a.challenge();
+  const resp = await d.get(c);
+  const token = await a.passkeyLogin({ id: d.id, ...resp }, "Handy");
+  expect(a.check(req(token))).toBe(true);
+  // dieselbe Antwort noch einmal: Anfrage verbraucht
+  await expect(a.passkeyLogin({ id: d.id, ...resp }, "")).rejects.toThrow("abgelaufen");
+  // falsche Adresse
+  await expect(a.passkeyLogin({ id: d.id, ...(await d.get(a.challenge(), 0, "https://boese.example.com")) }, "")).rejects.toThrow("anderen Adresse");
+  // anderer Schlüssel mit derselben Kennung
+  const other = await device();
+  await expect(a.passkeyLogin({ id: d.id, ...(await other.get(a.challenge())) }, "")).rejects.toThrow("Signatur");
+  // Zähler muss steigen, sobald das Gerät zählt
+  await a.passkeyLogin({ id: d.id, ...(await d.get(a.challenge(), 5)) }, "");
+  await expect(a.passkeyLogin({ id: d.id, ...(await d.get(a.challenge(), 5)) }, "")).rejects.toThrow("Zähler");
+  a.removePasskey(d.id);
+  await expect(a.passkeyLogin({ id: d.id, ...(await d.get(a.challenge(), 9)) }, "")).rejects.toThrow("nicht eingetragen");
+});

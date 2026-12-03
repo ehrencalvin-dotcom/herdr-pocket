@@ -35,7 +35,7 @@ import { markSeen, isSeen } from "./seen.ts";
 import { pickSleepers, addSleeper, dropAwake, RESUME_KINDS, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
 import { parseAuth, parsePanel, parseSpinner, parseWelcome, type Welcome } from "./prompt.ts";
 import { listCommands, type Cmd } from "./commands.ts";
-import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings } from "./store.ts";
+import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings, cleanName } from "./store.ts";
 import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
@@ -49,6 +49,10 @@ import type { Agent, Status } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
 import { redact, prepare, submit, ghReady, newIssueUrl, ReportError } from "./bugreport.ts";
 import { hostname, userInfo } from "os";
+import { LocalAuth, AuthError } from "./localauth.ts";
+import { tr, setAppLang } from "./i18n.ts";
+import { qrSvg } from "./qr.ts";
+import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
@@ -174,12 +178,13 @@ const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
   if (j.email && FEATURES.mail) {
     const smtp = loadSmtp(STATE_DIR);
     if (smtp && smtpReady()) {
-      const text = (r.ok ? "" : "Der Auftrag ist fehlgeschlagen.\n\n") + (r.text || r.error || "(keine Ausgabe)") + "\n\n-- \nherdr, Auftrag „" + j.name + "“, " + new Date(r.at).toLocaleString("de-DE");
-      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : "Fehlgeschlagen: ") + j.name, text);
+      const en = L() === "en";
+      const text = (r.ok ? "" : tr("Der Auftrag ist fehlgeschlagen.", L()) + "\n\n") + (r.text || r.error || tr("(keine Ausgabe)", L())) + "\n\n-- \nherdr, " + (en ? "job “" : "Auftrag „") + j.name + "“, " + new Date(r.at).toLocaleString(en ? "en-US" : "de-DE");
+      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : tr("Fehlgeschlagen: ", L())) + j.name, text);
       done.push("mail");
     }
   }
-  try { await pushHub.notifyAll({ title: (r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ") + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
+  try { await pushHub.notifyAll({ title: tr(r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ", L()) + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
   return done;
 }, () => broadcastJobs(), undefined, (j): Record<string, string> => { const c = jobChat(j); return c ? { HERDR_TELEGRAM_CHAT: c } : {}; });
 // Nur vollständig eingerichtet (mit Passwort, wenn ein Benutzer eingetragen ist); sonst schickt der Agent wie früher selbst
@@ -208,6 +213,9 @@ actions.onPending = (pane, text) => { queue.push(pane, text); scheduleState(); }
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
 const activity = new Activity();
 let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
+// Sprache für Push-Nachrichten und Mails: die zuletzt in der App gewählte
+const L = () => settings.lang || "en";
+setAppLang(L());
 if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
 // Gesendete "!"-Zeilen aus Codeblöcken: Sitzung|Zeile -> Zeitpunkt, damit jedes Gerät "Gesendet" anzeigt
@@ -239,6 +247,34 @@ export const hooks = { onStatus: [] as ((a: Agent, from: Status, to: Status, s: 
 
 let verify: ((r: Request) => Promise<{ email: string } | null>) | null = null;
 if (CFG.auth.kind === "cloudflare") verify = accessVerifier(CFG.auth.issuer, CFG.auth.aud, CFG.auth.emails);
+// Eigene Anmeldung: Sitzungs-Cookie nach Passwort plus TOTP oder Passkey
+const LOCAL = CFG.auth.kind === "local" ? new LocalAuth(STATE_DIR, ORIGIN) : null;
+if (LOCAL) {
+  verify = async r => (LOCAL.check(r) ? { email: "" } : null);
+  if (!LOCAL.configured()) console.error("Anmeldung: noch kein Passwort gesetzt. Auf dem Server: bun server/authcli.ts passwort");
+}
+// Ohne Anmeldung erreichbar: die Login-Seite und was sie braucht
+const LOGIN_FILES = new Set(["/login.js", "/app.css", "/favicon.svg", "/favicon.ico", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest", "/i18n.js", "/lang-en.js"]);
+async function loginRoute(req: Request, url: URL, ok: boolean): Promise<Response | null> {
+  const p = url.pathname;
+  if (req.method === "GET" && p === "/login") return ok ? new Response(null, { status: 302, headers: { location: "/" } }) : serveStatic("/login.html");
+  if (req.method === "GET" && LOGIN_FILES.has(p)) return serveStatic(p);
+  if (!p.startsWith("/api/auth/") || req.method !== "POST" || ["/api/auth/logout-all"].includes(p) || p.startsWith("/api/auth/passkey/register") || p.startsWith("/api/auth/totp")) return null;
+  if (!checkCsrf(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
+  const b: any = await req.json().catch(() => ({}));
+  const ua = req.headers.get("user-agent") || "";
+  const withCookie = (token: string) => new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "set-cookie": LOCAL!.cookie(token) } });
+  try {
+    if (p === "/api/auth/login") {
+      const r = await LOCAL!.login(String(b.password || ""), b.code ? String(b.code) : undefined, b.ticket ? String(b.ticket) : undefined, ua);
+      return r.token ? withCookie(r.token) : json({ step: "totp", ticket: r.ticket });
+    }
+    if (p === "/api/auth/passkey/options") return json({ challenge: LOCAL!.challenge(), rpId: LOCAL!.rpId, passkeys: LOCAL!.status().passkeys.length });
+    if (p === "/api/auth/passkey/login") return withCookie(await LOCAL!.passkeyLogin(b, ua));
+    if (p === "/api/auth/logout") { LOCAL!.logout(req); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL!.clearCookie() } }); }
+  } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
+  return null;
+}
 
 // Verlaufsdaten je Agent, zwischengespeichert nach Änderungszeit der Datei
 const sessions = new Map<string, { mtime: number; info: SessionInfo | null }>();
@@ -842,8 +878,41 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && p === "/api/settings/mail/test") {
     const s = loadSmtp(STATE_DIR); if (!s) return fail(409, "Kein Mailserver eingerichtet");
     const to = String((await body()).to || s.from).trim();
-    try { await sendMail(s, smtpPass(STATE_DIR), [to], "herdr: Testmail", "Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken."); return json({ ok: true, to }); }
+    try { await sendMail(s, smtpPass(STATE_DIR), [to], tr("herdr: Testmail", L()), tr("Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken.", L())); return json({ ok: true, to }); }
     catch (e: any) { return fail(e instanceof MailError ? e.status : 424, String(e?.message || e).slice(0, 300)); }
+  }
+  // Zustand sichern und umziehen: Export als JSON (Geheimnisse nur verschlüsselt), Import mit Vorschau, danach Neustart
+  if (req.method === "POST" && p.startsWith("/api/backup/")) {
+    const b: any = await body();
+    try {
+      if (p === "/api/backup/export") return json(await makeExport(STATE_DIR, b.secrets ? String(b.password || "") : undefined));
+      const r: any = await readExport(b.file, b.password ? String(b.password) : undefined, !!b.skipSecrets);
+      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? (JSON.parse(r.files["jobs.json"]) as unknown[]).length : 0 };
+      if (p === "/api/backup/check") return json(summary);
+      if (p === "/api/backup/import") {
+        const done = applyImport(STATE_DIR, r.files);
+        console.log("Import: " + done.join(", ") + ", Neustart");
+        setTimeout(() => process.exit(75), 800);
+        return json({ ...summary, done });
+      }
+    } catch (e) { if (e instanceof BackupError) return fail(e.status, e.message); throw e; }
+    return fail(404, "Nicht gefunden");
+  }
+  // Eigene Anmeldung verwalten (nur angemeldet): Passwort, Authenticator-App, Passkeys, alle Geräte abmelden
+  if (p.startsWith("/api/auth/")) {
+    if (!LOCAL) return fail(404, "Eigene Anmeldung ist nicht eingeschaltet");
+    try {
+      if (req.method === "GET" && p === "/api/auth/security") return json(LOCAL.status());
+      if (req.method === "PUT" && p === "/api/auth/password") { const b = await body(); await LOCAL.setPassword(String(b.password || ""), String(b.old || "")); return json({ ok: true }); }
+      if (req.method === "POST" && p === "/api/auth/totp/start") { const t = LOCAL.totpStart(); return json({ ...t, svg: qrSvg(t.uri) }); }
+      if (req.method === "POST" && p === "/api/auth/totp/confirm") { LOCAL.totpConfirm(String((await body()).code || "")); return json(LOCAL.status()); }
+      if (req.method === "POST" && p === "/api/auth/totp/remove") { await LOCAL.totpRemove(String((await body()).password || "")); return json(LOCAL.status()); }
+      if (req.method === "POST" && p === "/api/auth/passkey/register-options") return json(LOCAL.registerOptions());
+      if (req.method === "POST" && p === "/api/auth/passkey/register") { LOCAL.register(await body()); return json(LOCAL.status()); }
+      if (req.method === "DELETE" && (r = p.match(/^\/api\/auth\/passkey\/([\w-]{16,1400})$/))) { LOCAL.removePasskey(r[1]); return json(LOCAL.status()); }
+      if (req.method === "POST" && p === "/api/auth/logout-all") { LOCAL.logout(req, true); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL.clearCookie() } }); }
+    } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
+    return fail(404, "Nicht gefunden");
   }
   // Hintergrund-KI: Anbieter, Adresse und Modell der eigenen API; der Schlüssel wird nie zurückgegeben
   if (req.method === "GET" && p === "/api/settings/ai") return json(aiView());
@@ -1049,7 +1118,9 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "PUT" && p === "/api/settings") {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours };
+    const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr") };
+    setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }
   for (const h of extraRoutes) { const res = await h(req, url); if (res) return res; }
@@ -1079,7 +1150,12 @@ export const server = Bun.serve({
       const up = await browserHealth(BROWSER);
       return json({ ok: up }, up ? 200 : 503);
     }
-    if (verify && !(await verify(req))) return fail(401, "Nicht angemeldet");
+    if (LOCAL) { const r = await loginRoute(req, url, LOCAL.check(req)); if (r) return r; }
+    if (verify && !(await verify(req))) {
+      // Eigene Anmeldung: Seitenaufrufe zur Login-Seite umleiten, API und WebSocket bekommen 401
+      if (LOCAL && req.method === "GET" && !isUpgrade(req) && !url.pathname.startsWith("/api/")) return new Response(null, { status: 302, headers: { location: "/login" } });
+      return fail(401, "Nicht angemeldet");
+    }
     // Browser-Ansicht: eigene Oberfläche, deshalb ohne X-Herdr-App, aber nur vom eigenen Origin (Schreiben und WebSocket)
     if (subPath(url.pathname) !== null) {
       if (!BROWSER) return fail(404, "Nicht gefunden");
@@ -1160,7 +1236,7 @@ const vapidKey = setupVapid(/^https:/.test(ORIGIN) ? ORIGIN : "mailto:herdr-app@
 const pushHub = new PushHub();
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date())) return;
-  pushHub.notifyAll(pushPayload(a, to)).catch(e => console.error("Push:", e));
+  pushHub.notifyAll(pushPayload(a, to, L())).catch(e => console.error("Push:", e));
 });
 extraRoutes.push(async (req, url) => {
   if (req.method === "GET" && url.pathname === "/api/push/key") return json({ key: vapidKey, subscribed: pushHub.count() });
@@ -1169,7 +1245,7 @@ extraRoutes.push(async (req, url) => {
     return json({ ok: true });
   }
   if (req.method === "POST" && url.pathname === "/api/push/test") {
-    await pushHub.notifyAll({ title: "herdr", body: "Testnachricht: Push funktioniert.", pane: "" });
+    await pushHub.notifyAll({ title: settings.name || "herdr", body: tr("Testnachricht: Push funktioniert.", L()), pane: "" });
     return json({ ok: true, subscribed: pushHub.count() });
   }
   return null;

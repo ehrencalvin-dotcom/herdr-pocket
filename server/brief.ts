@@ -1,5 +1,6 @@
 // Zusammenfassung über alle Agents: was seit einem Zeitpunkt passiert ist (Nachrichten, Schritte, Dateien, Commits, Kosten).
 // Auf Wunsch fasst Haiku jeden Agent in zwei Sätzen zusammen, über "claude -p" mit dem Abo, ohne gespeicherte Sitzung.
+import { langWord, langWordDat } from "./i18n.ts";
 import { messageCost } from "./cost.ts";
 import { splitAnswers } from "./transcript.ts";
 import type { Exec } from "./git.ts";
@@ -66,7 +67,7 @@ export function briefPrompt(it: { project: string; title: string; status: string
     (it.commits.length ? "Commits: " + it.commits.slice(0, 8).join("; ") + "\n" : "") +
     (it.files.length ? "Geänderte Dateien: " + it.files.slice(0, 12).map(f => f.split("/").pop()).join(", ") + "\n" : "") +
     "\n<auszug>\n" + it.excerpt + "\n</auszug>\n\n" +
-    "Fasse auf Deutsch in höchstens zwei kurzen Sätzen zusammen, was erledigt wurde und ob etwas offen ist oder auf eine Antwort wartet. " +
+    "Fasse " + langWordDat() + " in höchstens zwei kurzen Sätzen zusammen, was erledigt wurde und ob etwas offen ist oder auf eine Antwort wartet. " +
     "Nur die Zusammenfassung, ohne Einleitung, ohne Aufzählung, ohne Markdown und ohne Gedankenstriche.";
 }
 
@@ -80,7 +81,7 @@ export async function summarize(exec: Exec, it: BriefItem, since: number, ask?: 
   const c = cache.get(k);
   if (c) return c;
   if (ask) {
-    const s = (await ask({ system: "Du fasst Arbeitsstände knapp auf Deutsch zusammen.", user: briefPrompt(it), claudeModel: "haiku", timeoutMs: 90_000 })).trim().replace(/\s*[\u2013\u2014]\s*/g, ", ");
+    const s = (await ask({ system: "Du fasst Arbeitsstände knapp " + langWordDat() + " zusammen.", user: briefPrompt(it), claudeModel: "haiku", timeoutMs: 90_000 })).trim().replace(/\s*[\u2013\u2014]\s*/g, ", ");
     if (!s) throw new Error("Zusammenfassung ging nicht");
     cache.set(k, s);
     return s;

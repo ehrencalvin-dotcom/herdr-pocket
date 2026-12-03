@@ -3,7 +3,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { parseUpstream } from "./browser.ts";
 
-export type Auth = { kind: "none" } | { kind: "cloudflare"; issuer: string; aud: string; emails: string[] };
+export type Auth = { kind: "none" } | { kind: "local" } | { kind: "cloudflare"; issuer: string; aud: string; emails: string[] };
 export type Config = { origin: string; auth: Auth; imageDir: string; browser: string | null };
 
 export class ConfigError extends Error {}
@@ -20,8 +20,10 @@ export function loadConfig(env: Env, home: string, dev = false): Config {
   const origin = (env.HERDR_APP_ORIGIN || "").replace(/\/+$/, "");
   if (!/^https?:\/\/[^/]+$/.test(origin)) throw new ConfigError("HERDR_APP_ORIGIN fehlt oder ist ungültig, z. B. https://herdr.example.com");
   if (env.HERDR_APP_AUTH === "none") return { origin, auth: { kind: "none" }, imageDir, browser };
+  // Eigene Anmeldung (Passwort plus TOTP oder Passkey), siehe localauth.ts
+  if (env.HERDR_APP_AUTH === "local") return { origin, auth: { kind: "local" }, imageDir, browser };
   const team = (env.CF_ACCESS_TEAM_DOMAIN || "").replace(/\/+$/, "");
-  if (!team) throw new ConfigError("Anmeldung fehlt: CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD (oder CF_ACCESS_AUD_FILE) und HERDR_APP_EMAIL setzen, oder HERDR_APP_AUTH=none");
+  if (!team) throw new ConfigError("Anmeldung fehlt: HERDR_APP_AUTH=local (eigenes Passwort), oder CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD (oder CF_ACCESS_AUD_FILE) und HERDR_APP_EMAIL für Cloudflare Access, oder HERDR_APP_AUTH=none");
   const issuer = /^https:\/\//.test(team) ? team : "https://" + team;
   let aud = (env.CF_ACCESS_AUD || "").trim();
   if (!aud && env.CF_ACCESS_AUD_FILE) aud = readFileSync(env.CF_ACCESS_AUD_FILE, "utf8").trim();

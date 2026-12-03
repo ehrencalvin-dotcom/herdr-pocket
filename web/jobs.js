@@ -15,12 +15,12 @@
   }
   const when = ts => {
     if (!ts) return "";
-    const d = new Date(ts), now = new Date(), tm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const d = new Date(ts), now = new Date(), tm = d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
     const day = new Date(d).setHours(0, 0, 0, 0), today = new Date(now).setHours(0, 0, 0, 0);
     if (day === today) return "heute " + tm;
     if (day === today + 86400_000) return "morgen " + tm;
     if (day === today - 86400_000) return "gestern " + tm;
-    return d.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" }) + " " + tm;
+    return d.toLocaleDateString(I18N.locale(), { weekday: "short", day: "numeric", month: "numeric" }) + " " + tm;
   };
   const dur = ms => ms < 60_000 ? Math.round(ms / 1000) + " s" : Math.round(ms / 60_000) + " min";
   const home = p => String(p || "").replace(/^\/home\/[^/]+/, "~");

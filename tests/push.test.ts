@@ -46,3 +46,11 @@ test("Push-Text enthält Projekt und Status, nicht den Sitzungstitel", async () 
   expect(JSON.stringify(p)).not.toContain("geheim");
   expect(p.pane).toBe("w1:p1");
 });
+
+test("Push auf Englisch: nur der feste Teil wird übersetzt, der Projektname bleibt", async () => {
+  const { pushPayload } = await import("../server/push.ts");
+  const p = pushPayload({ id: "w1:p1", project: "Hochzeit" } as any, "blocked", "en");
+  expect(p.title).toBe("Hochzeit waiting for you");
+  expect(p.body).toBe("Approval needed");
+  expect(pushPayload({ id: "w1:p1", project: "x" } as any, "done", "de").title).toBe("x ist fertig");
+});

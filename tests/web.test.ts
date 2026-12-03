@@ -39,6 +39,13 @@ beforeAll(() => {
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
+      if (u.pathname.startsWith("/api/auth/") || u.pathname.startsWith("/api/backup/")) calls.push({ m: req.method, p: u.pathname, body });
+      if (u.pathname === "/api/auth/security") return SEC.local ? J(SEC.state) : Response.json({ error: "Eigene Anmeldung ist nicht eingeschaltet" }, { status: 404 });
+      if (u.pathname === "/api/auth/totp/start") return J({ secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/herdr?secret=JBSWY3DPEHPK3PXP", svg: '<svg id="qr"></svg>' });
+      if (u.pathname === "/api/auth/totp/confirm") { SEC.state = { ...SEC.state, totp: true }; return J(SEC.state); }
+      if (u.pathname === "/api/backup/export") return J({ format: "herdr-export", version: 1, created: "2026-12-03T10:00:00.000Z", files: {} });
+      if (u.pathname === "/api/backup/check") return body.password ? J({ files: ["jobs.json", "telegram.key"], secret: true, hasSecrets: true, created: "2026-12-03T10:00:00.000Z", jobs: 2 }) : J({ files: ["jobs.json"], secret: false, hasSecrets: true, created: "2026-12-03T10:00:00.000Z", jobs: 2 });
+      if (u.pathname === "/api/backup/import") return J({ files: ["jobs.json"], done: ["jobs.json", "telegram.key"] });
       if (u.pathname === "/api/settings/features") {
         if (req.method === "PUT") { if (body && Array.isArray(body.kinds)) FEAT.features.kinds = body.kinds; for (const k of ["telegram", "answers"]) if (body && typeof body[k] === "boolean") { if (k === "answers") FEAT.answers = { state: body[k] ? "an" : "aus", agents: { claude: body[k] ? "an" : "aus", opencode: body[k] ? "an" : "aus" } }; else (FEAT.features as any)[k] = body[k]; } }
         return J(FEAT);
@@ -75,7 +82,7 @@ beforeAll(() => {
       if (u.pathname === "/api/settings/browser") return J(BSTAT);
       if (u.pathname === "/api/settings/browser/mcp") return J({ mcp: { ...BSTAT.mcp, version: body.version, cdp: body.cdp } });
       if (u.pathname === "/api/settings/browser/restart") return J({ ok: true });
-      if (u.pathname === "/api/settings") return J({ notify: { blocked: true, done: true, working: false }, quiet: true });
+      if (u.pathname === "/api/settings") return J(req.method === "PUT" ? { ...body, name: String(body.name || "").trim() || "herdr" } : { notify: { blocked: true, done: true, working: false }, quiet: true, name: "Werkbank" });
       if (u.pathname.endsWith("/dropped")) return J(body && body.send ? { ok: true } : { ok: true, text: "Hallo nochmal" });
       if (u.pathname.endsWith("/feed") && withWelcome) return J({ feed: [], screen: " ▐▛███▛█   Claude Code v2.1.330\n reflect · roher Text", dialog: null, pending: [] });
       if (u.pathname.endsWith("/feed") && withDrop) return J({ feed: [{ t: "user", v: "Vorher" }], screen: null, dialog: null, pending: [],
@@ -156,6 +163,7 @@ function ev2(w: any, file: any) {
   Object.defineProperty(ev, "clipboardData", { value: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "" } });
   return ev;
 }
+let LANG = "de";
 async function boot(pre?: (w: any) => void, path = "/") {
   const w = new Window({ url: `http://127.0.0.1:${srv.port}${path}`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
   (w as any).WebSocket = FakeWS;
@@ -164,6 +172,10 @@ async function boot(pre?: (w: any) => void, path = "/") {
   const html = (await Bun.file(join(WEB, "index.html")).text()).replace(/<script[^>]*><\/script>/g, "").replace(/<link[^>]*>/g, "");
   FakeWS.last = null;
   w.document.write(html);
+  // Die Tests prüfen die deutschen Texte; Englisch hat einen eigenen Test
+  if (!(w as any).__lang) w.localStorage.setItem("herdr-lang", LANG);
+  (w as any).eval(await Bun.file(join(WEB, "lang-en.js")).text());
+  (w as any).eval(await Bun.file(join(WEB, "i18n.js")).text());
   (w as any).eval(await Bun.file(join(WEB, "api.js")).text());
   (w as any).__authLost = 0;
   (w as any).HerdrApi.authLost = () => { (w as any).__authLost++; };
@@ -1304,6 +1316,7 @@ test("Im normalen Browser steht der offene Agent weiter in der Adresse", async (
   await w.happyDOM.abort(); w.close();
 });
 
+const SEC: { local: boolean; state: any } = { local: false, state: { configured: true, totp: false, passkeys: [] } };
 async function openSettings() {
   const w = await boot();
   (w.document.querySelector('[data-tab="settings"]') as any).click();
@@ -2412,4 +2425,136 @@ test("Eigene Tipps (Codex, opencode): Karte, Wusste ich schon merkt auf dem Serv
     expect(calls.find(c => c.p.endsWith("/tip"))!.body).toEqual({ key: "known", own: true, id: "oc-undo" });
     await w.happyDOM.abort(); w.close();
   } finally { quickFeed = null; quickTip = null; }
+});
+
+test("Anmeldung: ohne eigene Anmeldung kein Abschnitt; mit ihr Warnung, QR-Code und Bestätigung", async () => {
+  SEC.local = false;
+  let w = await openSettings();
+  await new Promise(r => setTimeout(r, 150));
+  expect((w.document.getElementById("secWrap") as any).hidden).toBe(true);
+  SEC.local = true; SEC.state = { configured: true, totp: false, passkeys: [] };
+  w = await openSettings();
+  await new Promise(r => setTimeout(r, 150));
+  const d = w.document;
+  expect((d.getElementById("secWrap") as any).hidden).toBe(false);
+  expect(d.getElementById("secGroup")!.textContent).toContain("Nur mit dem Passwort geschützt");
+  (d.querySelector("[data-sec-totp]") as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect(d.getElementById("qr")).toBeTruthy();
+  expect(d.querySelector(".secret")!.textContent).toBe("JBSW Y3DP EHPK 3PXP");
+  (d.getElementById("sCode") as any).value = "123456";
+  calls.length = 0;
+  (d.querySelector("[data-sec-totp-ok]") as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect(calls.find(c => c.p === "/api/auth/totp/confirm")!.body).toEqual({ code: "123456" });
+  expect(d.getElementById("secGroup")!.textContent).toContain("Eingerichtet");
+  expect(d.getElementById("secGroup")!.textContent).not.toContain("Nur mit dem Passwort");
+  SEC.local = false;
+});
+
+test("Sichern: Import prüft erst und fragt nach dem Passwort für Geheimnisse, Export mit Passwort", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  calls.length = 0;
+  // Datei wählen: verschlüsselte Geheimnisse, also zuerst ohne Passwort geprüft
+  (d.querySelector("[data-bk-pick]") as any).click();
+  const inp = d.getElementById("bkFile") as any;
+  Object.defineProperty(inp, "files", { value: [new w.File([JSON.stringify({ format: "herdr-export", version: 1, files: {}, secrets: { data: "x" } })], "herdr-export.json")] });
+  inp.onchange();
+  await new Promise(r => setTimeout(r, 150));
+  expect(d.getElementById("bkGroup")!.textContent).toContain("Geheimnisse werden übersprungen");
+  expect(d.getElementById("bkInPw")).toBeTruthy();
+  (d.getElementById("bkInPw") as any).value = "dateipasswort1";
+  (d.querySelector("[data-bk-check]") as any).click();
+  await new Promise(r => setTimeout(r, 150));
+  expect(d.getElementById("bkGroup")!.textContent).toContain("2 Aufträge, mit Geheimnissen");
+  (d.querySelector("[data-bk-import]") as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect(calls.find(c => c.p === "/api/backup/import")!.body.password).toBe("dateipasswort1");
+  // Export zuletzt: der Download-Link würde die Testseite verlassen
+  (d.querySelector("[data-bk-sec]") as any).click();
+  (d.getElementById("bkPw") as any).value = "dateipasswort1";
+  (d.querySelector("[data-bk-export]") as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect(calls.find(c => c.p === "/api/backup/export")!.body).toEqual({ secrets: true, password: "dateipasswort1" });
+});
+
+test("Englisch ist Standard: Oberfläche übersetzt, Chat-Inhalte bleiben, Umschalter auf Deutsch", async () => {
+  LANG = "en";
+  try {
+    const w = await boot();
+    const d = w.document;
+    await new Promise(r => setTimeout(r, 150));
+    // happy-dom meldet DOM-Änderungen nicht immer an den MutationObserver; im Browser geprüft. Darum einmal selbst anstoßen.
+    (w as any).I18N.apply();
+    expect(d.documentElement.lang).toBe("en");
+    expect(d.body.textContent).toContain("waiting");
+    expect((w as any).I18N.tr("vor 10 Min")).toBe("10 min ago");
+    expect((w as any).I18N.tr("Wartet auf dich")).toBe("Waiting for you");
+    expect((w as any).I18N.tr("Ergebnisse aus raus")).not.toContain("off");
+    (d.querySelector('[data-agent="w1:p1"]') as any).click();
+    await new Promise(r => setTimeout(r, 150));
+    // Eigene Nachricht "Hallo" bleibt deutsch, auch wenn sie ein bekanntes Wort wäre
+    expect([...d.querySelectorAll(".msg-user")].some((e: any) => e.textContent.includes("Hallo"))).toBe(true);
+    (d.querySelector('[data-tab="settings"]') as any).click();
+    await new Promise(r => setTimeout(r, 200));
+    (w as any).I18N.apply();
+    const set = d.getElementById("p-main")!.textContent!;
+    expect(set).toContain("Language");
+    expect(set).toContain("App language");
+    expect(set).not.toContain("Einstellungen");
+    expect(d.querySelector('[data-lang="en"]')!.getAttribute("aria-pressed")).toBe("true");
+    let reloaded = false;
+    (w as any).location.reload = () => { reloaded = true; };
+    calls.length = 0;
+    (d.querySelector('[data-lang="de"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(w.localStorage.getItem("herdr-lang")).toBe("de");
+    expect(reloaded).toBe(true);
+  } finally { LANG = "de"; }
+});
+
+test.skipIf(!process.env.I18N_SCAN)("Sammeln: deutsche Reste in der englischen Oberfläche", async () => {
+  LANG = "en";
+  const found = new Set<string>();
+  const SKIP = ".msg-text,.msg-user,.msg-bash,.term,.screenfeed,.codeblock,.codewrap,.diff,.tablewrap,.compact,.thinking,.ask,.opts,.gcommit,.prt,.rp-body,.rp-diag,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style";
+  const scan = (d: any) => {
+    const rec = (n: any) => { if (n.nodeType === 3) { const t = n.data.trim(); if (t && !(n.parentElement && n.parentElement.closest(SKIP))) found.add(t); } for (let c = n.firstChild; c; c = c.nextSibling) rec(c); };
+    rec(d.body);
+    d.querySelectorAll("[title],[placeholder],[aria-label]").forEach((e: any) => { for (const a of ["title", "placeholder", "aria-label"]) { const v = e.getAttribute(a); if (v && !e.closest(".msg-text,.msg-user")) found.add(v); } });
+  };
+  const wait = (ms = 200) => new Promise(r => setTimeout(r, ms));
+  try {
+    for (const view of ["agent", "settings", "jobs", "activity", "spaces"]) {
+      SEC.local = true;
+      const w = await boot(); const d = w.document; await wait();
+      if (view === "agent") (d.querySelector('[data-agent="w1:p1"]') as any).click();
+      else (d.querySelector('[data-tab="' + view + '"]') as any)?.click();
+      await wait(400); scan(d);
+      if (view === "agent") { (d.querySelector('[data-view="changes"]') as any)?.click(); await wait(); scan(d); }
+      if (view === "jobs") { (d.querySelector("[data-job-new]") as any)?.click(); await wait(); scan(d); }
+    }
+  } finally { LANG = "de"; SEC.local = false; }
+  await Bun.write(process.env.I18N_SCAN!, JSON.stringify([...found], null, 0));
+});
+
+
+
+test("Name der App: vom Server oben links und im Titel, in den Einstellungen änderbar", async () => {
+  const w = await boot(); const d = w.document;
+  await new Promise(r => setTimeout(r, 100));
+  expect(d.getElementById("appName")!.textContent).toBe("Werkbank");
+  expect(d.title).toBe("Werkbank");
+  (d.querySelector('[data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  const inp = d.getElementById("sName") as any;
+  expect(inp.value).toBe("Werkbank");
+  inp.value = "  Meine Agents ";
+  calls.length = 0;
+  (d.querySelector("[data-name-save]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")?.body.name).toBe("  Meine Agents ");
+  expect(d.getElementById("appName")!.textContent).toBe("Meine Agents");
+  expect(w.localStorage.getItem("herdr-name")).toBe("Meine Agents");
+  await w.happyDOM.abort(); w.close();
 });

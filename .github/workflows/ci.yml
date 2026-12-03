@@ -1,5 +1,5 @@
 # Jeder Push und jeder Pull Request: Unit- und Oberflächentests, danach die komplette Installation auf einem frischen
-# Ubuntu mit allen Bausteinen (tests/e2e/install-e2e.sh). Die App bietet ein Update nur an, wenn beides grün ist.
+# Ubuntu 22.04, 24.04 und arm64, mit allen Bausteinen und mit abgewählten (tests/e2e/install-e2e.sh). Die App bietet ein Update nur an, wenn beides grün ist.
 name: CI
 
 on:
@@ -55,16 +55,30 @@ jobs:
       - run: bash tests/e2e/pkg-e2e.sh
 
   install:
-    name: Installation von Grund auf
+    name: Installation ${{ matrix.name }}
     needs: test
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Alle Bausteine, dazu Update, Abschalten in der App, Abwählen im Assistenten
+          - { name: "voll (Ubuntu 24.04)", os: ubuntu-24.04, ohne: "", login: "" }
+          - { name: "voll (Ubuntu 22.04)", os: ubuntu-22.04, ohne: "", login: "" }
+          # arm64: ohne Browser (Chrome gibt es dort nicht)
+          - { name: "arm64 (Ubuntu 24.04)", os: ubuntu-24.04-arm, ohne: "", login: "" }
+          # Jeder Baustein einmal abgewählt, verteilt auf zwei Läufe; einer davon mit Passwort-Anmeldung
+          - { name: "ohne Codex, Browser, Telegram, Antwortknöpfe, gh, mit Passwort", os: ubuntu-24.04, ohne: "AG_CODEX BROWSER TELEGRAM ANSWERS GH", login: passwort }
+          - { name: "ohne opencode, Sprache, Mail, Tipps, Abo-Anzeige, Suche, Firewall", os: ubuntu-24.04, ohne: "AG_OPENCODE VOICE MAIL TIPS AGENT_TIPS USAGE SEARCH FIREWALL", login: "" }
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: install.sh mit allen Bausteinen, Update, Abwählen
+      - name: install.sh, prüfen, Update
         run: bash tests/e2e/install-e2e.sh
         env:
+          E2E_OHNE: ${{ matrix.ohne }}
+          E2E_LOGIN: ${{ matrix.login }}
           # optional (Repo-Secret, aus "claude setup-token"): testet zusätzlich einen echten Claude-Agent
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
