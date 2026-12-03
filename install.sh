@@ -9,7 +9,8 @@
 # Antworten: ~/.config/herdr-app/install.conf, Compose-Dateien: ~/.config/herdr-app/docker.
 # Umgebung (für Tests und besondere Fälle): POCKET_HOME (Heimatordner, Standard $HOME), POCKET_IMAGE, POCKET_TAG,
 # POCKET_PROJECT (Name des Compose-Projekts), POCKET_SRC (Quellordner für die Entwicklung), POCKET_DOCKER=1 (Docker für Agents),
-# POCKET_PULL=0 (keine Images laden), POCKET_PRUNE=0 (alte Images nicht aufräumen).
+# POCKET_PULL=0 (keine Images laden), POCKET_PRUNE=0 (alte Images nicht aufräumen), POCKET_IGNORE_LEGACY=1 (zweite
+# Installation neben einer alten ohne Docker, mit eigenem POCKET_HOME und eigenen Ports: die alte bleibt unangetastet).
 
 # ---------- Hilfsfunktionen ohne Seiteneffekte (tests/install.test.sh lädt sie mit source) ----------
 
@@ -105,6 +106,8 @@ json_str() {
 legacy_scan() { # legacy_scan browser-ordner
   local u
   LEGACY_UNITS=(); LEGACY_BROWSER=0; LEGACY_CF=0; LEGACY_FW=0
+  # Zweite Installation neben einer alten auf demselben Rechner (eigener POCKET_HOME, eigene Ports): die alte bleibt
+  [ "${POCKET_IGNORE_LEGACY:-0}" != 1 ] || return 0
   if command -v systemctl >/dev/null 2>&1; then
     for u in herdr-pocket.service herdr-app.service herdr.service; do
       if systemctl --user is-active --quiet "$u" 2>/dev/null || systemctl --user is-enabled --quiet "$u" 2>/dev/null; then LEGACY_UNITS+=("$u"); fi

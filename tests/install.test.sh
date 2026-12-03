@@ -212,6 +212,9 @@ check "alte Dienste: Hinweis auf --migrate" out "--migrate"
 check "alte Dienste: nichts angehalten" not logged "disable --now"
 check "alte Dienste: kein Container gestartet" not logged "up -d"
 check "alte Dienste: kein Setup-Container" not logged "run --rm --no-deps"
+POCKET_IGNORE_LEGACY=1 FAKE_UNITS="herdr.service herdr-pocket.service" inst --yes; c=$?
+check "zweite Installation neben der alten: kein Abbruch" test $c = 0
+check "zweite Installation: alte Dienste bleiben" not logged "disable --now"
 FAKE_UNITS="herdr.service herdr-pocket.service" inst --yes --migrate; c=$?
 check "--migrate endet mit 0" test $c = 0
 check "--migrate schaltet die alten Dienste ab" logged "systemctl --user disable --now herdr-pocket.service herdr.service"
