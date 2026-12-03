@@ -975,5 +975,7 @@ window.I18N_EN = {
 "✨ Optimieren": "✨ Optimize",
 "Lade Modelle von Codex …": "Loading Codex models …",
 "Codex hat noch keine Modellliste. Einmal Codex starten, dann stehen die Modelle hier. Bis dahin gilt die Vorgabe von Codex.": "Codex has no model list yet. Start Codex once, then the models show up here. Until then Codex uses its default.",
-"(Vorgabe)": "(default)"
+"(Vorgabe)": "(default)",
+"Modell, Effort": "Model, effort",
+"Modell und Effort bleiben.": "Model and effort are kept."
 };

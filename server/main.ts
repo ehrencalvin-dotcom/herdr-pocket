@@ -639,6 +639,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
     if ((b.model || b.effort) && !(await session(a))) return fail(409, "Modell und Effort gehen erst, wenn die Sitzung eine Nachricht hat");
+    if (a.kind === "codex") { const bad = checkCodex(codexModels().models, b.model ? String(b.model) : undefined, b.effort ? String(b.effort) : undefined); if (bad) return fail(400, bad); }
     await actions.setConfig(a.id, { mode: b.mode, model: b.model, effort: b.effort });
     if (a.sessionId && (b.model || b.effort)) cfgSet.set(a.sessionId, { model: b.model || null, effort: b.effort || null, at: Date.now() });
     sessions.delete(a.id); scheduleState(); return json({ ok: true });

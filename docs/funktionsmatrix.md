@@ -18,8 +18,9 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Vorlesen | ✓ | ✓ | ✓ | Chatverlauf |
 | Live-Gespräch | ✓ | ✓ | ✓ | über die Hintergrund-KI: `claude -p`, `codex exec` oder eigene API (gestreamt) |
 | Modell und Effort beim Start wählen | ✓ | ✓ | ✗ | Claude: feste Liste; Codex: Liste aus `~/.codex/models_cache.json` (pflegt Codex selbst), Vorgabe aus `~/.codex/config.toml`, Start mit `codex -m … -c model_reasoning_effort=…` |
-| Modell, Modus, Effort im laufenden Agent wechseln | ✓ | ✗ | ✗ | nur Claude-Optionen; bei Codex im Agent `/model` |
-| Neu starten, Schlafen legen, Aufwecken | ✓ | ✓ | ✓ | `claude --resume`, `codex resume`, `opencode --session`; Codex braucht die Sitzung vom herdr-Hook (Hook-Vertrauen) |
+| Modell und Effort im laufenden Agent wechseln | ✓ | ✓ | ✗ | beenden und Sitzung mit den neuen Werten fortsetzen (`claude --resume … --model … --effort …`, `codex resume … -m … -c model_reasoning_effort=…`); gilt nur für diesen Agent, die Vorgabe bleibt |
+| Modus wechseln | ✓ | ✗ | ✗ | nur Claude |
+| Neu starten, Schlafen legen, Aufwecken | ✓ | ✓ | ✓ | `claude --resume`, `codex resume`, `opencode --session`; Codex braucht die Sitzung vom herdr-Hook (Hook-Vertrauen); Claude und Codex behalten Modell und Effort |
 | Slash-Befehle vervollständigen | ✓ | ✓ | ✓ | Claude: eingebaut plus `~/.claude`, Projekt, Plugins; Codex und opencode: feste, im Programm geprüfte Liste |
 | Kosten, Token, Abo-Anzeige | ✓ | ✗ | ✗ | bewusst nur Claude: Codex läuft übers ChatGPT-Abo, opencode oft mit lokaler KI, Listenpreise wären irreführend |
 | Suche in allen Verläufen | ✓ | ✓ | ✓ | Claude und Codex per ripgrep, opencode per SQLite; Fortsetzen aus der Suche je Agent |

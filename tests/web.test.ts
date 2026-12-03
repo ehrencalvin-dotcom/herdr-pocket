@@ -2298,6 +2298,40 @@ test("Neuer Agent mit Codex: Modell und Effort aus der Liste von Codex, beim Sta
   } finally { st.features = was; }
 });
 
+test("Laufender Codex-Agent: Modell und Effort im Kopf, Wechsel schickt beides zusammen", async () => {
+  const st = STATE as any, ag = st.agents[1], was = { ...ag };
+  Object.assign(ag, { kind: "codex", model: "gpt-6-luna", effort: "medium", status: "idle", mode: null });
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 150));
+    // Anzeigename aus der Liste von Codex statt des Kürzels
+    const head = [...d.querySelectorAll(".cfgrow .cfg")].map((b: any) => b.textContent).join("|");
+    expect(head).toContain("GPT-6-Luna");
+    expect(head).toContain("Effortmittel");
+    (d.querySelector(".cfgrow [data-cfg]") as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const models = [...d.querySelectorAll('#sheetHost [data-set="model"]')].map((b: any) => b.dataset.val);
+    expect(models).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
+    expect(d.querySelector('#sheetHost [data-set="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("gpt-6-luna");
+    // Effort-Stufen des aktuellen Modells, "ultra" gibt es bei Luna nicht
+    expect([...d.querySelectorAll('#sheetHost [data-set="effort"]')].map((b: any) => b.dataset.val)).toEqual(["low", "medium", "high"]);
+    calls.length = 0;
+    (d.querySelector('#sheetHost [data-set="model"][data-val="gpt-6.2-sol"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const post = calls.find(c => c.m === "POST" && c.p === "/api/agents/w1:p2/config")!;
+    expect(post.body).toEqual({ model: "gpt-6.2-sol", effort: "medium" });
+    // Effort allein: Modell geht mit, sonst nähme "codex resume" die Vorgabe
+    (d.querySelector(".cfgrow [data-cfg]") as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    calls.length = 0;
+    (d.querySelector('#sheetHost [data-set="effort"][data-val="high"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(calls.find(c => c.m === "POST" && c.p === "/api/agents/w1:p2/config")!.body).toEqual({ model: "gpt-6-luna", effort: "high" });
+    await w.happyDOM.abort(); w.close();
+  } finally { for (const k of Object.keys(ag)) delete ag[k]; Object.assign(ag, was); }
+});
+
 test("Ohne Claude: Aufträge-Tab und Optimieren ausgeblendet", async () => {
   const st = STATE as any, was = st.features;
   st.features = { kinds: ["codex", "opencode"], localModel: "", telegram: true, mail: false, search: true, gh: true };

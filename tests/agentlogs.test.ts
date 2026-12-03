@@ -11,7 +11,7 @@ const ev = (item: any, ts = "2026-12-03T10:00:00.000Z") => L({ timestamp: ts, ty
 test("Codex: aufbereitete Einträge werden zu Chat, Werkzeugen, Diff, Antwortknöpfen und Plan", () => {
   const text = [
     L({ timestamp: "2026-12-03T10:00:00.000Z", type: "session_meta", payload: { id: "abc", cwd: "/w/p" } }),
-    L({ type: "turn_context", payload: { model: "gpt-x" } }),
+    L({ type: "turn_context", payload: { model: "gpt-x", effort: "xhigh" } }),
     L({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>..." }] } }),
     ev({ type: "UserMessage", content: [{ type: "text", text: "Mach was" }] }),
     ev({ type: "AgentMessage", content: [{ type: "Text", text: "Ich schaue nach." }] }),
@@ -25,6 +25,7 @@ test("Codex: aufbereitete Einträge werden zu Chat, Werkzeugen, Diff, Antwortkn�
   ].join("\n");
   const i = parseCodex(text);
   expect(i.model).toBe("gpt-x");
+  expect(i.effort).toBe("xhigh");
   expect(i.ctx).toBe(1234);
   expect(i.last).toBe(Date.parse("2026-12-03T10:05:00.000Z"));
   expect(i.feed.map(x => x.t)).toEqual(["user", "text", "tool", "tool", "tool", "diff", "tool", "text"]);

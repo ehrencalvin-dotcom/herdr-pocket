@@ -1017,7 +1017,9 @@
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
         '</div>' +
         '<div class="gutter" style="padding-block:8px 0;background:var(--bg)"><div class="segw"><button type="button" data-view="chat" aria-pressed="' + (state.view === "chat") + '">Chat</button><button type="button" data-view="changes" aria-pressed="' + (state.view === "changes") + '">Änderungen</button><button type="button" data-view="term" aria-pressed="' + (state.view === "term") + '">Terminal</button></div></div>' +
-        (!isClaude(a) ? '<div class="cfgrow gutter"><span class="cfg kind-' + esc(a.kind) + '">' + esc(KIND_LONG[a.kind] || a.kind) + '</span>' + previewBtns(a) + '</div>' : '<div class="cfgrow gutter">' + previewBtns(a) +
+        (!isClaude(a) ? '<div class="cfgrow gutter"><span class="cfg kind-' + esc(a.kind) + '">' + esc(KIND_LONG[a.kind] || a.kind) + '</span>' + previewBtns(a) +
+          (a.kind === "codex" && a.sessionId ? (codexList ? "" : (loadCodexModels().then(() => { if (state.agent === a.id) renderMain(); }), "")) + '<button type="button" class="cfg" data-cfg><span class="k">Modell</span>' + esc(codexName(a.model)) + CHEV + '</button>' +
+            '<button type="button" class="cfg" data-cfg><span class="k">Effort</span>' + esc(EFF[a.effort] || a.effort || "?") + CHEV + '</button>' : "") + '</div>' : '<div class="cfgrow gutter">' + previewBtns(a) +
           '<button type="button" class="cfg ctx' + (a.ctx >= 80 ? " hot" : "") + '" data-ctx title="Kontext-Füllstand">' + ringSVG(a.ctx || 0) + (a.ctx || 0) + ' %</button>' +
           (a.usage && a.usage.msgs ? '<button type="button" class="cfg" data-usage title="Token-Verbrauch und Kosten zu API-Preisen"><span class="k">API</span>' + usd(a.usage.cost) + '</button>' : "") +
           '<button type="button" class="cfg mode-' + (a.mode === "acceptEdits" ? "edits" : a.mode) + '" data-cfg><span class="k">Modus</span>' + esc(mode.s) + CHEV + '</button>' +
@@ -1636,10 +1638,12 @@
       '<div class="field"><label>Effort</label><div class="segw">' + EFFORTS.map(e => '<button type="button" data-set="' + pre + 'effort" data-val="' + e[0] + '" aria-pressed="' + (c.effort === e[0]) + '">' + esc(e[1]) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>';
   }
   // Codex: Modelle und Effort-Stufen liefert der Server aus der Liste von Codex; null = noch nicht geladen
-  let codexList = null;
-  async function loadCodexModels() {
-    try { codexList = await API.get("/api/codex/models"); } catch (_) { codexList = { models: [], model: null, effort: null }; }
-    const box = $("#codexCfg"); if (box) box.innerHTML = codexFields();
+  let codexList = null, codexLoading = null;
+  function loadCodexModels() {
+    return codexLoading || (codexLoading = (async () => {
+      try { codexList = await API.get("/api/codex/models"); } catch (_) { codexList = { models: [], model: null, effort: null }; }
+      const box = $("#codexCfg"); if (box) box.innerHTML = codexFields();
+    })());
   }
   function codexFields() {
     const L = codexList;
@@ -1652,9 +1656,24 @@
         (m.desc ? '<div class="hint" data-noi18n>' + esc(m.desc) + '</div>' : "") + '</div>' +
       (m.efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + m.efforts.map(e => '<button type="button" data-set="cx-effort" data-val="' + esc(e) + '" aria-pressed="' + (draft.cxEffort === e) + '">' + esc(EFF[e] || e) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
   }
+  const codexName = slug => { const m = codexList && codexList.models.find(x => x.slug === slug); return m ? m.name : slug || "unbekannt"; };
+  // Laufender Codex-Agent: ein Tipp auf Modell oder Effort setzt die Sitzung mit "codex resume … -m … -c …" fort
+  async function openCodexCfg(a) {
+    if (!codexList) await loadCodexModels();
+    const L = codexList, busy = a.status === "working" || a.status === "blocked";
+    const cur = L.models.find(x => x.slug === a.model);
+    const list = L.models.length ? L.models : (a.model ? [{ slug: a.model, name: a.model, desc: "", efforts: [], effort: "" }] : []);
+    const efforts = cur ? cur.efforts : [];
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Agent einstellen"><div class="grab"></div><h2>' + esc(a.project) + '</h2><div class="hint">' + esc(a.title) + '</div>' +
+      '<div class="field"><label>Modell</label><div class="radios">' + list.map(x => '<button type="button" data-set="model" data-val="' + esc(x.slug) + '" aria-pressed="' + (a.model === x.slug) + '"><span class="r"></span><span><b>' + esc(x.name) + '</b>' + (x.desc ? '<small data-noi18n>' + esc(x.desc) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
+      (efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + efforts.map(e => '<button type="button" data-set="effort" data-val="' + esc(e) + '" aria-pressed="' + (a.effort === e) + '">' + esc(EFF[e] || e) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "") +
+      '<div class="hint">' + (busy ? "Der Agent arbeitet gerade. Änderungen gehen erst, wenn er fertig ist." : "Modell und Effort starten die Sitzung kurz neu, der Verlauf bleibt. Gilt nur für diesen Agent.") + '</div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-close-btn style="flex:1">Fertig</button></div></div></div>';
+  }
   function openCfg(id) {
     cfgAgent = id || state.agent;
     const a = byId(cfgAgent); if (!a) return;
+    if (a.kind === "codex") { openCodexCfg(a); return; }
     const c = { mode: a.mode || "default", model: modelKey(a.model), effort: a.effort || "high" };
     const busy = a.status === "working" || a.status === "blocked";
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Agent einstellen"><div class="grab"></div><h2>' + esc(a.project) + '</h2><div class="hint">' + esc(a.title) + '</div>' +
@@ -2145,6 +2164,16 @@
   async function setCfg(id, k, v) {
     const a = byId(id); if (!a) return;
     toast(k === "mode" ? "Modus wird gesetzt …" : "Sitzung startet mit neuen Einstellungen …");
+    if (a.kind === "codex") {
+      // Beides mitschicken: "codex resume" ohne -m nähme sonst die Vorgabe aus config.toml statt des bisherigen Modells
+      const model = k === "model" ? v : a.model, m = codexList && codexList.models.find(x => x.slug === model);
+      const effort = k === "effort" ? v : (a.effort && (!m || m.efforts.includes(a.effort)) ? a.effort : undefined);
+      try {
+        await API.post("/api/agents/" + enc(id) + "/config", { model: model || undefined, effort });
+        toast(k === "model" ? "Modell: " + codexName(v) : "Effort: " + (EFF[v] || v));
+      } catch (e) { toast(e.message); }
+      return;
+    }
     try {
       await API.post("/api/agents/" + enc(id) + "/config", { [k]: v });
       toast(k === "mode" ? "Modus: " + MODE[v].l : k === "model" ? "Modell: " + MODELS.find(m => m.v === v).n : "Effort: " + EFF[v]);
@@ -2389,9 +2418,9 @@
       const a = byId(state.agent); if (!a) return;
       confirmSheet(a.project, a.title, [
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
-        ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : []),
+        ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : a.kind === "codex" && a.sessionId ? [{ l: "Modell, Effort", act: () => openCfg(a.id) }] : []),
         ...(RESUMABLE(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
-        ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : ""), [
+        ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : a.kind === "codex" ? " Modell und Effort bleiben." : ""), [
           ...(a.sessionId ? [{ l: "Neu starten und Sitzung fortsetzen", kind: "primary", act: () => restartAgent(a.id, false) }] : []),
           { l: "Neu starten mit neuer Sitzung", kind: a.sessionId ? undefined : "primary", act: () => restartAgent(a.id, true) },
           { l: "Abbrechen" }]) }] : []),

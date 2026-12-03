@@ -81,6 +81,7 @@ export function parseCodex(text: string, cwd = ""): SessionInfo {
     if (at) info.last = Math.max(info.last, at);
     if (o.type === "session_meta" && p.cwd && !cwd) cwd = p.cwd;
     if (o.type === "turn_context" && p.model) info.model = p.model;
+    if (o.type === "turn_context" && typeof p.effort === "string") info.effort = p.effort;
     if (o.type === "event_msg" && p.type === "thread_settings_applied" && p.thread_settings?.model) info.model = p.thread_settings.model;
     if (o.type === "event_msg" && p.type === "token_count" && p.info?.last_token_usage) info.ctx = Number(p.info.last_token_usage.input_tokens) || info.ctx;
     if (items && o.type === "event_msg" && p.type === "item_completed") {
