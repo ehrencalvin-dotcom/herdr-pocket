@@ -1311,6 +1311,27 @@ async function openSettings() {
   return w;
 }
 
+test("Einstellungen bleiben stehen, wenn ein Agent arbeitet: kein Neuaufbau, Eingabe und Scrollstand bleiben", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p1"]') as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  (d.querySelector('[data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 150));
+  const field = d.getElementById("vModel") as any;
+  field.value = "halb getippt";
+  const sc = d.querySelector("#p-main .scroll") as any; sc.scrollTop = 300;
+  const busy = { ...STATE, agents: STATE.agents.map((a: any) => ({ ...a, status: "working" })) };
+  FakeWS.last!.push({ type: "state", data: busy });
+  // Neue Chat-Nachricht des offenen Agents (der Auslöser beim Springen)
+  FakeWS.last!.push({ type: "feed", pane: "w1:p1" });
+  await new Promise(r => setTimeout(r, 150));
+  expect(d.getElementById("vModel")).toBe(field);
+  expect((d.getElementById("vModel") as any).value).toBe("halb getippt");
+  expect((d.querySelector("#p-main .scroll") as any).scrollTop).toBe(300);
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Einstellungen Spracheingabe: zeigt Anbieter, Modell und nur den Anfang des Schlüssels, Speichern schickt neuen Schlüssel", async () => {
   const w = await openSettings();
   const d = w.document;

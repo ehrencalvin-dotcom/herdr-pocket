@@ -974,9 +974,16 @@
 
   function renderMain() {
     const m = $("#p-main");
+    const was = m.dataset.pane; m.dataset.pane = state.tab;
     if (state.tab === "browser") return;
     if (state.tab === "activity") { m.innerHTML = activityPane(); return; }
-    if (state.tab === "settings") { m.innerHTML = settingsPane(); refreshPushStatus(); loadInteg(); return; }
+    if (state.tab === "settings") {
+      // Nur beim Öffnen bauen. Neue Chat-Nachrichten oder Zustände (laufend, solange ein Agent arbeitet) rufen
+      // renderMain auch auf; ein Neuaufbau ließe die Seite nach oben springen und Eingaben in Feldern verschwinden.
+      // Klicks in den Einstellungen aktualisieren ihre Elemente selbst.
+      if (was === "settings" && m.querySelector(".set")) return;
+      m.innerHTML = settingsPane(); refreshPushStatus(); loadInteg(); return;
+    }
     if (state.tab === "jobs") { m.innerHTML = window.HerdrJobs ? window.HerdrJobs.html() : ""; return; }
     if (state.shell) {
       const x = shellById(state.shell);
