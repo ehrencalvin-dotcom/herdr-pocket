@@ -24,13 +24,13 @@ import { sessionUsage } from "./cost.ts";
 import { accessVerifier } from "./auth.ts";
 import { allowedHosts, hostOk, originOk, pageHeaders, checkCsrf as csrfOk, clientIp } from "./security.ts";
 import { loadConfig, ConfigError } from "./config.ts";
-import { imagePath } from "./images.ts";
+import { imagePath, imageName } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spawn } from "./jobs.ts";
 import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, talkEngine, speech } from "./integ.ts";
-import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
+import { Talk, startClaude, systemPrompt, feedSince, tasksToForward } from "./talk.ts";
 import { loadSmtp, saveSmtp, smtpPass, sendMail, MailError } from "./mail.ts";
 import { loadAi, saveAi, aiKey, pickProvider, PROVIDERS, type Provider, canRunJobs, JOB_ENGINES, complete as aiComplete, talkStarter, runCodexJob, runOpencodeJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
@@ -49,6 +49,10 @@ import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.t
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
+import { runCmd } from "./proc.ts";
+import { coalesce } from "./coalesce.ts";
+import { keepOnly } from "./bounded.ts";
+import { isLongRequest, IDLE_TIMEOUT } from "./longreq.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
@@ -176,24 +180,14 @@ async function browserView() {
 }
 const featureView = () => ({ docker: DOCKER, browserJob: power?.job() ?? null, browserX64: process.arch === "x64", features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
-  try {
-    const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const t = setTimeout(() => p.kill(), timeoutMs);
-    const [o, e] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    const code = await p.exited; clearTimeout(t);
-    return { code, out: o + e };
-  } catch (e: any) { return { code: 127, out: String(e?.message || e) }; }
+  const r = await runCmd(cmd, { env: TOOL_ENV, timeoutMs });
+  return { code: r.code, out: r.out + r.err };
 };
 const MCP_OUT = join(homedir(), ".cache/playwright-mcp");
 // Wie run, aber stdout und stderr getrennt, mit Arbeitsordner und zusätzlichen Umgebungsvariablen (git, gh, claude -p)
 const exec: Exec = async (cmd, o = {}) => {
-  try {
-    const p = Bun.spawn(cmd, { cwd: o.cwd, env: { ...TOOL_ENV, ...(o.env || {}) }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const t = setTimeout(() => p.kill(), o.timeoutMs ?? 30_000);
-    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    const code = await p.exited; clearTimeout(t);
-    return { code, out, err };
-  } catch (e: any) { return { code: 127, out: "", err: String(e?.message || e) }; }
+  const r = await runCmd(cmd, { cwd: o.cwd, env: { ...TOOL_ENV, ...(o.env || {}) }, timeoutMs: o.timeoutMs ?? 30_000 });
+  return { code: r.code, out: r.out, err: r.err };
 };
 const PROJECTS_DIR = join(homedir(), ".claude/projects");
 // Kostenübersicht: alle Verläufe einmal im Hintergrund einlesen (ein paar Sekunden), danach nur Neues
@@ -440,15 +434,8 @@ function broadcast(msg: unknown) {
   const t = JSON.stringify(msg);
   for (const c of clients) { try { c.send(t); } catch {} }
 }
-let pendingState = false;
-function scheduleState() {
-  if (pendingState) return;
-  pendingState = true;
-  setTimeout(async () => {
-    pendingState = false;
-    try { broadcast({ type: "state", data: await stateJson() }); } catch (e) { console.error("Zustand:", e); }
-  }, 50);
-}
+// Nie zwei stateJson gleichzeitig: sonst kann ein älterer Stand als letzter an die Apps gehen
+const scheduleState = coalesce(async () => { broadcast({ type: "state", data: await stateJson() }); }, 50, e => console.error("Zustand:", e));
 poller.addEventListener("snapshot", scheduleState);
 // Wartende Agents: ändert sich die Frage ohne Statuswechsel (Teilfragen), sofort neu verteilen
 const dialogWatch = new DialogWatch();
@@ -518,8 +505,25 @@ poller.addEventListener("status", (e: any) => {
   for (const h of hooks.onStatus) { try { h(agent, from, to, settings); } catch (err) { console.error(err); } }
 });
 
+// Zustellung beim Statuswechsel gescheitert und der Agent bleibt fertig: alle 20 s erneut versuchen
+const delivering = new Set<string>();
+setInterval(() => {
+  for (const id of queue.due(poller.snapshot.agents)) {
+    if (delivering.has(id)) continue;
+    const a = agentOf(id), next = a && queue.onStatus(id, a.status);
+    if (!next) continue;
+    delivering.add(id);
+    actions.sendPrompt(id, next.text).catch(() => queue.restore(id, next)).finally(() => { delivering.delete(id); scheduleState(); });
+  }
+}, 20_000);
+
 // Rückgängig nach dem Beenden
 const undo = new Map<string, { info: any; exp: number }>();
+// Zwischenspeicher je Pane: Einträge geschlossener Panes und abgelaufene Rückgängig-Token aufräumen
+poller.addEventListener("snapshot", () => {
+  keepOnly(new Set(poller.snapshot.agents.map(a => a.id)), sessions, welcomeCache, lastMtime, lastSid, talkEng);
+  for (const [k, u] of undo) if (u.exp < Date.now()) undo.delete(k);
+});
 
 // Schlafen legen: Claude beenden, Fenster schließen, Sitzung merken. Aufwecken startet "claude --resume" in einem neuen Tab.
 const viewed = new Map<string, number>(); // Chat zuletzt in der App geöffnet (Feed abgerufen)
@@ -801,7 +805,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (f.size > MAX_IMG) return fail(413, "Bild ist größer als 25 MB");
     mkdirSync(IMG_DIR, { recursive: true });
     const ext = f.type.split("/")[1].replace("jpeg", "jpg");
-    const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`);
+    const path = join(IMG_DIR, imageName(ext));
     await Bun.write(path, f);
     return json({ path });
   }
@@ -848,10 +852,12 @@ async function route(req: Request, url: URL): Promise<Response> {
     const stream = new ReadableStream({
       async start(ctl) {
         const send = (o: unknown) => { try { ctl.enqueue(enc.encode(JSON.stringify(o) + "\n")); } catch {} };
+        // Lebenszeichen (Leerzeile, die App überspringt sie), damit die Verbindung beim Nachdenken nicht als still gilt
+        const alive = setInterval(() => { try { ctl.enqueue(enc.encode("\n")); } catch {} }, 5000);
         try {
           await talk.say(text, async e => {
             if (e.t === "done") {
-              for (const task of e.tasks) {
+              for (const task of tasksToForward(b.event, e.tasks)) {
                 const cur = agentOf(a.id);
                 try {
                   if (cur && cur.status === "working") { queue.push(a.id, task); scheduleState(); }
@@ -863,6 +869,7 @@ async function route(req: Request, url: URL): Promise<Response> {
             send(e);
           }, () => req.signal.aborted);
         } catch (err: any) { send({ t: "error", v: String(err?.message || err) }); }
+        clearInterval(alive);
         try { ctl.close(); } catch {}
       },
     });
@@ -974,6 +981,8 @@ async function route(req: Request, url: URL): Promise<Response> {
       try {
         const r = await applyImageUpdate(STATE_DIR, await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO));
         activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
+        // Scheitert der Neustart in ctl (Rücksprung auf das alte Image), läuft dieser Prozess weiter: dann wieder freigeben
+        setTimeout(() => { updateBusy = false; broadcast({ type: "update", data: updateView() }); }, 3 * 60_000);
         return json({ ok: true, ...r, restarting: true });   // ctl startet die App mit dem neuen Image neu
       } catch (e: any) {
         updateBusy = false; broadcast({ type: "update", data: updateView() });
@@ -1041,7 +1050,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     try {
       if (p === "/api/backup/export") return json(await makeExport(STATE_DIR, b.secrets ? String(b.password || "") : undefined));
       const r: any = await readExport(b.file, b.password ? String(b.password) : undefined, !!b.skipSecrets);
-      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? (JSON.parse(r.files["jobs.json"]) as unknown[]).length : 0 };
+      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? ((j: unknown) => Array.isArray(j) ? j.length : 0)(JSON.parse(r.files["jobs.json"])) : 0 };
       if (p === "/api/backup/check") return json(summary);
       if (p === "/api/backup/import") {
         const done = applyImport(STATE_DIR, r.files);
@@ -1340,8 +1349,10 @@ async function serveStatic(p: string): Promise<Response> {
 export const server = Bun.serve({
   hostname: HOST,
   port: PORT,
+  idleTimeout: IDLE_TIMEOUT,
   async fetch(req, srv) {
     const url = new URL(req.url);
+    if (isLongRequest(url.pathname)) srv.timeout(req, 0);
     if (url.pathname === "/api/health") return json({ ok: true, herdr: poller.snapshot.ok, commit: process.env.HERDR_POCKET_COMMIT || undefined });
     if (url.pathname === "/api/health/browser") {
       if (!BROWSER) return fail(404, "Browser nicht eingerichtet");
@@ -1384,6 +1395,7 @@ export const server = Bun.serve({
     // WebSockets der Dev-Server (Vite-HMR verbindet sich auf "/"): alles außer /ws und /browser
     const toDev = !!cport && (isUpgrade(req) ? url.pathname !== "/ws" && subPath(url.pathname) === null : !(await isAppPath(url.pathname)));
     if (pv || toDev) {
+      if (toDev) srv.timeout(req, 0);
       const target = await previewOf(pv ? pv.port : cport!);
       if (!target) return pv ? fail(404, "Kein Dev-Server auf diesem Port") : fail(404, "Nicht gefunden");
       if (pv && pv.rest === null) return new Response(null, { status: 308, headers: { location: url.pathname + "/" + url.search } });
@@ -1409,7 +1421,7 @@ export const server = Bun.serve({
         const name = (f as any).name || "datei";
         if (/^image\/(png|jpeg|gif|webp|heic|heif)$/.test(f.type) && f.size <= MAX_IMG) {
           mkdirSync(IMG_DIR, { recursive: true });
-          const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}-${files.length}.${f.type.split("/")[1].replace("jpeg", "jpg")}`);
+          const path = join(IMG_DIR, imageName(f.type.split("/")[1].replace("jpeg", "jpg")));
           await Bun.write(path, f); files.push({ path, name, img: true });
         } else files.push({ path: await saveUpload(UPLOAD_DIR, f as any), name, img: false });
       }

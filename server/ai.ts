@@ -38,6 +38,8 @@ export function saveAi(dir: string, b: any): AiSettings {
   if (model.length > 200 || /\s/.test(model)) throw new AiError(400, "Modellname ist ungültig");
   if (provider === "openai" && (!baseUrl || !model)) throw new AiError(400, "Für eine eigene API braucht es Adresse und Modell");
   const s: AiSettings = { provider, baseUrl, model };
+  // Andere Adresse ohne neuen Schlüssel: alten Schlüssel verwerfen, sonst ginge er an einen fremden Host
+  if (baseUrl !== loadAi(dir).baseUrl && !(typeof b?.key === "string" && b.key.trim())) { try { unlinkSync(join(dir, "ai-key")); } catch {} }
   const p = join(dir, "ai.json");
   writeFileSync(p + ".tmp", JSON.stringify(s)); renameSync(p + ".tmp", p);
   if (typeof b?.key === "string") {
@@ -115,7 +117,7 @@ export async function complete(c: Ctx, a: Ask): Promise<string> {
   const timeoutMs = a.timeoutMs ?? 180_000;
   if (c.provider === "claude") {
     const r = await c.spawn(["claude", "-p", "--model", a.model || a.claudeModel || "sonnet", "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-      "--system-prompt", a.system, "--output-format", "json", a.user], a.cwd || "/tmp", timeoutMs);
+      "--system-prompt", a.system, "--output-format", "json", "--", a.user], a.cwd || "/tmp", timeoutMs);
     const res = claudeResult(r.out);
     if (r.code !== 0 || !res.ok || !res.text.trim()) throw new AiError(502, (r.err || res.text || "").trim().slice(0, 300) || "Claude hat nicht geantwortet");
     return res.text.trim();

@@ -2,6 +2,7 @@
 // Mit Abo zahlt man das nicht, die Zahl zeigt nur, wie teuer die Arbeit über die API wäre.
 import { readdirSync } from "fs";
 import { join } from "path";
+import { lruSet } from "./bounded.ts";
 
 export type Price = { in: number; out: number; cr: number }; // US-Dollar pro Million Tokens
 
@@ -50,7 +51,8 @@ async function scanFile(path: string, sub: boolean): Promise<Map<string, Msg>> {
   let s = scans.get(path);
   const f = Bun.file(path);
   const size = f.size;
-  if (!s || size < s.offset) { s = { offset: 0, rest: "", msgs: new Map() }; scans.set(path, s); }
+  if (!s || size < s.offset) s = { offset: 0, rest: "", msgs: new Map() };
+  lruSet(scans, path, s, 64);   // nur die zuletzt gezählten Verläufe behalten
   if (size > s.offset) {
     const text = s.rest + (await f.slice(s.offset, size).text());
     s.offset = size;

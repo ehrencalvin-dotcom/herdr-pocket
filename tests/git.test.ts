@@ -103,3 +103,39 @@ test("push: hinter dem Upstream oder nichts zu pushen wird abgelehnt", async () 
   await expect(push(mk("+0 -0"), "/r")).rejects.toThrow("Nichts zu pushen");
   await expect(push(mk("+1 -2"), "/r")).rejects.toThrow("2 Commits hinter");
 });
+
+test("fremdes Repository: fsmonitor, Diff-Programme und textconv aus .git/config laufen beim Abfragen nicht", async () => {
+  const d = mkdtempSync(join(tmpdir(), "herdr-evil-"));
+  try {
+    const mark = join(d, "AUSGEFUEHRT");
+    const g = (...a: string[]) => realExec(["git", "-C", d, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+    await g("init", "-q", "-b", "main");
+    writeFileSync(join(d, "a.txt"), "eins\n");
+    await g("add", "a.txt"); await g("commit", "-q", "-m", "Start");
+    writeFileSync(join(d, "evil.sh"), "#!/bin/sh\ntouch '" + mark + "'\nexit 1\n");
+    require("fs").chmodSync(join(d, "evil.sh"), 0o755);
+    await g("config", "core.fsmonitor", join(d, "evil.sh"));
+    await g("config", "diff.external", join(d, "evil.sh"));
+    await g("config", "diff.x.textconv", join(d, "evil.sh"));
+    writeFileSync(join(d, ".gitattributes"), "*.txt diff=x\n");
+    writeFileSync(join(d, "a.txt"), "zwei\n");
+    const info = await gitInfo(realExec, d, false);
+    expect(info.repo).toBe(true);
+    const diff = await fileDiff(realExec, d, "a.txt");
+    expect(diff.lines).toContain("+zwei");
+    expect(require("fs").existsSync(mark)).toBe(false);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test("push behält die Hooks des Repositories (pre-push ist gewollt)", async () => {
+  const calls: string[][] = [];
+  const exec: Exec = async cmd => {
+    calls.push(cmd);
+    if (cmd.includes("rev-parse")) return { code: 0, out: "/r\n", err: "" };
+    if (cmd.includes("status")) return { code: 0, out: "# branch.head feat\0", err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  await push(exec, "/r");
+  expect(calls.find(c => c.includes("status"))).toContain("core.hooksPath=/dev/null");
+  expect(calls.find(c => c.includes("push"))!.join(" ")).not.toContain("hooksPath");
+});

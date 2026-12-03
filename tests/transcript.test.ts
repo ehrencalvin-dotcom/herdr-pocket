@@ -232,3 +232,18 @@ test("antworten-Block wird aus dem Text gelöst und zu opts, ungültiger bleibt 
   const f = parseTranscript(L({ type: "assistant", timestamp: "2026-12-03T08:00:00Z", message: { role: "assistant", content: [{ type: "text", text: "Soll ich?\n\n" + blk }] } })).feed as any[];
   expect(f).toEqual([{ t: "text", v: "Soll ich?", opts: [{ label: "Ja, beides", text: "Ja, mach beides." }, { label: "Nein", text: "Nein." }] }]);
 });
+
+test("readSlim: halbes UTF-8-Zeichen am Dateiende verschiebt die Leseposition nicht", async () => {
+  const { readSlim } = await import("../server/transcript.ts");
+  const { mkdtempSync, writeFileSync, appendFileSync } = await import("fs");
+  const { tmpdir } = await import("os");
+  const f = (await import("path")).join(mkdtempSync((await import("path")).join(tmpdir(), "slim-")), "s.jsonl");
+  writeFileSync(f, '{"a":"eins"}\n');
+  await readSlim(f);
+  const line = Buffer.from('{"a":"größer"}\n');
+  const cut = line.indexOf(0xc3) + 1;   // mitten im ö
+  appendFileSync(f, line.subarray(0, cut));
+  expect(await readSlim(f)).toBe('{"a":"eins"}\n');
+  appendFileSync(f, line.subarray(cut));
+  expect(await readSlim(f)).toBe('{"a":"eins"}\n{"a":"größer"}\n');
+});

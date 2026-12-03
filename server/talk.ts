@@ -3,6 +3,7 @@
 // <<AGENT: …>>, die App schickt sie dann an den Agent. Je Agent ein Gespräch, nach 10 Minuten Ruhe wird es beendet.
 import { langWord, langWordDat } from "./i18n.ts";
 import type { FeedItem, SessionInfo } from "./transcript.ts";
+import { spawnGroup, killGroup } from "./proc.ts";
 
 const MAX_CTX = 40_000;
 const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + " …" : s;
@@ -54,6 +55,10 @@ export function splitHandoff(text: string): { speak: string; tasks: string[] } {
   return { speak: text.replace(HANDOFF, "").replace(/\n{3,}/g, "\n\n").trim(), tasks };
 }
 
+// Aufträge an den Agent nur aus einer Antwort auf den Nutzer. Bei automatischen Anstößen der App (Begrüßung, Agent fertig)
+// spricht niemand: ein dort erzeugtes <<AGENT: …>> (etwa aus Text im Verlauf des Agents) geht nicht an den Agent.
+export function tasksToForward(event: unknown, tasks: string[]): string[] { return event ? [] : tasks; }
+
 // Beim Streamen: alles vor einem (möglicherweise beginnenden) "<<" darf schon raus
 export function safePrefix(text: string): number {
   const i = text.indexOf("<<");
@@ -61,14 +66,20 @@ export function safePrefix(text: string): number {
   return text.endsWith("<") ? text.length - 1 : text.length;
 }
 
-export type Proc = { write(line: string): void; lines: AsyncIterable<string>; kill(): void };
+// error: der Prozess ließ sich gar nicht starten (z. B. claude fehlt), die Meldung geht an die App
+export type Proc = { write(line: string): void; lines: AsyncIterable<string>; kill(): void; error?: string };
 export type StartProc = (model: string, system: string) => Proc;
 
 export function startClaude(cwd: string, env: Record<string, string | undefined>): StartProc {
   return (model, system) => {
-    const p = Bun.spawn(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
-      "--model", model, "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", system],
-      { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    let p: ReturnType<typeof spawnGroup>;
+    try {
+      p = spawnGroup(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+        "--model", model, "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", system],
+        { cwd, env, stdin: "pipe", stderr: "ignore" });
+    } catch {
+      return { write: () => {}, lines: (async function* () {})(), kill: () => {}, error: "Claude lässt sich nicht starten (claude nicht gefunden)" };
+    }
     async function* lines() {
       const dec = new TextDecoder(); let buf = "";
       for await (const chunk of p.stdout as any) {
@@ -76,7 +87,7 @@ export function startClaude(cwd: string, env: Record<string, string | undefined>
         let i; while ((i = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); if (l.trim()) yield l; }
       }
     }
-    return { write: l => { p.stdin.write(l + "\n"); p.stdin.flush(); }, lines: lines(), kill: () => { try { p.kill(); } catch {} } };
+    return { write: l => { try { const s = p.stdin as any; s.write(l + "\n"); s.flush(); } catch {} }, lines: lines(), kill: () => killGroup(p) };
   };
 }
 
@@ -106,7 +117,7 @@ export class Talk {
     let full = "", sent = 0;
     while (true) {
       const r = await this.it.next();
-      if (r.done) { this.closed = true; on({ t: "error", v: "Gespräch wurde beendet" }); return; }
+      if (r.done) { this.closed = true; on({ t: "error", v: this.proc.error || "Gespräch wurde beendet" }); return; }
       let o: any; try { o = JSON.parse(r.value); } catch { continue; }
       if (o.type === "stream_event" && o.event?.type === "content_block_delta" && o.event.delta?.type === "text_delta") {
         full += o.event.delta.text;

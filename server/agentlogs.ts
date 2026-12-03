@@ -6,9 +6,10 @@ import { Database } from "bun:sqlite";
 import { homedir } from "os";
 import { join } from "path";
 import { statSync, readdirSync, readFileSync, openSync, readSync, closeSync } from "fs";
-import { splitAnswers, readTail, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
+import { splitAnswers, readTail, slimLine, MAX_READ, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
 import { snippet, type SessionHits } from "./search.ts";
 import type { Usage, Window } from "./usage.ts";
+import { runCmd } from "./proc.ts";
 
 const MAX_DIFF_LINES = 300;
 const MAX_FEED = 600;
@@ -40,16 +41,23 @@ const planOf = (steps: { text: string; status: string }[]): PlanStep[] =>
 // ---------- Codex ----------
 export const codexHome = () => process.env.CODEX_HOME || join(homedir(), ".codex");
 const codexPaths = new Map<string, string>();
-export function codexPath(sessionId: string, home = codexHome()): string | null {
+// Sitzungen ohne Datei (noch nicht angelegt, anderes CODEX_HOME): einige Sekunden nicht erneut rekursiv suchen
+const codexMiss = new Map<string, number>();
+const MISS_MS = 10_000;
+export function codexPath(sessionId: string, home = codexHome(), now: () => number = Date.now): string | null {
   if (!/^[\w-]{8,}$/.test(sessionId)) return null;
   const hit = codexPaths.get(sessionId);
   if (hit) { try { statSync(hit); return hit; } catch { codexPaths.delete(sessionId); } }
+  const key = home + "\0" + sessionId, miss = codexMiss.get(key);
+  if (miss !== undefined && now() - miss < MISS_MS) return null;
   const root = join(home, "sessions");
   try {
     for (const f of new Bun.Glob("**/rollout-*" + sessionId + ".jsonl").scanSync({ cwd: root, onlyFiles: true })) {
-      const p = join(root, f); codexPaths.set(sessionId, p); return p;
+      const p = join(root, f); codexPaths.set(sessionId, p); codexMiss.delete(key); return p;
     }
   } catch {}
+  if (codexMiss.size > 200) codexMiss.clear();
+  codexMiss.set(key, now());
   return null;
 }
 
@@ -67,10 +75,16 @@ function execCmd(input: string): string {
   return oneLine(input, 100);
 }
 
+let parsed = 0;
+export const codexParseCount = () => parsed;
+const parseLine = (l: string) => { parsed++; try { return JSON.parse(l); } catch { return null; } };
+
 export function parseCodex(text: string, cwd = ""): SessionInfo {
+  return parseCodexLines(text.split("\n").filter(Boolean).map(parseLine).filter(Boolean), cwd);
+}
+function parseCodexLines(lines: any[], cwd = ""): SessionInfo {
   const info = blank();
   const feed: FeedItem[] = [];
-  const lines = text.split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
   // Neuere Codex-Versionen schreiben aufbereitete Einträge (item_completed); ältere nur response_item und event_msg
   const items = lines.some(o => o.type === "event_msg" && o.payload?.type === "item_completed");
   const cmdItems = lines.some(o => o.type === "event_msg" && o.payload?.type === "item_completed" && /command/i.test(o.payload?.item?.type || ""));
@@ -143,9 +157,42 @@ export function parseCodex(text: string, cwd = ""): SessionInfo {
   return info;
 }
 
+// Rollouts werden nur angehängt: je Datei die geparsten Zeilen und die Leseposition merken, nur Neues lesen und parsen.
+// Höchstens MAX_READ Bytes an Zeilen bleiben, und nur für die zuletzt gelesenen Dateien.
+type CodexCache = { off: number; objs: { o: any; n: number }[]; bytes: number; key: string; info: SessionInfo | null };
+const codexCache = new Map<string, CodexCache>();
+const CODEX_FILES = 8;
+export async function readCodexFile(path: string, cwd = "", maxBytes = MAX_READ): Promise<SessionInfo | null> {
+  let st; try { st = statSync(path); } catch { return null; }
+  let c = codexCache.get(path);
+  const key = st.size + ":" + st.mtimeMs + ":" + cwd;
+  if (c && c.key === key && c.info) { codexCache.delete(path); codexCache.set(path, c); return c.info; }
+  const fresh = !c || st.size < c.off;
+  if (fresh) c = { off: Math.max(0, st.size - maxBytes), objs: [], bytes: 0, key: "", info: null };
+  c = c!;
+  const start = c.off;
+  const buf = new Uint8Array(await Bun.file(path).slice(c.off, st.size).arrayBuffer());
+  // Nur vollständige Zeilen (bis zum letzten Zeilenumbruch), als Bytes gezählt: ein halbes Zeichen am Ende bleibt für später
+  const end = buf.lastIndexOf(10);
+  if (end >= 0) {
+    let lines = new TextDecoder().decode(buf.subarray(0, end)).split("\n");
+    if (fresh && start > 0) lines = lines.slice(1);   // Anfang mitten in einer Zeile
+    for (const l of lines) {
+      const sl = slimLine(l); if (sl === null) continue;
+      const o = parseLine(sl); if (o) { c.objs.push({ o, n: sl.length }); c.bytes += sl.length; }
+    }
+    c.off += end + 1;
+    while (c.bytes > maxBytes && c.objs.length) c.bytes -= c.objs.shift()!.n;
+  }
+  try { c.info = parseCodexLines(c.objs.map(x => x.o), cwd); } catch { c.info = null; }
+  c.key = key;
+  codexCache.delete(path); codexCache.set(path, c);
+  while (codexCache.size > CODEX_FILES) codexCache.delete(codexCache.keys().next().value!);
+  return c.info;
+}
 export async function readCodex(sessionId: string, cwd = ""): Promise<SessionInfo | null> {
   const p = codexPath(sessionId); if (!p) return null;
-  try { return parseCodex(await readTail(p), cwd); } catch { return null; }
+  try { return await readCodexFile(p, cwd); } catch { return null; }
 }
 export function codexMtime(sessionId: string): number {
   const p = codexPath(sessionId); if (!p) return 0;
@@ -250,10 +297,8 @@ function hitsOf(info: SessionInfo, q: string, at: number): SessionHits["hits"] {
 export async function searchCodex(q: string, home = codexHome(), rg = "rg"): Promise<SessionHits[]> {
   const root = join(home, "sessions");
   try { statSync(root); } catch { return []; }
-  const p = Bun.spawn([rg, "-i", "-F", "-l", "-g", "rollout-*.jsonl", "--", q, root], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
-  const kill = setTimeout(() => p.kill(), 20_000);
-  const files = (await new Response(p.stdout).text()).split("\n").filter(Boolean);
-  clearTimeout(kill);
+  const r = await runCmd([rg, "-i", "-F", "-l", "-g", "rollout-*.jsonl", "--", q, root], { timeoutMs: 20_000 });
+  const files = r.out.split("\n").filter(Boolean);
   const newest = files.map(f => { try { return { f, t: statSync(f).mtimeMs }; } catch { return null; } }).filter((x): x is { f: string; t: number } => !!x)
     .sort((a, b) => b.t - a.t).slice(0, SEARCH_FILES);
   const out: SessionHits[] = [];

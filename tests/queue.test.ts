@@ -32,3 +32,25 @@ test("restore legt eine nicht zugestellte Nachricht vorne wieder hin", () => {
   q.restore("p1", e);
   expect(q.list("p1").map(x => x.text)).toEqual(["A", "B"]);
 });
+
+test("Queue speichert atomar mit 0600, auch wenn die Datei vorher offener war", () => {
+  const f = file();
+  require("fs").writeFileSync(f, "{}", { mode: 0o644 });
+  const q = new PromptQueue(f);
+  q.push("p1", "eins");
+  expect(require("fs").statSync(f).mode & 0o777).toBe(0o600);
+  expect(new PromptQueue(f).list("p1").map(e => e.text)).toEqual(["eins"]);
+});
+
+test("due: wartende Nachrichten bei Agents, die schon eine Weile fertig sind (Zustellung war gescheitert)", () => {
+  const q = new PromptQueue(file());
+  q.push("p1", "eins"); q.push("p2", "zwei"); q.push("p3", "drei");
+  const now = 100_000;
+  const agents = [
+    { id: "p1", status: "done", since: now - 30_000 },     // lange fertig: nochmal versuchen
+    { id: "p2", status: "idle", since: now - 5_000 },      // gerade erst fertig: der Statuswechsel kümmert sich
+    { id: "p3", status: "working", since: now - 60_000 },  // arbeitet
+    { id: "p4", status: "done", since: 0 },                // nichts in der Warteschlange
+  ] as any[];
+  expect(q.due(agents, now)).toEqual(["p1"]);
+});
