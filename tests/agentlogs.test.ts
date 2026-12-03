@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseCodex, codexPath, readOpencode, opencodeMtime, diffItem } from "../server/agentlogs.ts";
+import { parseCodex, codexPath, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists } from "../server/agentlogs.ts";
 
 const L = (o: any) => JSON.stringify(o);
 const ev = (item: any, ts = "2026-12-03T10:00:00.000Z") => L({ timestamp: ts, type: "event_msg", payload: { type: "item_completed", item } });
@@ -100,9 +100,33 @@ test("opencode: Nachrichten und Teile aus SQLite, Diff, Plan aus todo, Änderung
   expect(i.plan).toEqual([["Lesen", "done"], ["Ändern", "run"]]);
   expect(i.changes.length).toBe(1);
   expect(opencodeMtime("ses_1", p)).toBe(2005);
+  // Suche: nur Textteile, ohne Groß/Klein, % wörtlich, synthetische Teile nicht
+  const hit = searchOpencode("FERTIG", p);
+  expect(hit.map(h => ({ ...h, hits: h.hits.map(x => x.role + ":" + x.snippet) }))).toEqual([{ sessionId: "ses_1", kind: "opencode", cwd: "/w/p", project: "p", last: 2004, hits: ["claude:Fertig."] }]);
+  expect(searchOpencode("intern", p)).toEqual([]);
+  expect(searchOpencode("100%", p)).toEqual([]);
+  expect(agentSessionExists("opencode", "ses_1", p)).toBe(true);
+  expect(agentSessionExists("opencode", "ses_x", p)).toBe(false);
   expect(readOpencode("ses_gibtsnicht", "", p)).toBeNull();
 });
 
 test("Diff-Text ohne Abschnitt ergibt nichts", () => {
   expect(diffItem("a", "Index: a\n")).toBeNull();
+});
+
+test("Codex-Suche: Treffer in Nachrichten mit Ordner und Sitzung, Kontextblöcke nicht", async () => {
+  const home = mkdtempSync(join(tmpdir(), "codex-"));
+  mkdirSync(join(home, "sessions", "2026", "12", "03"), { recursive: true });
+  const sid = "0123abcd-1111-2222-3333-444455556666";
+  writeFileSync(join(home, "sessions", "2026", "12", "03", "rollout-2026-12-03T10-00-00-" + sid + ".jsonl"), [
+    L({ timestamp: "2026-12-03T10:00:00.000Z", type: "session_meta", payload: { id: sid, cwd: "/w/proj" } }),
+    ev({ type: "UserMessage", content: [{ type: "text", text: "<environment_context>Zebra</environment_context>" }] }),
+    ev({ type: "UserMessage", content: [{ type: "text", text: "Wo steht das Zebra?" }] }),
+    ev({ type: "AgentMessage", content: [{ type: "Text", text: "Das zebra steht im Zoo." }] }, "2026-12-03T10:01:00.000Z"),
+  ].join("\n") + "\n");
+  const r = await searchCodex("Zebra", home);
+  expect(r.length).toBe(1);
+  expect(r[0]).toMatchObject({ sessionId: sid, kind: "codex", cwd: "/w/proj", project: "proj", last: Date.parse("2026-12-03T10:01:00.000Z") });
+  expect(r[0].hits.map(h => h.role + ":" + h.snippet)).toEqual(["claude:Das zebra steht im Zoo.", "du:Wo steht das Zebra?"]);
+  expect(await searchCodex("Giraffe", home)).toEqual([]);
 });

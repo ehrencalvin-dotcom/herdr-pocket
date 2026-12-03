@@ -11,17 +11,17 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Funktion | Claude Code | Codex | opencode | Woran es hängt |
 |---|---|---|---|---|
 | Liste, Status, Wartet/Fertig | ✓ | ✓ | ✓ | herdr-Integration je Agent |
-| Freigaben und Fragen beantworten | ✓ | ◐ | ◐ | Bildschirm-Erkennung kennt nur die Dialoge von Claude Code; bei den anderen bleibt die Terminal-Ansicht mit Tasten |
+| Freigaben und Fragen beantworten | ✓ | ✓ | ✓ | Bildschirm-Erkennung je Agent: Codex mit Ziffern, opencode mit der Knopfzeile (markierter Knopf aus den Farben) |
 | Chatverlauf (Text, Werkzeuge, Diffs, Plan) | ✓ | ✓ | ✓ | Claude: `~/.claude/projects/*.jsonl`; Codex: `~/.codex/sessions/**/rollout-*.jsonl`; opencode: `~/.local/share/opencode/opencode.db`. Sitzung meldet die herdr-Integration |
 | Antwortknöpfe (`antworten`-Block) | ✓ | ✓ | ✓ | Regel in der globalen Datei jedes Agents (`CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`) |
 | `!`-Befehle senden und im Chat sehen | ✓ | ✗ | ✗ | Chatverlauf |
 | Vorlesen | ✓ | ✓ | ✓ | Chatverlauf |
 | Live-Gespräch | ✓ | ✗ | ✗ | läuft über `claude -p` (Stufe 3) |
 | Modell, Modus, Effort wechseln | ✓ | ✗ | ✗ | nur Claude-Optionen |
-| Neu starten, Schlafen legen, Aufwecken | ✓ | ✗ | ✗ | nur `claude --resume` |
-| Slash-Befehle vervollständigen | ✓ | ✗ | ✗ | liest nur `~/.claude` |
-| Kosten, Token, Abo-Anzeige | ✓ | ✗ | ✗ | Claude-Verläufe und Claude-Statuszeile |
-| Suche in allen Verläufen | ✓ | ✗ | ✗ | sucht nur in `~/.claude/projects` |
+| Neu starten, Schlafen legen, Aufwecken | ✓ | ✓ | ✓ | `claude --resume`, `codex resume`, `opencode --session`; Codex braucht die Sitzung vom herdr-Hook (Hook-Vertrauen) |
+| Slash-Befehle vervollständigen | ✓ | ✓ | ✓ | Claude: eingebaut plus `~/.claude`, Projekt, Plugins; Codex und opencode: feste, im Programm geprüfte Liste |
+| Kosten, Token, Abo-Anzeige | ✓ | ✗ | ✗ | bewusst nur Claude: Codex läuft übers ChatGPT-Abo, opencode oft mit lokaler KI, Listenpreise wären irreführend |
+| Suche in allen Verläufen | ✓ | ✓ | ✓ | Claude und Codex per ripgrep, opencode per SQLite; Fortsetzen aus der Suche je Agent |
 | Zusammenfassung (Briefing) | ◐ | ◐ | ◐ | Zählung nur aus Claude-Verläufen, Text über `claude -p --model haiku` |
 | Aufträge (geplante Läufe) | ✓ | ✗ | ✗ | `claude -p`; ohne Claude geht der ganze Tab nicht |
 | Nachricht verbessern (Optimierer) | ✓ | ✗ | ✗ | `claude -p` |
@@ -32,7 +32,7 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Fehler melden | ✓ | ✓ | ✓ | `gh issue create`, sonst vorausgefüllte GitHub-Seite |
 | Git-Tab, Vorschau, Anhänge, Push, Telegram, Sprache | ✓ | ✓ | ✓ | unabhängig vom Agent |
 
-**Stand nach Stufe 1 und 2 (Chat):** Chat, Antwortknöpfe, Zitieren, Vorlesen, Browser und Tipps gehen mit allen drei Agents. Noch an Claude gebunden: Modell- und Moduswechsel, Neustart und Schlafen, Slash-Befehle, Kosten, Suche, Freigabe-Dialoge, Gespräch, Aufträge, Optimierer, Zusammenfassung (Stufe 2 Rest und Stufe 3).
+**Stand nach Stufe 1 und 2 (Chat):** Chat, Antwortknöpfe, Zitieren, Vorlesen, Browser und Tipps gehen mit allen drei Agents. Seit Stufe 2 auch Freigaben, Neustart, Schlafen, Suche und Slash-Befehle. Noch an Claude gebunden: Modell- und Moduswechsel, Kosten, Gespräch, Aufträge, Optimierer, Zusammenfassung (Stufe 3).
 
 **Wichtig für Codex:** Codex führt den herdr-Hook erst aus, wenn man ihm einmal vertraut („Hooks need review“, Auswahl „Trust all and continue“). Ohne das meldet Codex weder Status noch Sitzung an herdr, und die App zeigt nur das Terminal.
 
@@ -82,7 +82,7 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 6. Fehler melden aus der App: Issue über `gh` (eigener GitHub-Name), sonst vorausgefüllte GitHub-Seite; Vorschau und automatische Schwärzung vor dem Senden.
 7. Installer: Architektur prüfen (Browser nur auf x86_64), dnf und pacman neben apt, ufw/firewalld erkennen.
 
-**Stufe 2, Chat für alle Agents (Punkte 1 und 5 erledigt 2026-12-03, 2 bis 4 offen)**
+**Stufe 2, Chat für alle Agents (erledigt 2026-12-03; Kosten bewusst nur bei Claude)**
 1. Verlaufsleser für Codex (`~/.codex/sessions/**/rollout-*.jsonl`) und opencode (`~/.local/share/opencode/storage`), Ausgabe im selben Format wie bei Claude: Text, Werkzeuge, Diffs, `!`-Befehle, Antwortknöpfe.
 2. Freigabe-Dialoge von Codex und opencode erkennen.
 3. Fortsetzen, Neustart, Schlafen für Codex (`codex resume`) und opencode (`opencode --session`).

@@ -7,6 +7,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { statSync } from "fs";
 import { splitAnswers, readTail, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
+import { snippet, type SessionHits } from "./search.ts";
 
 const MAX_DIFF_LINES = 300;
 const MAX_FEED = 600;
@@ -225,4 +226,70 @@ export function agentLogMtime(kind: string, sessionId: string): number {
   if (kind === "codex") return codexMtime(sessionId);
   if (kind === "opencode") return opencodeMtime(sessionId);
   return 0;
+}
+
+// ---------- Suche ----------
+// Gleiches Ergebnisformat wie search.ts (Claude), mit kind. Treffer nur in deinen Nachrichten und den Antworten.
+const SEARCH_FILES = 60, SEARCH_HITS = 3;
+
+function hitsOf(info: SessionInfo, q: string, at: number): SessionHits["hits"] {
+  const out: SessionHits["hits"] = [];
+  for (let k = info.feed.length - 1; k >= 0 && out.length < SEARCH_HITS; k--) {
+    const f: any = info.feed[k];
+    if (f.t !== "user" && f.t !== "text") continue;
+    const sn = snippet(String(f.v || ""), q);
+    if (sn) out.push({ role: f.t === "user" ? "du" : "claude", at, snippet: sn });
+  }
+  return out;
+}
+
+// Codex: rg -l findet die Dateien, die neuesten werden ganz gelesen
+export async function searchCodex(q: string, home = codexHome(), rg = "rg"): Promise<SessionHits[]> {
+  const root = join(home, "sessions");
+  try { statSync(root); } catch { return []; }
+  const p = Bun.spawn([rg, "-i", "-F", "-l", "-g", "rollout-*.jsonl", "--", q, root], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+  const kill = setTimeout(() => p.kill(), 20_000);
+  const files = (await new Response(p.stdout).text()).split("\n").filter(Boolean);
+  clearTimeout(kill);
+  const newest = files.map(f => { try { return { f, t: statSync(f).mtimeMs }; } catch { return null; } }).filter((x): x is { f: string; t: number } => !!x)
+    .sort((a, b) => b.t - a.t).slice(0, SEARCH_FILES);
+  const out: SessionHits[] = [];
+  for (const { f, t } of newest) {
+    const sid = f.match(/rollout-.*?-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/)?.[1];
+    if (!sid) continue;
+    let text = ""; try { text = await Bun.file(f).text(); } catch { continue; }
+    const cwd = text.slice(0, 20000).match(/"type":"session_meta".*?"cwd":"((?:[^"\\]|\\.)*)"/)?.[1] || "";
+    const info = parseCodex(text, cwd);
+    const hits = hitsOf(info, q, info.last || t);
+    if (hits.length && cwd) out.push({ sessionId: sid, kind: "codex", cwd, project: cwd.split("/").filter(Boolean).pop() || "?", last: info.last || t, hits });
+  }
+  return out;
+}
+
+// opencode: Textteile per LIKE (ohne Groß/Klein bei ASCII), je Sitzung die neuesten Treffer
+export function searchOpencode(q: string, path?: string): SessionHits[] {
+  const d = db(path); if (!d) return [];
+  try {
+    const like = "%" + q.replace(/[\\%_]/g, c => "\\" + c) + "%";
+    const rows = d.query(`select p.session_id sid, p.data pdata, m.data mdata, s.directory dir, p.time_created at from part p
+      join message m on m.id = p.message_id join session s on s.id = p.session_id
+      where p.data like ?1 escape '\\' order by p.time_created desc limit 400`).all(like) as any[];
+    const by = new Map<string, SessionHits>();
+    for (const r of rows) {
+      const pd = J(r.pdata), md = J(r.mdata);
+      if (pd.type !== "text" || pd.synthetic || pd.ignored) continue;
+      const sn = snippet(String(pd.text || ""), q); if (!sn) continue;
+      let s = by.get(r.sid);
+      if (!s) { s = { sessionId: r.sid, kind: "opencode", cwd: r.dir || "", project: String(r.dir || "").split("/").filter(Boolean).pop() || "?", last: Number(r.at) || 0, hits: [] }; by.set(r.sid, s); }
+      if (s.hits.length < SEARCH_HITS) s.hits.push({ role: md.role === "user" ? "du" : "claude", at: Number(r.at) || 0, snippet: sn });
+    }
+    return [...by.values()].filter(s => s.cwd);
+  } catch { return []; }
+}
+
+// Gibt es die Sitzung (zum Fortsetzen aus der Suche)?
+export function agentSessionExists(kind: string, sessionId: string, path?: string): boolean {
+  if (kind === "codex") return !!codexPath(sessionId);
+  if (kind === "opencode") { const d = db(path); try { return !!d?.query("select 1 from session where id = ?").get(sessionId); } catch { return false; } }
+  return false;
 }

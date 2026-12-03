@@ -1715,7 +1715,7 @@ test("Suche in allen Verläufen: Knopf ab 3 Zeichen, Enter sucht, Treffer markie
   expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Sitzung fortsetzen?");
   ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Fortsetzen") as any).click();
   await new Promise(r => setTimeout(r, 80));
-  expect(calls.find(c => c.p === "/api/sessions/s7/resume")!.body).toEqual({ cwd: "/home/alex/src/web" });
+  expect(calls.find(c => c.p === "/api/sessions/s7/resume")!.body).toEqual({ cwd: "/home/alex/src/web", kind: "claude" });
   await w.happyDOM.abort(); w.close();
 });
 

@@ -12,7 +12,7 @@ import { Actions, ActionError } from "./actions.ts";
 import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
-import { readAgentLog, agentLogMtime } from "./agentlogs.ts";
+import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists } from "./agentlogs.ts";
 import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
@@ -491,10 +491,11 @@ async function route(req: Request, url: URL): Promise<Response> {
   // Slash-Befehle für die Autovervollständigung, je Projektordner eine Minute zwischengespeichert
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/commands$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    const c = cmdCache.get(a.cwd);
+    const key = (a.kind || "claude") + ":" + a.cwd;
+    const c = cmdCache.get(key);
     if (c && Date.now() - c.at < 60_000) return json({ commands: c.list });
-    const list = listCommands(homedir(), a.cwd);
-    cmdCache.set(a.cwd, { at: Date.now(), list });
+    const list = listCommands(homedir(), a.cwd, a.kind || "claude");
+    cmdCache.set(key, { at: Date.now(), list });
     return json({ commands: list });
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/auth$/))) {
@@ -922,7 +923,15 @@ async function route(req: Request, url: URL): Promise<Response> {
   // Volltextsuche über alle Verläufe; laufende und schlafende Sitzungen bekommen ihre Pane bzw. eine Markierung
   if (req.method === "GET" && p === "/api/search") {
     try {
-      const r2 = await searchTranscripts(PROJECTS_DIR, url.searchParams.get("q") || "");
+      const q = url.searchParams.get("q") || "";
+      const r2 = await searchTranscripts(PROJECTS_DIR, q);
+      // Codex und opencode dazu, wenn eingeschaltet; alle zusammen nach letzter Aktivität
+      const kinds = FEATURES.kinds || ["claude"];
+      const more = [
+        ...(kinds.includes("codex") ? await searchCodex(q.trim()).catch(() => []) : []),
+        ...(kinds.includes("opencode") ? searchOpencode(q.trim()) : []),
+      ];
+      r2.sessions = [...r2.sessions.map(s => ({ ...s, kind: "claude" })), ...more].sort((a, b) => b.last - a.last).slice(0, 40);
       return json({ ...r2, sessions: r2.sessions.map(s => ({ ...s, pane: poller.snapshot.agents.find(a => a.sessionId === s.sessionId)?.id ?? null, sleeping: sleeping.some(x => x.sessionId === s.sessionId) })) });
     } catch (e) { if (e instanceof SearchError) return fail(e.status, e.message); throw e; }
   }
@@ -932,15 +941,16 @@ async function route(req: Request, url: URL): Promise<Response> {
     const running = poller.snapshot.agents.find(a => a.sessionId === sid);
     if (running) return json({ pane: running.id });
     if (sleeping.some(x => x.sessionId === sid)) return fail(409, "Der Agent schläft, bitte aufwecken");
-    const cwd = String((await body()).cwd || "");
+    const b = await body();
+    const cwd = String(b.cwd || ""), kind = ["codex", "opencode"].includes(b.kind) ? b.kind : "claude";
     if (!cwd.startsWith("/") || normalize(cwd) !== cwd) return fail(400, "Ordner ungültig");
-    try { if (!statSync(cwd).isDirectory() || !statSync(transcriptPath(cwd, sid)).isFile()) throw 0; } catch { return fail(404, "Sitzung oder Ordner nicht gefunden"); }
+    try { if (!statSync(cwd).isDirectory() || !(kind === "claude" ? statSync(transcriptPath(cwd, sid)).isFile() : agentSessionExists(kind, sid))) throw 0; } catch { return fail(404, "Sitzung oder Ordner nicht gefunden"); }
     if (waking.has(sid)) return fail(409, "Wird schon fortgesetzt");
     waking.add(sid);
     try {
-      const i = await readSession(cwd, sid);
+      const i = kind === "claude" ? await readSession(cwd, sid) : null;
       const name = cwd.split("/").filter(Boolean).pop() || "Agent";
-      const pane = await actions.resume({ cwd, sessionId: sid, pane: null, ws: "", wsLabel: poller.snapshot.spaces.find(s => s.label === name)?.label ?? name }, { model: i?.model, effort: i?.effort, mode: i?.mode });
+      const pane = await actions.resume({ cwd, sessionId: sid, kind, pane: null, ws: "", wsLabel: poller.snapshot.spaces.find(s => s.label === name)?.label ?? name }, { model: i?.model, effort: i?.effort, mode: i?.mode });
       viewed.set(pane, Date.now());
       return json({ pane });
     } finally { waking.delete(sid); }

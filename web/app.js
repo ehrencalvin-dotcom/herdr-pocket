@@ -774,7 +774,7 @@
       const st = s.pane ? '<span class="pill working">läuft</span>' : s.sleeping ? '<span class="pill">schläft</span>' : '<span class="pill">beendet</span>';
       return '<button type="button" class="card tshit" data-ts-open="' + esc(s.sessionId) + '"><span class="proj">' + esc(s.project) + '</span>' +
         '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
-        s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
+        s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : s.kind === "codex" ? "Codex" : s.kind === "opencode" ? "opencode" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
     }).join("") + '</div>';
     if (tsearch.res.truncated) h += '<div class="hint">Sehr viele Treffer, nicht alle durchsucht. Genauer suchen hilft.</div>';
     return h;
@@ -788,10 +788,11 @@
     const sid = s.sessionId;
     if (s.pane && byId(s.pane)) { openAgent(s.pane); return; }
     if (s.sleeping) { wake(sid, null); return; }
-    confirmSheet("Sitzung fortsetzen?", s.project + ": startet claude --resume in " + home(s.cwd) + ", mit dem Modell und Modus von damals.", [
+    const how = s.kind === "codex" ? "codex resume" : s.kind === "opencode" ? "opencode --session" : "claude --resume";
+    confirmSheet("Sitzung fortsetzen?", s.project + ": startet " + how + " in " + home(s.cwd) + (s.kind && s.kind !== "claude" ? "." : ", mit dem Modell und Modus von damals."), [
       { l: "Fortsetzen", kind: "primary", act: async () => {
         try {
-          const r = await API.post("/api/sessions/" + enc(sid) + "/resume", { cwd: s.cwd });
+          const r = await API.post("/api/sessions/" + enc(sid) + "/resume", { cwd: s.cwd, kind: s.kind || "claude" });
           toast("Wird fortgesetzt …");
           for (let i = 0; i < 40 && !byId(r.pane); i++) { if (i % 4 === 3) refreshState(); await waitMs(250); }
           if (byId(r.pane)) openAgent(r.pane); else toast("Fortgesetzt, erscheint gleich in der Liste");
