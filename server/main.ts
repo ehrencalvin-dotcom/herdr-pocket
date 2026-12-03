@@ -50,6 +50,7 @@ import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from 
 import { redact, prepare, submit, ghReady, newIssueUrl, ReportError } from "./bugreport.ts";
 import { hostname, userInfo } from "os";
 import { LocalAuth, AuthError } from "./localauth.ts";
+import { tr, setAppLang } from "./i18n.ts";
 import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
@@ -177,12 +178,13 @@ const jobs = new JobStore(STATE_DIR, jobSpawn, async (j, r) => {
   if (j.email && FEATURES.mail) {
     const smtp = loadSmtp(STATE_DIR);
     if (smtp && smtpReady()) {
-      const text = (r.ok ? "" : "Der Auftrag ist fehlgeschlagen.\n\n") + (r.text || r.error || "(keine Ausgabe)") + "\n\n-- \nherdr, Auftrag „" + j.name + "“, " + new Date(r.at).toLocaleString("de-DE");
-      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : "Fehlgeschlagen: ") + j.name, text);
+      const en = L() === "en";
+      const text = (r.ok ? "" : tr("Der Auftrag ist fehlgeschlagen.", L()) + "\n\n") + (r.text || r.error || tr("(keine Ausgabe)", L())) + "\n\n-- \nherdr, " + (en ? "job “" : "Auftrag „") + j.name + "“, " + new Date(r.at).toLocaleString(en ? "en-US" : "de-DE");
+      await sendMail(smtp, smtpPass(STATE_DIR), j.email.split(/[\s,;]+/).filter(Boolean), (r.ok ? "" : tr("Fehlgeschlagen: ", L())) + j.name, text);
       done.push("mail");
     }
   }
-  try { await pushHub.notifyAll({ title: (r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ") + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
+  try { await pushHub.notifyAll({ title: tr(r.ok ? "Auftrag fertig: " : "Auftrag fehlgeschlagen: ", L()) + j.name, body: (r.text || r.error || "").slice(0, 180), pane: "" }); done.push("push"); } catch {}
   return done;
 }, () => broadcastJobs(), undefined, (j): Record<string, string> => { const c = jobChat(j); return c ? { HERDR_TELEGRAM_CHAT: c } : {}; });
 // Nur vollständig eingerichtet (mit Passwort, wenn ein Benutzer eingetragen ist); sonst schickt der Agent wie früher selbst
@@ -211,6 +213,9 @@ actions.onPending = (pane, text) => { queue.push(pane, text); scheduleState(); }
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
 const activity = new Activity();
 let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
+// Sprache für Push-Nachrichten und Mails: die zuletzt in der App gewählte
+const L = () => settings.lang || "en";
+setAppLang(L());
 if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
 // Gesendete "!"-Zeilen aus Codeblöcken: Sitzung|Zeile -> Zeitpunkt, damit jedes Gerät "Gesendet" anzeigt
@@ -873,7 +878,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && p === "/api/settings/mail/test") {
     const s = loadSmtp(STATE_DIR); if (!s) return fail(409, "Kein Mailserver eingerichtet");
     const to = String((await body()).to || s.from).trim();
-    try { await sendMail(s, smtpPass(STATE_DIR), [to], "herdr: Testmail", "Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken."); return json({ ok: true, to }); }
+    try { await sendMail(s, smtpPass(STATE_DIR), [to], tr("herdr: Testmail", L()), tr("Wenn du das liest, kann herdr Ergebnisse von Aufträgen per E-Mail schicken.", L())); return json({ ok: true, to }); }
     catch (e: any) { return fail(e instanceof MailError ? e.status : 424, String(e?.message || e).slice(0, 300)); }
   }
   // Zustand sichern und umziehen: Export als JSON (Geheimnisse nur verschlüsselt), Import mit Vorschau, danach Neustart
@@ -1113,7 +1118,9 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "PUT" && p === "/api/settings") {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours };
+    const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang };
+    setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }
   for (const h of extraRoutes) { const res = await h(req, url); if (res) return res; }
@@ -1229,7 +1236,7 @@ const vapidKey = setupVapid(/^https:/.test(ORIGIN) ? ORIGIN : "mailto:herdr-app@
 const pushHub = new PushHub();
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date())) return;
-  pushHub.notifyAll(pushPayload(a, to)).catch(e => console.error("Push:", e));
+  pushHub.notifyAll(pushPayload(a, to, L())).catch(e => console.error("Push:", e));
 });
 extraRoutes.push(async (req, url) => {
   if (req.method === "GET" && url.pathname === "/api/push/key") return json({ key: vapidKey, subscribed: pushHub.count() });
@@ -1238,7 +1245,7 @@ extraRoutes.push(async (req, url) => {
     return json({ ok: true });
   }
   if (req.method === "POST" && url.pathname === "/api/push/test") {
-    await pushHub.notifyAll({ title: "herdr", body: "Testnachricht: Push funktioniert.", pane: "" });
+    await pushHub.notifyAll({ title: "herdr", body: tr("Testnachricht: Push funktioniert.", L()), pane: "" });
     return json({ ok: true, subscribed: pushHub.count() });
   }
   return null;

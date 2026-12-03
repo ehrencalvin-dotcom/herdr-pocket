@@ -163,6 +163,7 @@ function ev2(w: any, file: any) {
   Object.defineProperty(ev, "clipboardData", { value: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "" } });
   return ev;
 }
+let LANG = "de";
 async function boot(pre?: (w: any) => void, path = "/") {
   const w = new Window({ url: `http://127.0.0.1:${srv.port}${path}`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
   (w as any).WebSocket = FakeWS;
@@ -171,6 +172,10 @@ async function boot(pre?: (w: any) => void, path = "/") {
   const html = (await Bun.file(join(WEB, "index.html")).text()).replace(/<script[^>]*><\/script>/g, "").replace(/<link[^>]*>/g, "");
   FakeWS.last = null;
   w.document.write(html);
+  // Die Tests prüfen die deutschen Texte; Englisch hat einen eigenen Test
+  if (!(w as any).__lang) w.localStorage.setItem("herdr-lang", LANG);
+  (w as any).eval(await Bun.file(join(WEB, "lang-en.js")).text());
+  (w as any).eval(await Bun.file(join(WEB, "i18n.js")).text());
   (w as any).eval(await Bun.file(join(WEB, "api.js")).text());
   (w as any).__authLost = 0;
   (w as any).HerdrApi.authLost = () => { (w as any).__authLost++; };
@@ -2473,3 +2478,64 @@ test("Sichern: Import prüft erst und fragt nach dem Passwort für Geheimnisse, 
   await new Promise(r => setTimeout(r, 100));
   expect(calls.find(c => c.p === "/api/backup/export")!.body).toEqual({ secrets: true, password: "dateipasswort1" });
 });
+
+test("Englisch ist Standard: Oberfläche übersetzt, Chat-Inhalte bleiben, Umschalter auf Deutsch", async () => {
+  LANG = "en";
+  try {
+    const w = await boot();
+    const d = w.document;
+    await new Promise(r => setTimeout(r, 150));
+    // happy-dom meldet DOM-Änderungen nicht immer an den MutationObserver; im Browser geprüft. Darum einmal selbst anstoßen.
+    (w as any).I18N.apply();
+    expect(d.documentElement.lang).toBe("en");
+    expect(d.body.textContent).toContain("waiting");
+    expect((w as any).I18N.tr("vor 10 Min")).toBe("10 min ago");
+    expect((w as any).I18N.tr("Wartet auf dich")).toBe("Waiting for you");
+    expect((w as any).I18N.tr("Ergebnisse aus raus")).not.toContain("off");
+    (d.querySelector('[data-agent="w1:p1"]') as any).click();
+    await new Promise(r => setTimeout(r, 150));
+    // Eigene Nachricht "Hallo" bleibt deutsch, auch wenn sie ein bekanntes Wort wäre
+    expect([...d.querySelectorAll(".msg-user")].some((e: any) => e.textContent.includes("Hallo"))).toBe(true);
+    (d.querySelector('[data-tab="settings"]') as any).click();
+    await new Promise(r => setTimeout(r, 200));
+    (w as any).I18N.apply();
+    const set = d.getElementById("p-main")!.textContent!;
+    expect(set).toContain("Language");
+    expect(set).toContain("App language");
+    expect(set).not.toContain("Einstellungen");
+    expect(d.querySelector('[data-lang="en"]')!.getAttribute("aria-pressed")).toBe("true");
+    let reloaded = false;
+    (w as any).location.reload = () => { reloaded = true; };
+    calls.length = 0;
+    (d.querySelector('[data-lang="de"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    expect(w.localStorage.getItem("herdr-lang")).toBe("de");
+    expect(reloaded).toBe(true);
+  } finally { LANG = "de"; }
+});
+
+test.skipIf(!process.env.I18N_SCAN)("Sammeln: deutsche Reste in der englischen Oberfläche", async () => {
+  LANG = "en";
+  const found = new Set<string>();
+  const SKIP = ".msg-text,.msg-user,.msg-bash,.term,.screenfeed,.codeblock,.codewrap,.diff,.tablewrap,.compact,.thinking,.ask,.opts,.gcommit,.prt,.rp-body,.rp-diag,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style";
+  const scan = (d: any) => {
+    const rec = (n: any) => { if (n.nodeType === 3) { const t = n.data.trim(); if (t && !(n.parentElement && n.parentElement.closest(SKIP))) found.add(t); } for (let c = n.firstChild; c; c = c.nextSibling) rec(c); };
+    rec(d.body);
+    d.querySelectorAll("[title],[placeholder],[aria-label]").forEach((e: any) => { for (const a of ["title", "placeholder", "aria-label"]) { const v = e.getAttribute(a); if (v && !e.closest(".msg-text,.msg-user")) found.add(v); } });
+  };
+  const wait = (ms = 200) => new Promise(r => setTimeout(r, ms));
+  try {
+    for (const view of ["agent", "settings", "jobs", "activity", "spaces"]) {
+      SEC.local = true;
+      const w = await boot(); const d = w.document; await wait();
+      if (view === "agent") (d.querySelector('[data-agent="w1:p1"]') as any).click();
+      else (d.querySelector('[data-tab="' + view + '"]') as any)?.click();
+      await wait(400); scan(d);
+      if (view === "agent") { (d.querySelector('[data-view="changes"]') as any)?.click(); await wait(); scan(d); }
+      if (view === "jobs") { (d.querySelector("[data-job-new]") as any)?.click(); await wait(); scan(d); }
+    }
+  } finally { LANG = "de"; SEC.local = false; }
+  await Bun.write(process.env.I18N_SCAN!, JSON.stringify([...found], null, 0));
+});
+
+

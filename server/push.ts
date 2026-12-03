@@ -1,4 +1,5 @@
 // Web Push: VAPID-Schlüssel, Abos und Regeln, wann eine Nachricht rausgeht.
+import { tr, type Lang } from "./i18n.ts";
 import webpush from "web-push";
 import { readJson, writeJson, STATE_DIR, type Settings } from "./store.ts";
 import type { Status } from "./model.ts";
@@ -43,8 +44,8 @@ export class PushHub {
 
 const PUSH_TEXT: Record<string, string> = { blocked: "wartet auf dich", done: "ist fertig", working: "arbeitet" };
 // Nur Projekt und Status, nie Sitzungstitel oder Befehle
-export function pushPayload(a: { id: string; project: string }, to: Status): Payload {
-  return { title: `${a.project} ${PUSH_TEXT[to] || to}`, body: to === "blocked" ? "Freigabe nötig" : "", pane: a.id };
+export function pushPayload(a: { id: string; project: string }, to: Status, lang: Lang = "de"): Payload {
+  return { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id };
 }
 
 // VAPID-Schlüssel einmal erzeugen und behalten

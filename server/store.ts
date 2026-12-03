@@ -23,5 +23,6 @@ export function writeJson(name: string, value: unknown, dir = STATE_DIR) {
 }
 
 // sleepHours: untätige Agents nach so vielen Stunden schlafen legen (0 = aus), siehe sleep.ts
-export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean }; quiet: boolean; sleepHours: number };
-export const DEFAULT_SETTINGS: Settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12 };
+// lang: Sprache der Push-Nachrichten und Mails (die Oberfläche merkt sich die Sprache je Gerät)
+export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean }; quiet: boolean; sleepHours: number; lang: "en" | "de" };
+export const DEFAULT_SETTINGS: Settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12, lang: "en" };

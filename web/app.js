@@ -35,13 +35,13 @@
   const runSentAt = line => { const f = feeds[state.agent]; return (f && f.runsent && f.runsent[line]) || 0; };
   function markRunSent(line) { const f = feeds[state.agent]; if (f) (f.runsent = f.runsent || {})[line] = Date.now(); }
   function sentLabel(ts) {
-    const d = new Date(ts), hm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    return "✓ Gesendet " + (new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" }) + " " + hm);
+    const d = new Date(ts), hm = d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
+    return "✓ Gesendet " + (new Date().toDateString() === d.toDateString() ? hm : d.toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit" }) + " " + hm);
   }
   function runBtnHTML(line) {
     const ts = runSentAt(line);
     return ts
-      ? '<button type="button" class="btn sent" data-runline="' + esc(line) + '" data-sent="1" title="Gesendet am ' + esc(new Date(ts).toLocaleString("de-DE")) + ', nochmal senden mit zweitem Tippen">' + sentLabel(ts) + '</button>'
+      ? '<button type="button" class="btn sent" data-runline="' + esc(line) + '" data-sent="1" title="Gesendet am ' + esc(new Date(ts).toLocaleString(I18N.locale())) + ', nochmal senden mit zweitem Tippen">' + sentLabel(ts) + '</button>'
       : '<button type="button" class="btn primary" data-runline="' + esc(line) + '">Senden</button>';
   }
   // Antworttext mit Codeblöcken (```): eigener Kasten mit Kopieren; eine einzelne "!"-Zeile bekommt einen Senden-Knopf
@@ -166,7 +166,7 @@
     if (h < 24) return pre + h + " Std";
     const d = new Date(ms);
     if (h < 48) return "gestern";
-    return d.toLocaleDateString("de-DE", { weekday: "short" }).replace(".", "");
+    return d.toLocaleDateString(I18N.locale(), { weekday: "short" }).replace(".", "");
   }
 
   function toast(t) { const el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove("show"), Math.min(8000, Math.max(2200, String(t).length * 65))); }
@@ -252,7 +252,7 @@
     const U = S.usage, qw = (label, w) => {
       if (!w) return "";
       const d = new Date(w.resetsAt), soon = w.resetsAt - Date.now() < 86400000;
-      const when = soon ? d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString("de-DE", { weekday: "short" }) + " " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+      const when = soon ? d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString(I18N.locale(), { weekday: "short" }) + " " + d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
       return '<span class="q" title="Zurückgesetzt ' + esc(when) + '">' + label + ' <span class="mini' + (w.pct >= 80 ? " hot" : "") + '"><i style="width:' + w.pct + '%"></i></span>' + w.pct + ' %<small>' + esc(when) + '</small></span>';
     };
     // Je Abo eine Zeile: Claude (Statuszeile) und ChatGPT (aus den Codex-Verläufen)
@@ -382,7 +382,7 @@
   function itemHTML(x, speakable) {
     if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + '</div>';
     if (x.t === "bash") {
-      const tm = x.at ? new Date(x.at).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) : "";
+      const tm = x.at ? new Date(x.at).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) : "";
       const out = [x.out || "", x.err || ""].filter(Boolean).join("\n"), n = out ? out.split("\n").length : 0;
       const body = x.out === undefined ? '<div class="bash-run">läuft …</div>'
         : !out ? '<div class="bash-run">keine Ausgabe</div>'
@@ -729,7 +729,7 @@
     const sum = f => it.reduce((n, x) => n + f(x), 0);
     const commits = sum(x => x.commits.length), files = sum(x => x.files.length), cost = sum(x => x.cost);
     const d = new Date(brief.since), today = new Date().toDateString() === d.toDateString();
-    const when = (today ? "" : d.toLocaleDateString("de-DE", { weekday: "short" }) + " ") + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const when = (today ? "" : d.toLocaleDateString(I18N.locale(), { weekday: "short" }) + " ") + d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
     const stats = [it.length + (it.length === 1 ? " Agent" : " Agents"), commits ? commits + (commits === 1 ? " Commit" : " Commits") : "", files ? files + (files === 1 ? " Datei" : " Dateien") : "", cost >= 0.01 ? usd(cost) : ""].filter(Boolean).join(" · ");
     let h = '<div class="brief' + (open ? " open" : "") + '"><button type="button" class="bhd" data-brief-toggle aria-expanded="' + open + '"><span class="bt">Seit ' + esc(when) + '</span><span class="bs">' + esc(stats) + '</span>' + CHEV + '</button>';
     if (open) {
@@ -779,7 +779,7 @@
     h += '<div class="list">' + ss.map(s => {
       const st = s.pane ? '<span class="pill working">läuft</span>' : s.sleeping ? '<span class="pill">schläft</span>' : '<span class="pill">beendet</span>';
       return '<button type="button" class="card tshit" data-ts-open="' + esc(s.sessionId) + '"><span class="proj">' + esc(s.project) + '</span>' +
-        '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString("de-DE", { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
+        '<span class="tsh">' + st + '<span class="tsd">' + esc(new Date(s.last).toLocaleDateString(I18N.locale(), { day: "numeric", month: "short", year: new Date(s.last).getFullYear() === new Date().getFullYear() ? undefined : "numeric" })) + '</span></span>' +
         s.hits.map(x => '<span class="tsx"><b>' + (x.role === "du" ? "Du" : s.kind === "codex" ? "Codex" : s.kind === "opencode" ? "opencode" : "Claude") + ':</b> ' + markQ(x.snippet, q) + '</span>').join("") + '</button>';
     }).join("") + '</div>';
     if (tsearch.res.truncated) h += '<div class="hint">Sehr viele Treffer, nicht alle durchsucht. Genauer suchen hilft.</div>';
@@ -849,7 +849,7 @@
     const v = deVoice();
     parts.forEach((c, i) => {
       const u = new SpeechSynthesisUtterance(c);
-      u.lang = "de-DE"; if (v) u.voice = v; u.rate = 1.05;
+      u.lang = I18N.locale(); if (v) u.voice = v; u.rate = 1.05;
       if (i === parts.length - 1) u.onend = u.onerror = () => { if (speaking === key) { speaking = null; markSpeak(); } };
       speechSynthesis.speak(u);
     });
@@ -1057,7 +1057,7 @@
 
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + (e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div>' + esc(e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
@@ -1079,7 +1079,7 @@
     else { state.actView = "costs"; setTab("activity"); }
     loadCosts();
   }
-  const dShort = k => new Date(k + "T12:00:00").toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" });
+  const dShort = k => new Date(k + "T12:00:00").toLocaleDateString(I18N.locale(), { weekday: "short", day: "numeric", month: "numeric" });
   function costsHTML() {
     let h = '<div class="costs"><div class="segw crange">' + [7, 30, 90].map(d => '<button type="button" data-cdays="' + d + '" aria-pressed="' + (costDays === d) + '">' + d + ' Tage</button>').join("") + '</div>';
     const c = costs;
@@ -1123,8 +1123,10 @@
   function settingsPane() {
     const ex = S.agents[0] ? S.agents[0].project : "Projekt";
     return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Einstellungen</b></div></div><div class="scroll gutter"><div class="set">' +
+      '<div class="gh">Sprache</div><div class="group"><div class="row"><div class="lbl">Sprache der App<small>Gilt für dieses Gerät</small></div><div class="chips">' +
+        '<button type="button" data-lang="en" aria-pressed="' + (I18N.lang === "en") + '">English</button><button type="button" data-lang="de" aria-pressed="' + (I18N.lang === "de") + '">Deutsch</button></div></div></div>' +
       '<div class="gh">So sieht eine Push-Nachricht aus</div>' +
-      '<div class="lock"><div class="clock">' + new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + '</div><div class="date">' + new Date().toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" }) + '</div>' +
+      '<div class="lock"><div class="clock">' + new Date().toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</div><div class="date">' + new Date().toLocaleDateString(I18N.locale(), { weekday: "long", day: "numeric", month: "long" }) + '</div>' +
         '<div class="notif"><div class="ic">h</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
       '</div>' +
       '<div class="gh">Benachrichtigen, wenn ein Agent</div>' +
@@ -1195,7 +1197,7 @@
   function updSetHTML() {
     const u = upd;
     if (!u) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
-    const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     const cur = u.current ? u.current.slice(0, 7) : "?";
     let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
       '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
@@ -1309,7 +1311,7 @@
     const b = integ.browser;
     if (!b) return '<div class="row"><div class="lbl">Lade …</div></div>';
     const c = b.container, m = b.mcp;
-    const since = c.since ? new Date(c.since).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+    const since = c.since ? new Date(c.since).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     return '<div class="row"><div class="lbl">Chrome-Container<small>' + (c.state === "running" ? "läuft seit " + esc(since) : esc(c.state)) + '</small></div><button type="button" class="btn" data-brestart>Neu starten</button></div>' +
       '<div class="row"><div class="lbl">DevTools-Port<small>' + (b.cdp.ok ? esc(b.cdp.browser || "erreichbar") : "nicht erreichbar") + '</small></div></div>' +
       '<div class="row"><div class="lbl">MCP-Server in Claude Code<small>' + (m ? (m.connected ? "verbunden" : esc(m.status || "nicht verbunden")) + (m.version ? " · @playwright/mcp " + esc(m.version) : "") : "nicht eingetragen") + '</small></div><button type="button" class="btn" data-brefresh>Prüfen</button></div>' +
@@ -1377,7 +1379,7 @@
   function secSetHTML() {
     const s = integ.sec; if (!s) return "";
     const st = integ.secTotp, weak = !s.totp && !s.passkeys.length;
-    const day = t => new Date(t).toLocaleDateString("de-DE");
+    const day = t => new Date(t).toLocaleDateString(I18N.locale());
     return (weak ? '<div class="row"><div class="lbl">Nur mit dem Passwort geschützt<small>Richte eine Authenticator-App oder einen Passkey ein, dann reicht ein erratenes Passwort nicht mehr.</small></div></div>' : "") +
       '<div class="row col"><div class="lbl">Authenticator-App<small>' + (s.totp ? "Eingerichtet: nach dem Passwort fragt die Anmeldung nach einem Code." : "Code als zweiter Schritt nach dem Passwort (Google Authenticator, Aegis, 1Password …).") + '</small></div>' +
       (s.totp
@@ -1430,7 +1432,7 @@
       '<div class="btnrow"><button type="button" class="btn primary" data-bk-export>Exportieren</button></div></div>' +
       '<div class="row col"><div class="lbl">Importieren<small>Ersetzt die enthaltenen Einstellungen, danach startet die App neu.</small></div>' +
       '<input type="file" id="bkFile" accept="application/json,.json" hidden><div class="btnrow"><button type="button" class="btn" data-bk-pick>' + (bk.name ? esc(bk.name) : "Datei wählen") + '</button></div>' +
-      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString("de-DE")) + ': ' + c.files.length + ' Dateien' + (c.jobs ? ", " + c.jobs + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
+      (c ? '<div class="hint">Export vom ' + esc(new Date(c.created).toLocaleString(I18N.locale())) + ': ' + c.files.length + ' Dateien' + (c.jobs ? ", " + c.jobs + " Aufträge" : "") + (c.hasSecrets ? (c.secret ? ", mit Geheimnissen" : ", Geheimnisse werden übersprungen") : "") + '</div>' : "") +
       (bk.needPw ? pwField("bkInPw", "Passwort der Datei (leer: ohne Geheimnisse)", "current-password") + '<div class="btnrow"><button type="button" class="btn" data-bk-check>Prüfen</button></div>' : "") +
       (c ? '<div class="btnrow"><button type="button" class="btn primary" data-bk-import>Importieren und neu starten</button></div>' : "") + '</div>';
   }
@@ -2212,7 +2214,7 @@
     const base = ta.value ? ta.value.replace(/\s*$/, " ") : "";
     let finalText = "";
     rec = new SR();
-    rec.lang = "de-DE"; rec.continuous = true; rec.interimResults = true;
+    rec.lang = I18N.locale(); rec.continuous = true; rec.interimResults = true;
     const mark = on => { const b = document.querySelector("[data-mic]"); if (b) b.classList.toggle("rec", on); };
     rec.onresult = ev => {
       clearTimeout(recWatch);
@@ -2395,7 +2397,7 @@
     if (t.hasAttribute("data-usage")) { const a = byId(state.agent); if (a && a.usage) usageSheet(a.usage); return; }
     if (t.hasAttribute("data-ctx")) {
       const a = byId(state.agent); if (!a) return;
-      if (a.ctx >= 80) confirmSheet("Kontext fast voll", "Noch " + (100 - a.ctx) + " % frei. /compact fasst den bisherigen Verlauf zusammen und macht Platz.", [
+      if (a.ctx >= 80) confirmSheet("Kontext fast voll", I18N.t("Noch {n} % frei. /compact fasst den bisherigen Verlauf zusammen und macht Platz.", { n: 100 - a.ctx }), [
         { l: "/compact senden", kind: "primary", act: () => sendKey("/compact") }, { l: "Später" }]);
       else toast("Kontext: " + a.ctx + " % belegt");
       return;
@@ -2523,6 +2525,11 @@
     }
     if (integClick(t)) return;
     if (secClick(t)) return;
+    if (t.dataset.lang) {
+      // Der Server schickt Push-Nachrichten und Mails in der zuletzt gewählten Sprache
+      if (t.dataset.lang !== I18N.lang) { const l = t.dataset.lang; settings.lang = l; API.put("/api/settings", settings).catch(() => {}).finally(() => I18N.set(l)); }
+      return;
+    }
     if (bkClick(t)) return;
     if (t.hasAttribute("data-push-on")) { enablePush().catch(err => toast(err.message || "Push ging nicht")); return; }
     if (t.hasAttribute("data-push-test")) { act(() => API.post("/api/push/test"), "Testnachricht gesendet"); return; }

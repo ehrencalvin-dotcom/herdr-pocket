@@ -2,7 +2,7 @@
 import { statSync } from "fs";
 import { join } from "path";
 
-export const ASSETS = ["/app.css", "/api.js", "/app.js"];
+export const ASSETS = ["/app.css", "/lang-en.js", "/i18n.js", "/api.js", "/app.js"];
 
 export function versionAssets(html: string, versions: Record<string, string>): string {
   let out = html;
