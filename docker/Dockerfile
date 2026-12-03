@@ -44,8 +44,9 @@ COPY bin ./bin
 COPY install ./install
 COPY docker/entrypoint.sh /usr/local/bin/pocket-entry
 COPY docker/codex-wrapper.sh /usr/local/bin/codex.wrapper
+COPY docker/pocket-setup.sh /usr/local/bin/pocket-setup
 RUN mv /usr/local/bin/codex /usr/local/bin/codex.real && mv /usr/local/bin/codex.wrapper /usr/local/bin/codex && chmod 755 /usr/local/bin/codex
-RUN chmod 755 /usr/local/bin/pocket-entry /opt/herdr-pocket/bin/* 2>/dev/null || true
+RUN chmod 755 /usr/local/bin/pocket-entry /usr/local/bin/pocket-setup /opt/herdr-pocket/bin/* 2>/dev/null || true
 ENV HERDR_POCKET_COMMIT=${HERDR_POCKET_COMMIT}
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/pocket-entry"]
