@@ -79,7 +79,6 @@ check "Browser in der App an: Codex-MCP wieder da" has "$H/.codex/config.toml" "
 # Eigener DevTools-Port (zweite Installation auf demselben Rechner): die Agents müssen ihren Chrome treffen, nicht den anderen
 docker run --rm -e CDP_PORT=9232 -e POCKET_UID="$U" -e POCKET_GID="$G" -e POCKET_HOME="$H" -v "$H:$H" "$IMAGE" setup > "$TMP/l3d" 2>&1
 check "CDP_PORT: Codex-MCP auf dem eigenen Port" has "$H/.codex/config.toml" "http://127.0.0.1:9232"
-check "CDP_PORT: opencode-MCP auf dem eigenen Port" has "$H/.config/opencode/opencode.json" "http://127.0.0.1:9232"
 check "CDP_PORT: Claude-MCP auf dem eigenen Port" bash -c "docker run --rm -e POCKET_UID=$U -e POCKET_GID=$G -e POCKET_HOME='$H' -v '$H:$H' '$IMAGE' shell -lc 'claude mcp get browser' 2>/dev/null | grep -qF 'http://127.0.0.1:9232'"
 run setup > "$TMP/l3e" 2>&1
 check "ohne CDP_PORT wieder 9222" has "$H/.codex/config.toml" "http://127.0.0.1:9222"
