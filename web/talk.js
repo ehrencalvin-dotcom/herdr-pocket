@@ -3,6 +3,8 @@
 // Reinreden unterbricht die Antwort. Aufträge, die Claude an den Agent gibt, erscheinen im Verlauf.
 (function () {
   const U = () => window.HerdrUI;
+  // Wer im Gespräch antwortet: die Hintergrund-KI (Claude, Codex oder eigene API)
+  const aiWho = () => { const n = U().aiName ? U().aiName() : "KI"; return n === "die KI" ? "KI" : n; };
   const $ = s => document.querySelector(s);
   const enc = encodeURIComponent;
   let T = null;
@@ -90,7 +92,7 @@
   function log(who, text, cls) {
     const el = $(".talk .tlog"); if (!el) return null;
     const d = document.createElement("div"); d.className = "tline " + (cls || who);
-    d.innerHTML = (who === "you" ? "<b>Du</b> " : who === "ai" ? "<b>Claude</b> " : "") + U().esc(text);
+    d.innerHTML = (who === "you" ? "<b>Du</b> " : who === "ai" ? "<b>" + U().esc(aiWho()) + "</b> " : "") + U().esc(text);
     el.appendChild(d); el.scrollTop = el.scrollHeight;
     return d;
   }
@@ -249,7 +251,7 @@
           if (e.t === "delta") {
             full += e.v; buf += e.v;
             if (!line) { line = log("ai", ""); t.cur = line; }
-            line.innerHTML = "<b>Claude</b> " + U().esc(full);
+            line.innerHTML = "<b>" + U().esc(aiWho()) + "</b> " + U().esc(full);
             const [ss, b] = takeSentences(buf, false); buf = b;
             for (const s of ss) { t.speaker.say(s); setState("speaking"); }
             t.spoken = full;

@@ -419,12 +419,17 @@ export class Actions {
     if (!await this.gone(pane, 12)) throw new ActionError(504, "Agent ließ sich nicht beenden");
   }
 
-  claudeHere(pane: string, cfg: Cfg) {
-    if ((cfg.mode && !MODES.includes(cfg.mode)) || (cfg.model && !MODELS.has(cfg.model)) || (cfg.effort && !EFFORTS.has(cfg.effort))) {
+  // Agent in einer offenen Shell starten (Claude, Codex oder opencode)
+  agentHere(pane: string, kind: string, cfg: Cfg) {
+    if (!AGENT_KINDS.has(kind)) return Promise.reject(new ActionError(400, "Unbekannter Agent"));
+    if (kind === "claude" && ((cfg.mode && !MODES.includes(cfg.mode)) || (cfg.model && !MODELS.has(cfg.model)) || (cfg.effort && !EFFORTS.has(cfg.effort)))) {
       return Promise.reject(new ActionError(400, "Ungültige Einstellungen"));
     }
-    return this.wrap(this.startIn(pane, "", this.args(cfg)));
+    if (kind === "codex" && checkCodex([], cfg.model, cfg.effort)) return Promise.reject(new ActionError(400, "Ungültige Einstellungen"));
+    const args = kind === "claude" ? this.args(cfg) : kind === "codex" ? codexArgs({ model: cfg.model, effort: cfg.effort }) : [];
+    return this.wrap(this.startIn(pane, "", args, kind));
   }
+  claudeHere(pane: string, cfg: Cfg) { return this.agentHere(pane, "claude", cfg); }
   closePane(pane: string) { return this.wrap(this.callFn("pane.close", { pane_id: pane })); }
   closeSpace(ws: string) { return this.wrap(this.callFn("workspace.close", { workspace_id: ws })); }
 }

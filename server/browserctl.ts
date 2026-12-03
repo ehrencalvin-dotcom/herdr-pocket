@@ -1,5 +1,8 @@
 // Browser-Integration aus den Einstellungen: Zustand von Chrome-Container, DevTools-Port und MCP-Server "browser"
-// in Claude Code ansehen, den MCP-Server neu eintragen und den Container neu starten.
+// je eingerichtetem Agent (Claude Code, Codex, opencode) ansehen, den MCP-Server in Claude Code neu eintragen
+// und den Container neu starten.
+import { readFileSync } from "fs";
+import { join } from "path";
 // Befehle laufen ohne Shell (Argumentliste), Eingaben werden vorher streng geprüft.
 
 export type Run = (cmd: string[], timeoutMs?: number) => Promise<{ code: number; out: string }>;
@@ -22,6 +25,24 @@ export function parseMcpGet(out: string): McpInfo | null {
   };
 }
 
+// Codex: "codex mcp get browser --json"; die Verbindung prüft Codex erst beim Start, also nur "eingetragen" oder "aus"
+export function parseCodexMcp(out: string): McpInfo | null {
+  let j: any; try { j = JSON.parse(out); } catch { return null; }
+  if (!j || j.name !== "browser") return null;
+  return fromArgs(j.enabled === false ? "aus" : "eingetragen", Array.isArray(j.transport?.args) ? j.transport.args.map(String) : []);
+}
+// opencode: Eintrag mcp.browser in ~/.config/opencode/opencode.json, command ist eine Liste
+export function parseOpencodeMcp(json: string): McpInfo | null {
+  let j: any; try { j = JSON.parse(json); } catch { return null; }
+  const b = j?.mcp?.browser; if (!b || !Array.isArray(b.command)) return null;
+  return fromArgs(b.enabled === false ? "aus" : "eingetragen", b.command.map(String));
+}
+function fromArgs(status: string, args: string[]): McpInfo {
+  const opt = (name: string) => { const i = args.indexOf("--" + name); return i >= 0 ? args[i + 1] ?? null : null; };
+  const pkg = args.find(a => a.startsWith(PACKAGE + "@"));
+  return { connected: false, status, version: pkg ? pkg.slice(PACKAGE.length + 1) : null, cdp: opt("cdp-endpoint"), outputDir: opt("output-dir") };
+}
+
 // Neueste Version bei npm, eine Stunde zwischengespeichert
 let latestCache: { at: number; v: string | null } | null = null;
 async function latest(run: Run) {
@@ -32,21 +53,30 @@ async function latest(run: Run) {
   return v;
 }
 
-export async function browserStatus(run: Run, fetchFn: typeof fetch = fetch) {
-  const [ins, get, newest] = await Promise.all([
-    run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", CONTAINER], 10_000).catch(() => ({ code: 1, out: "" })),
-    run(["claude", "mcp", "get", "browser"], 30_000).catch(() => ({ code: 1, out: "" })),
+// kinds: eingerichtete Agents; je Agent der Eintrag des MCP-Servers (null: nicht eingetragen)
+export async function browserStatus(run: Run, fetchFn: typeof fetch = fetch, kinds: string[] = ["claude"], home = process.env.HOME || "") {
+  const no = { code: 1, out: "" };
+  const [ins, get, cx, newest] = await Promise.all([
+    run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", CONTAINER], 10_000).catch(() => no),
+    kinds.includes("claude") ? run(["claude", "mcp", "get", "browser"], 30_000).catch(() => no) : Promise.resolve(no),
+    kinds.includes("codex") ? run(["codex", "mcp", "get", "browser", "--json"], 30_000).catch(() => no) : Promise.resolve(no),
     latest(run),
   ]);
   const [state, since] = ins.code === 0 ? ins.out.trim().split(/\s+/) : [];
-  const mcp = parseMcpGet(get.out);
+  let oc: string | null = null;
+  if (kinds.includes("opencode")) { try { oc = readFileSync(join(home, ".config/opencode/opencode.json"), "utf8"); } catch {} }
+  const mcps = kinds.filter(k => k === "claude" || k === "codex" || k === "opencode").map(kind => ({
+    kind, mcp: kind === "claude" ? parseMcpGet(get.out) : kind === "codex" ? parseCodexMcp(cx.out) : oc ? parseOpencodeMcp(oc) : null,
+  }));
+  // mcp: Eintrag in Claude Code (für ältere Oberflächen und das Ändern der Version), sonst der erste vorhandene
+  const mcp = mcps.find(x => x.kind === "claude")?.mcp ?? mcps.find(x => x.mcp)?.mcp ?? null;
   const cdpUrl = (mcp?.cdp || "http://127.0.0.1:9222").replace(/\/+$/, "");
   let cdp = { ok: false, browser: null as string | null };
   try {
     const r = await fetchFn(cdpUrl + "/json/version", { signal: AbortSignal.timeout(3000) });
     if (r.ok) cdp = { ok: true, browser: String((await r.json()).Browser || "") || null };
   } catch {}
-  return { container: { state: state || "fehlt", since: since || null }, cdp, mcp, latest: newest };
+  return { container: { state: state || "fehlt", since: since || null }, cdp, mcp, mcps, latest: newest };
 }
 
 const VERSION = /^\d+\.\d+\.\d+(-[\w.]+)?$/;

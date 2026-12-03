@@ -2671,3 +2671,29 @@ test("Neuer Agent ohne Projekte: Namensfeld für das neue Projekt ist sofort sic
   expect(w2.document.querySelector("#newProjectBox")!.classList.contains("on")).toBe(false);
   await w2.happyDOM.abort(); w2.close();
 });
+
+test("Shell: Agent hier starten fragt nach der Art, Codex geht an /agent; nur ein Agent eingerichtet: direkt mit Namen", async () => {
+  const w = await boot();
+  const d = w.document;
+  // Shells stehen in der Ansicht Spaces, im Space selbst
+  (d.querySelector('#listSeg [data-tab="spaces"]') as any).click();
+  (d.querySelector('[data-space="w1"]') as any).click();
+  const b = d.querySelector('[data-agent-here="w1:p5"]') as any;
+  expect(b.textContent).toBe("Agent hier starten");
+  b.click();
+  const opts = [...d.querySelectorAll("#sheetHost [data-act]")].map(x => x.textContent);
+  expect(opts).toEqual(["Claude Code", "Codex", "Lokale KI", "Abbrechen"]);
+  calls.length = 0;
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Codex") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/shells/w1:p5/agent")!.body.agent).toBe("codex");
+  FakeWS.last!.push({ type: "state", data: { ...STATE, features: { kinds: ["codex"], localModel: "", telegram: true, mail: true, search: true, gh: true } } });
+  await new Promise(r => setTimeout(r, 50));
+  const b2 = d.querySelector('[data-agent-here="w1:p5"]') as any;
+  expect(b2.textContent).toBe("Codex hier starten");
+  calls.length = 0;
+  b2.click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/shells/w1:p5/agent")!.body).toEqual({ agent: "codex" });
+  await w.happyDOM.abort(); w.close();
+});

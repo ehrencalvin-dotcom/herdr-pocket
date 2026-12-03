@@ -470,3 +470,16 @@ test("restartAgent und resume bei Codex behalten Modell und Effort", async () =>
   await new Actions(w.fn as any, () => snap("idle"), 0).resume({ cwd: "/x", sessionId: "sid-9", kind: "codex", pane: "w1:p3", ws: "w1" }, { model: "gpt-6-luna", effort: "medium" });
   expect(w.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["resume", "sid-9", "-m", "gpt-6-luna", "-c", 'model_reasoning_effort="medium"']);
 });
+
+test("agentHere: Codex und opencode in der Shell, mit herdr-Art und passenden Argumenten", async () => {
+  const { calls, fn } = startFake();
+  const a = new Actions(fn as any, () => snap("idle"), 0);
+  await a.agentHere("w1:p5", "codex", { model: "gpt-6-luna", effort: "medium" });
+  await a.agentHere("w1:p5", "opencode", { model: "opus" });
+  const st = calls.filter(c => c.m === "agent.start");
+  expect(st.map(c => c.p.kind)).toEqual(["codex", "opencode"]);
+  expect(st[0].p.args).toEqual(["-m", "gpt-6-luna", "-c", 'model_reasoning_effort="medium"']);
+  expect(st[1].p.args).toEqual([]);
+  expect((await a.agentHere("w1:p5", "bash", {}).catch(e => e)).status).toBe(400);
+  expect((await a.agentHere("w1:p5", "codex", { model: "-x" }).catch(e => e)).status).toBe(400);
+});

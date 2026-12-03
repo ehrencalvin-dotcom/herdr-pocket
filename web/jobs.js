@@ -1,4 +1,4 @@
-// Aufträge: geplante Läufe von Claude (Cron) anlegen, ansehen, sofort starten. Nutzt window.HerdrUI aus app.js.
+// Aufträge: geplante Läufe der Hintergrund-KI (Claude oder Codex, Cron) anlegen, ansehen, sofort starten. Nutzt window.HerdrUI aus app.js.
 (function () {
   const U = () => window.HerdrUI;
   const F = () => (U() && U().features ? U().features() : { telegram: true, mail: true });
@@ -44,13 +44,14 @@
   }
 
   function html() {
+    const esc = U().esc;
     if (!data) { load(); }
     const head = '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aufträge</b><span>geplant</span></div><button type="button" class="btn primary" data-job-new>+ Neu</button></div>';
     if (!data) return head + '<div class="scroll gutter"><div class="empty">Lade …</div></div>';
     const list = data.jobs.length ? data.jobs.map(card).join("") :
-      '<div class="jempty"><b>Noch keine Aufträge</b><p>Ein Auftrag lässt Claude zu festen Zeiten etwas erledigen, zum Beispiel jeden Morgen die Mails sichten und dir per Telegram eine Zusammenfassung schicken, oder jeden Sonntag ein Projekt aufräumen.</p><button type="button" class="btn primary" data-job-new>Ersten Auftrag anlegen</button></div>';
+      '<div class="jempty"><b>Noch keine Aufträge</b><p>Ein Auftrag lässt ' + esc(U().aiName()) + ' zu festen Zeiten etwas erledigen, zum Beispiel jeden Morgen die Mails sichten und dir per Telegram eine Zusammenfassung schicken, oder jeden Sonntag ein Projekt aufräumen.</p><button type="button" class="btn primary" data-job-new>Ersten Auftrag anlegen</button></div>';
     return head + '<div class="scroll gutter"><div class="jobs">' + list + '</div>' +
-      '<p class="hint jhint">Aufträge laufen ohne Rückfragen mit vollen Rechten in ihrem Ordner, über dein Claude-Abo. Die Zeiten gelten für den Server (herdr). Nach einem Lauf kommt eine Push-Nachricht.</p></div>';
+      '<p class="hint jhint">Aufträge laufen ohne Rückfragen mit vollen Rechten in ihrem Ordner, über ' + esc(U().aiPlan()) + '. Die Zeiten gelten für den Server (herdr). Nach einem Lauf kommt eine Push-Nachricht.</p></div>';
   }
 
   // ---------- Bearbeiten ----------
@@ -118,7 +119,7 @@
         (e.kind === "weekly" ? '<div class="chips">' + DAYS.map(([d, l]) => chip("data-jday", d, l, e.days.includes(d))).join("") + '</div>' : "");
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter jedit" role="dialog" aria-label="Auftrag"><div class="grab"></div><h2>' + (e.id ? "Auftrag bearbeiten" : e.copy ? "Auftrag kopieren" : "Neuer Auftrag") + '</h2>' +
       '<div class="field"><label for="jName">Name</label><input id="jName" value="' + esc(e.name) + '" placeholder="z. B. Morgen-Briefing"></div>' +
-      '<div class="field"><label for="jPrompt">Aufgabe</label><textarea id="jPrompt" rows="5"' + (e.optBusy ? " readonly" : "") + ' placeholder="Was soll Claude tun? Zum Beispiel: Sieh meine ungelesenen Mails von heute durch und fasse das Wichtige zusammen.">' + esc(e.prompt) + '</textarea>' +
+      '<div class="field"><label for="jPrompt">Aufgabe</label><textarea id="jPrompt" rows="5"' + (e.optBusy ? " readonly" : "") + ' placeholder="Was soll ' + esc(U().aiName()) + ' tun? Zum Beispiel: Sieh meine ungelesenen Mails von heute durch und fasse das Wichtige zusammen.">' + esc(e.prompt) + '</textarea>' +
         '<div class="jopt"><select id="jOptModel" aria-label="Modell zum Verbessern"' + (e.optBusy ? " disabled" : "") + '>' + OPT_MODELS.map(([k, l]) => '<option value="' + k + '"' + (e.optModel === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select>' +
         '<button type="button" class="btn" data-jopt' + (e.optBusy ? " disabled" : "") + '>' + (e.optBusy ? "Verbessere …" : "✨ Mit KI verbessern") + '</button>' +
         (e.promptBefore !== null && !e.optBusy ? '<button type="button" class="btn ghost" data-jopt-undo>Rückgängig</button>' : "") + '</div></div>' +

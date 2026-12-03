@@ -229,7 +229,7 @@
   function shellHTML(x) {
     const cur = state.shell === x.id && isDesk() ? ' aria-current="true"' : "";
     return '<div class="shell"' + cur + '><button type="button" class="shell-main" data-shell="' + x.id + '"><span class="sh-ic">' + TERM_SVG + '</span><span class="sh-t"><b>Shell</b><code>' + esc(home(x.cwd)) + '</code></span></button>' +
-      '<div class="btnrow"><button type="button" class="btn primary" data-claude-here="' + x.id + '">Claude hier starten</button><button type="button" class="btn" data-close-shell="' + x.id + '">Schließen</button></div></div>';
+      '<div class="btnrow"><button type="button" class="btn primary" data-agent-here="' + x.id + '">' + esc(hereLabel(true)) + '</button><button type="button" class="btn" data-close-shell="' + x.id + '">Schließen</button></div></div>';
   }
 
   // Schlafende Agents (beendet, um RAM zu sparen) stehen als Karten zwischen den anderen, sortiert nach letzter Nachricht
@@ -528,10 +528,10 @@
     const left = Math.max(0, Math.round((end - Date.now()) / 1000));
     return '<div class="autoblock">⚠ Wird in <span class="cd" data-end="' + end + '">' + mmss(left) + '</span> automatisch abgelehnt</div>';
   }
-  function dialogHTML(d) {
+  function dialogHTML(d, a) {
     if (d.kind === "trust") {
-      // Erster Start in einem Ordner: Claude fragt, ob es dem Ordner vertrauen darf
-      return '<div class="perm trust"><div class="q">Diesem Ordner vertrauen?<small>Claude darf hier Dateien lesen, ändern und Befehle ausführen</small></div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") +
+      // Erster Start in einem Ordner: der Agent fragt, ob er dem Ordner vertrauen darf
+      return '<div class="perm trust"><div class="q">Diesem Ordner vertrauen?<small>' + esc(kindName(a)) + ' darf hier Dateien lesen, ändern und Befehle ausführen</small></div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") +
         '<div class="opts"><button type="button" class="primary" data-opt="2" data-hash="' + esc(d.hash) + '">Ja, vertrauen</button><button type="button" data-opt="1" data-hash="' + esc(d.hash) + '">Nein, beenden</button></div></div>';
     }
     if (d.kind === "question") {
@@ -577,8 +577,8 @@
     return '<div class="welcomecard">' +
       '<b>' + esc(a.project) + '</b><small>' + esc(home(a.cwd)) + '</small>' +
       '<div class="wmeta"><span>' + esc(w.model) + '</span>' + (w.effort ? '<span>' + esc(EFF[w.effort] || w.effort) + '</span>' : "") + '<span>' + esc((MODE[a.mode] || MODE.default).s) + '</span></div>' +
-      '<p>Bereit. Schreib die erste Nachricht, dann legt Claude los.</p>' +
-      '<small class="wver">Claude Code ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
+      '<p>Bereit. Schreib die erste Nachricht, dann legt ' + esc(kindName(a)) + ' los.</p>' +
+      '<small class="wver">' + esc(KIND_CHIP[a.kind] || "Claude Code") + ' ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
   }
   // Schnellantwort: endet die letzte Antwort mit einer Ja/Nein-Frage ("Soll ich …?"), Knöpfe Ja und Nein darunter
   const YESNO = /^(soll|sollen|möchtest|willst|darf|dürfen|kann|können|passt|ist|sind|machen|mache|nehme|nehmen|lege|legen|starte|starten|baue|bauen|räume|übernehme|wollen|magst|hast|habe|gibt|klingt)\b/i;
@@ -621,8 +621,8 @@
       else { const q = quickQuestion(lastIt.v); if (q) h += quickHTML(yesNo(q)); }
     }
     // Während der Arbeit geschickt: Claude Code hat sie eingereiht und nimmt sie nach dem laufenden Schritt auf
-    (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small>wartet, Claude liest sie nach dem laufenden Schritt</small></div>'; });
-    if (a.status === "blocked" && a.dialog) h += dialogHTML(a.dialog);
+    (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small>wartet, ' + esc(kindName(a)) + ' liest sie nach dem laufenden Schritt</small></div>'; });
+    if (a.status === "blocked" && a.dialog) h += dialogHTML(a.dialog, a);
     if (F.auth) h += authHTML(F.auth);
     if (F.panel) h += panelHTML(F.panel);
     if (F.tip) h += tipHTML(F.tip);
@@ -1058,7 +1058,7 @@
     return '<div class="dhead gutter">' + BACK +
         '<span class="sh-ic">' + TERM_SVG + '</span>' +
         '<div class="t"><b>Shell</b><small>' + esc(home(x.cwd)) + ' · ' + esc(wsLabel(x.ws)) + '</small></div>' +
-        '<button type="button" class="btn primary" data-claude-here="' + x.id + '" style="padding:7px 12px;font-size:13.5px">Claude starten</button>' +
+        '<button type="button" class="btn primary" data-agent-here="' + x.id + '" style="padding:7px 12px;font-size:13.5px">' + esc(hereLabel(false)) + '</button>' +
       '</div>' +
       '<pre class="term" id="term">' + esc(screens[x.id] || "Lade …") + '</pre>' +
       '<div class="composer gutter">' +
@@ -1179,7 +1179,7 @@
   const SLEEP_OPTS = [[0, "Nie"], [2, "2 Std"], [6, "6 Std"], [12, "12 Std"], [24, "1 Tag"], [48, "2 Tage"]];
   function sleepSetHTML() {
     const n = sleepers().length;
-    return '<div class="row col"><div class="lbl">Untätige Agents schlafen legen nach<small>Beendet Claude, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf' + (n ? " (gerade " + n + " schlafend)" : "") + '.</small></div>' +
+    return '<div class="row col"><div class="lbl">Untätige Agents schlafen legen nach<small>Beendet den Agent, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf' + (n ? " (gerade " + n + " schlafend)" : "") + '.</small></div>' +
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
@@ -1263,7 +1263,7 @@
     const v = integ.tts;
     if (!v || !v.model) return '<div class="row"><div class="lbl">Lade …</div></div>';
     return '<div class="row col">' +
-      '<div class="lbl">Live-Gespräch mit einem Agent<small>Kopfhörer-Knopf im Chat. Claude denkt (über dein Abo), die Stimme kommt von ' + (v.keyHint ? "einem OpenAI-kompatiblen Dienst, Schlüssel " + esc(v.keyHint) : "der Browser-Stimme, solange kein Schlüssel hinterlegt ist") + '.</small></div>' +
+      '<div class="lbl">Live-Gespräch mit einem Agent<small>Kopfhörer-Knopf im Chat. Es denkt ' + esc(aiName()) + ' (über ' + esc(aiPlan()) + '), die Stimme kommt von ' + (v.keyHint ? "einem OpenAI-kompatiblen Dienst, Schlüssel " + esc(v.keyHint) : "der Browser-Stimme, solange kein Schlüssel hinterlegt ist") + '.</small></div>' +
       (aiProv() !== "claude" ? "" : '<div class="field"><label>Claude im Gespräch</label><div class="chips">' + [["haiku", "Haiku: am schnellsten"], ["sonnet", "Sonnet"], ["opus", "Opus: am klügsten"]].map(([k, l]) => '<button type="button" data-tts-model="' + k + '" aria-pressed="' + (v.talkModel === k) + '">' + l + '</button>').join("") + '</div></div>') +
       '<div class="field"><label>Stimme</label><div class="chips">' + TTS_VOICES.map(k => '<button type="button" data-tts-voice="' + k + '" aria-pressed="' + (v.voice === k) + '">' + k + '</button>').join("") + '</div></div>' +
       field("tBase", "Adresse (OpenAI-kompatibel)", v.baseUrl, ' inputmode="url"') +
@@ -1328,14 +1328,16 @@
     const since = c.since ? new Date(c.since).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     return '<div class="row"><div class="lbl">Chrome-Container<small>' + (c.state === "running" ? "läuft seit " + esc(since) : esc(c.state)) + '</small></div><button type="button" class="btn" data-brestart>Neu starten</button></div>' +
       '<div class="row"><div class="lbl">DevTools-Port<small>' + (b.cdp.ok ? esc(b.cdp.browser || "erreichbar") : "nicht erreichbar") + '</small></div></div>' +
-      '<div class="row"><div class="lbl">MCP-Server in Claude Code<small>' + (m ? (m.connected ? "verbunden" : esc(m.status || "nicht verbunden")) + (m.version ? " · @playwright/mcp " + esc(m.version) : "") : "nicht eingetragen") + '</small></div><button type="button" class="btn" data-brefresh>Prüfen</button></div>' +
-      '<div class="row col">' +
+      // Je eingerichtetem Agent ein Eintrag; ältere Server liefern nur den von Claude Code
+      (b.mcps || [{ kind: "claude", mcp: m }]).map((x, i) => '<div class="row"><div class="lbl">MCP-Server in ' + esc(x.kind === "opencode" ? "opencode" : KIND_CHIP[x.kind] || x.kind) + '<small>' + (x.mcp ? (x.mcp.connected ? "verbunden" : esc(x.mcp.status || "nicht verbunden")) + (x.mcp.version ? " · @playwright/mcp " + esc(x.mcp.version) : "") : "nicht eingetragen") + '</small></div>' + (i === 0 ? '<button type="button" class="btn" data-brefresh>Prüfen</button>' : "") + '</div>').join("") +
+      // Version und Adresse ändern geht über "claude mcp", also nur mit Claude Code; sonst über install.sh
+      (!(b.mcps || [{ kind: "claude" }]).some(x => x.kind === "claude") ? '<div class="row"><small class="muted">Version und Adresse ändert install.sh, wenn du es erneut ausführst.</small></div>' : '<div class="row col">' +
         field("bVer", "Version von @playwright/mcp", m && m.version) +
         (b.latest ? '<div class="btnrow"><small class="muted">Neueste: ' + esc(b.latest) + '</small>' + (m && m.version === b.latest ? "" : '<button type="button" class="btn" data-blatest>Übernehmen</button>') + '</div>' : "") +
         field("bCdp", "DevTools-Adresse", (m && m.cdp) || "http://127.0.0.1:9222", ' inputmode="url"') +
         '<div class="btnrow"><button type="button" class="btn primary" data-bsave>MCP-Server neu eintragen</button></div>' +
-        '<small class="muted">Neue Agents nutzen das sofort, laufende erst nach einem Neustart.</small>' +
-      '</div>';
+        '<small class="muted">Gilt für Claude Code. Neue Agents nutzen das sofort, laufende erst nach einem Neustart.</small>' +
+      '</div>');
   }
   // E-Mail per SMTP: die App verschickt Ergebnisse von Aufträgen selbst, egal welche KI sie erarbeitet hat
   const MAIL_PRESET = { gmail: ["smtp.gmail.com", 465, "tls"], outlook: ["smtp.office365.com", 587, "starttls"] };
@@ -2158,10 +2160,23 @@
       if (x) setTimeout(() => maybeAskCloseSpace(x.ws), 1500);
     } catch (e) { toast(e.message); }
   }
-  async function claudeHere(id) {
-    toast("Starte Claude …");
+  // Agent in der Shell starten: bei einem eingerichteten Agent direkt, sonst erst fragen welcher.
+  // Modell und Effort wie zuletzt im Dialog "Neuer Agent" gewählt.
+  const hereKinds = () => feat().kinds.filter(k => KIND_NAME[k]);
+  const hereLabel = long => { const k = hereKinds(); const n = k.length === 1 ? KIND_NAME[k[0]] : "Agent"; return n + (long ? " hier starten" : " starten"); };
+  function agentHereAsk(id) {
+    const k = hereKinds();
+    if (k.length === 1) { agentHere(id, k[0]); return; }
+    confirmSheet("Welcher Agent?", "Startet ihn in dieser Shell, mit Modell und Effort wie zuletzt beim neuen Agent.", [
+      ...k.map((x, i) => ({ l: KIND_CHIP[x] || KIND_NAME[x], kind: i === 0 ? "primary" : undefined, act: () => agentHere(id, x) })), { l: "Abbrechen" }]);
+  }
+  async function agentHere(id, kind) {
+    toast("Starte " + (KIND_NAME[kind] || "Agent") + " …");
+    const body = { agent: kind };
+    if (kind === "claude") Object.assign(body, { mode: draft.mode, model: draft.model, effort: draft.effort });
+    if (kind === "codex" && draft.cxModel) Object.assign(body, { model: draft.cxModel, effort: draft.cxEffort || undefined });
     try {
-      await API.post("/api/shells/" + enc(id) + "/claude", { mode: draft.mode, model: draft.model, effort: draft.effort });
+      await API.post("/api/shells/" + enc(id) + "/agent", body);
       state.shell = null;
       setTimeout(() => { if (byId(id)) openAgent(id); else goBack(); }, 2000);
     } catch (e) { toast(e.message); }
@@ -2337,7 +2352,7 @@
       if (on) autoRead[k] = 1; else delete autoRead[k];
       store.set("autoRead", autoRead); t.setAttribute("aria-pressed", String(on));
       // iOS gibt die Sprachausgabe erst nach einem Tippen frei: gleich hier etwas sagen
-      if (on) speak("Vorlesen an. Ich lese die Antworten von " + a.project + " vor, sobald Claude fertig ist.", "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
+      if (on) speak("Vorlesen an. Ich lese die Antworten von " + a.project + " vor, sobald " + kindName(a) + " fertig ist.", "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
       return;
     }
     if (t.dataset.diffmode) { store.set("diffMode", t.dataset.diffmode); renderMain(); return; }
@@ -2410,7 +2425,7 @@
     if (t.dataset.agent) { openAgent(t.dataset.agent); return; }
     if (t.dataset.filter) { state.filter = state.filter === t.dataset.filter ? null : t.dataset.filter; renderList(); return; }
     if (t.dataset.shell) { openShell(t.dataset.shell); return; }
-    if (t.dataset.claudeHere) { claudeHere(t.dataset.claudeHere); return; }
+    if (t.dataset.agentHere) { agentHereAsk(t.dataset.agentHere); return; }
     if (t.dataset.closeShell) { closeShell(t.dataset.closeShell); return; }
     if (t.dataset.closeSpace) {
       const w = t.dataset.closeSpace, na = S.agents.filter(a => a.ws === w).length, ns = S.shells.filter(x => x.ws === w).length;
@@ -2719,7 +2734,7 @@
     try { shared = await API.get("/api/share/" + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
     for (let i = 0; i < 80 && !loaded; i++) await new Promise(r => setTimeout(r, 100));
     const n = shared.files.length, what = [shared.text || shared.url ? "Text" : "", n ? n + (n === 1 ? " Anhang" : " Anhänge") : ""].filter(Boolean).join(" und ") || "Inhalt";
-    const list = S.agents.filter(isClaude);
+    const list = S.agents;
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Teilen"><div class="grab"></div><h2>An welchen Agent?</h2><div class="hint">' + esc(what) + ' landet im Eingabefeld, du kannst vor dem Senden noch etwas dazuschreiben.</div>' +
       '<div class="sharelist">' + (list.length ? list.map(a => '<button type="button" class="sharepick" data-share-to="' + esc(a.id) + '"><span class="dot ' + shown(a) + '"></span><b>' + esc(a.project) + '</b><small>' + esc(a.title || "") + '</small></button>').join("") : '<div class="hint">Gerade läuft kein Claude-Agent. Starte erst einen, dann noch einmal teilen.</div>') + '</div>' +
       '<div class="btnrow"><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
@@ -2848,7 +2863,10 @@
   loadBrief();
   loadShare();
   // Für jobs.js und talk.js: was sie von der App brauchen
-  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  // Name und Abo der Hintergrund-KI (Aufträge, Live-Gespräch): Claude, Codex oder eigene API
+  const aiName = () => ({ claude: "Claude", codex: "Codex" })[aiProv()] || "die KI";
+  const aiPlan = () => ({ claude: "dein Claude-Abo", codex: "dein ChatGPT-Abo", openai: "deine eigene API" })[aiProv()] || "deine Hintergrund-KI";
+  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, aiName, aiPlan, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {

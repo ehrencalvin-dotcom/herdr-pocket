@@ -142,7 +142,7 @@ export function parseResult(out: string): { text: string; cost: number; ok: bool
 export type Spawn = (cmd: string[], cwd: string, timeoutMs: number, env?: Record<string, string>) => Promise<{ code: number; out: string; err: string }>;
 
 // Aufgabe von Claude überarbeiten lassen: reiner Text, ohne Werkzeuge und ohne MCP, damit nichts nebenher passiert
-const OPTIMIZE_SYSTEM = "Du überarbeitest Aufgabenbeschreibungen für geplante Aufträge, die Claude Code später unbeaufsichtigt " +
+const OPTIMIZE_SYSTEM = "Du überarbeitest Aufgabenbeschreibungen für geplante Aufträge, die ein KI-Agent (Claude Code oder Codex) später unbeaufsichtigt " +
   "(claude -p, volle Rechte, ohne Rückfragen) zu festen Zeiten im angegebenen Ordner ausführt. Mach die Aufgabe klar, vollständig und eindeutig: " +
   "Ziel, konkrete Schritte, Kriterien (was zählt, was weglassen), Umgang mit Sonderfällen, gewünschtes Ergebnis und dessen Form. " +
   "Behalte jede Absicht, jede Angabe (Orte, Filter, Links, Namen) und die Sprache der Vorlage bei, erfinde keine neuen Anforderungen. " +

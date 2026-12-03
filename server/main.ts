@@ -693,8 +693,12 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (!u || u.exp < Date.now()) return fail(410, "Rückgängig ist nicht mehr möglich");
     return json({ pane: await actions.resume(u.info) });
   }
-  if (req.method === "POST" && (r = m(/^\/api\/shells\/([^/]+)\/claude$/))) {
-    const b = await body(); await actions.claudeHere(r[1], { mode: b.mode, model: b.model, effort: b.effort }); return json({ ok: true });
+  // Agent in der Shell starten; /claude bleibt für ältere Oberflächen
+  if (req.method === "POST" && (r = m(/^\/api\/shells\/([^/]+)\/(claude|agent)$/))) {
+    const b = await body();
+    const kind = r[2] === "claude" ? "claude" : String(b.agent || "");
+    if (!(FEATURES.kinds || []).includes(kind)) return fail(400, "Dieser Agent ist nicht eingerichtet");
+    await actions.agentHere(r[1], kind, { mode: b.mode, model: b.model, effort: b.effort }); return json({ ok: true });
   }
   if (req.method === "DELETE" && (r = m(/^\/api\/panes\/([^/]+)$/))) { await actions.closePane(r[1]); return json({ ok: true }); }
   if (req.method === "DELETE" && (r = m(/^\/api\/spaces\/([^/]+)$/))) { await actions.closeSpace(r[1]); return json({ ok: true }); }
@@ -984,7 +988,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     catch (e) { if (e instanceof TranscribeError) return fail(e.status, e.message); throw e; }
   }
   // Einstellungen: Browser-Integration (Chrome-Container, DevTools, MCP-Server in Claude Code)
-  if (req.method === "GET" && p === "/api/settings/browser") return json(await browserStatus(run));
+  if (req.method === "GET" && p === "/api/settings/browser") return json(await browserStatus(run, fetch, FEATURES.kinds || ["claude"], homedir()));
   if (req.method === "PUT" && p === "/api/settings/browser/mcp") {
     try { const mcp = await setMcp(run, await body(), MCP_OUT); return json({ mcp }); }
     catch (e) { if (e instanceof BrowserCtlError) return fail(400, e.message); throw e; }
