@@ -71,6 +71,7 @@
     function browserSay(text, g) {
       if (!("speechSynthesis" in window)) { playing = false; next(); return; }
       const u = new SpeechSynthesisUtterance(text); u.lang = I18N.locale(); u.rate = 1.08;
+      const v = U().voice && U().voice(); if (v) u.voice = v;
       u.onstart = () => { if (g === gen) audible = true; };
       u.onend = u.onerror = () => { audible = false; if (g === gen) { playing = false; next(); } };
       speechSynthesis.speak(u);
@@ -94,7 +95,8 @@
   }
   function log(who, text, cls) {
     const el = $(".talk .tlog"); if (!el) return null;
-    const d = document.createElement("div"); d.className = "tline " + (cls || who);
+    // Gesprochenes und Antworten sind Inhalt; App-Texte kommen schon übersetzt aus t()
+    const d = document.createElement("div"); d.className = "tline " + (cls || who); d.setAttribute("data-noi18n", "");
     d.innerHTML = (who === "you" ? "<b>" + U().esc(I18N.t("Du")) + "</b> " : who === "ai" ? "<b>" + U().esc(aiWho()) + "</b> " : "") + U().esc(text);
     el.appendChild(d); el.scrollTop = el.scrollHeight;
     return d;
@@ -267,7 +269,7 @@
             for (const s of ss) { t.speaker.say(s); setState("speaking"); }
             if (!full && e.text) { line = log("ai", e.text); t.speaker.say(e.text); setState("speaking"); }
           } else if (e.t === "handoff") {
-            log("sys", "→ An den Agent: " + e.v, "handoff");
+            log("sys", I18N.t("→ An den Agent: {text}", { text: e.v }), "handoff");
           } else if (e.t === "error") {
             log("sys", e.v, "err");
           }
@@ -292,7 +294,7 @@
     const t = T; if (!t) return;
     const a = (s.agents || []).find(x => x.id === t.agent);
     if (!a) return;
-    if (t.status === "working" && a.status !== "working") { t.pendingDone = true; log("sys", a.status === "blocked" ? "Der Agent wartet auf eine Freigabe." : "Der Agent ist fertig.", "info"); maybeDone(); }
+    if (t.status === "working" && a.status !== "working") { t.pendingDone = true; log("sys", I18N.t(a.status === "blocked" ? "Der Agent wartet auf eine Freigabe." : "Der Agent ist fertig."), "info"); maybeDone(); }
     t.status = a.status;
   }
 

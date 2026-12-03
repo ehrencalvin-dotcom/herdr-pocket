@@ -2650,7 +2650,7 @@ test("Englisch ist Standard: Oberfläche übersetzt, Chat-Inhalte bleiben, Umsch
 test.skipIf(!process.env.I18N_SCAN)("Sammeln: deutsche Reste in der englischen Oberfläche", async () => {
   LANG = "en";
   const found = new Set<string>();
-  const SKIP = ".msg-text,.msg-user,.msg-bash,.term,.screenfeed,.codeblock,.codewrap,.diff,.tablewrap,.compact,.thinking,.ask,.opts,.gcommit,.prt,.rp-body,.rp-diag,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style";
+  const SKIP = ".msg-text,.msg-user,.term,.screenfeed,.codeblock,.dwrap,.tablewrap,.prt,.rp-body,.secret,.title,.space-h,.nm,pre,code,textarea,input,script,style,[data-noi18n]";
   const scan = (d: any) => {
     const rec = (n: any) => { if (n.nodeType === 3) { const t = n.data.trim(); if (t && !(n.parentElement && n.parentElement.closest(SKIP))) found.add(t); } for (let c = n.firstChild; c; c = c.nextSibling) rec(c); };
     rec(d.body);
@@ -3422,4 +3422,64 @@ test("Einrichtungsassistent: App dahinter inert, Escape heißt später, Fokus bl
     expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(false);
     await w.happyDOM.abort(); w.close();
   } finally { SETUP = null; }
+});
+
+test("Auftrags-Editor: Tippen auf Zeitplan springt nicht nach oben, Speichern nur einmal", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('.tabbar [data-tab="jobs"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-job-new]") as any).click();
+  await tick(150);
+  const sheet = d.querySelector("#sheetHost .sheet.jedit") as any;
+  sheet.scrollTop = 200;
+  (d.querySelector('[data-jkind="weekly"]') as any).click();
+  await tick(20);
+  expect(d.querySelector("#sheetHost .sheet.jedit")).toBe(sheet);
+  expect(sheet.scrollTop).toBe(200);
+  expect(d.querySelector("[data-jday]")).not.toBeNull();
+  (d.getElementById("jName") as any).value = "Test";
+  (d.getElementById("jPrompt") as any).value = "Tu was";
+  calls.length = 0;
+  (d.querySelector("[data-jsave]") as any).click();
+  (d.querySelector("[data-jsave]") as any).click();
+  await tick(100);
+  expect(calls.filter(c => c.m === "POST" && c.p === "/api/jobs").length).toBe(1);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Englisch: Inhalte bleiben unberührt, App-Texte darin werden übersetzt, Zahlen nach Sprache", async () => {
+  LANG = "en";
+  try {
+    const w = await boot();
+    const d = w.document, I = (w as any).I18N;
+    const box = d.createElement("div");
+    box.innerHTML = '<div class="msg-text">Speichern und Abbrechen</div>' +
+      '<div class="codewrap"><pre class="codeblock"><code>Kopieren</code></pre><div class="cbtns" data-i18n><button title="Kopieren">Kopieren</button></div></div>' +
+      '<div class="jprompt" data-noi18n>Bitte Speichern drücken</div><div class="hint">Speichern</div>';
+    d.body.appendChild(box);
+    I.apply(box);
+    expect(box.querySelector(".msg-text")!.textContent).toBe("Speichern und Abbrechen");
+    expect(box.querySelector("code")!.textContent).toBe("Kopieren");
+    expect(box.querySelector(".cbtns button")!.textContent).toBe("Copy");
+    expect(box.querySelector(".cbtns button")!.getAttribute("title")).toBe("Copy");
+    expect(box.querySelector(".jprompt")!.textContent).toBe("Bitte Speichern drücken");
+    expect(box.querySelector(".hint")!.textContent).toBe("Save");
+    expect(I.t("Frage {n} von {m}", { n: 2, m: 3 })).toBe("Question 2 of 3");
+    expect(I.pl(1, "{n} Datei", "{n} Dateien")).toBe("1 file");
+    expect(I.t("{n} Tokens", { n: 12345 })).toBe("12,345 tokens");
+    expect((w as any).HerdrUI.usd(1.5)).toBe("$1.50");
+    // Keine Schlüssel mehr, die JS-Quelltext sind
+    expect(Object.keys((w as any).I18N_EN).filter(k => k.includes("' + ")).length).toBe(0);
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
+});
+
+test("Deutsch: Zahlen und Kosten mit Komma", async () => {
+  const w = await boot();
+  const I = (w as any).I18N;
+  expect(I.t("{n} Tokens", { n: 12345 })).toBe("12.345 Tokens");
+  expect((w as any).HerdrUI.usd(1.5)).toBe("1,50 $");
+  expect(I.pl(3, "{n} Datei", "{n} Dateien")).toBe("3 Dateien");
+  await w.happyDOM.abort(); w.close();
 });
