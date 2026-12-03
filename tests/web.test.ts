@@ -247,18 +247,19 @@ test("Eingabefeld optimieren: Opus vorausgewählt, Modell gemerkt, Text ersetzt,
   (d.querySelector('[data-agent="w1:p2"]') as any).click();
   await new Promise(r => setTimeout(r, 100));
   const sel = d.querySelector("[data-optmodel]") as any;
-  expect(sel.value).toBe("opus");
-  sel.value = "haiku"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  expect(sel.value).toBe("claude|opus");
+  // alle eingerichteten KIs mit ihren Modellen, nach KI gruppiert
+  expect([...sel.querySelectorAll("optgroup")].map((g: any) => g.label)).toEqual(["Claude Code", "Codex", "Lokale KI (opencode)"]);
+  sel.value = "claude|haiku"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
   const ta = d.getElementById("msg") as any;
   ta.value = "mach login [Bild 1]"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
   calls.length = 0;
   (d.querySelector("[data-optimize]") as any).click();
   await new Promise(r => setTimeout(r, 60));
-  expect(calls.find(c => c.p === "/api/optimize")!.body).toEqual({ prompt: "mach login [Bild 1]", model: "haiku", cwd: "/home/alex/src/idlegame" });
+  expect(calls.find(c => c.p === "/api/optimize")!.body).toEqual({ prompt: "mach login [Bild 1]", engine: "claude", model: "haiku", cwd: "/home/alex/src/idlegame" });
   expect((d.getElementById("msg") as any).value).toBe("Klarer: mach login [Bild 1]");
-  expect(d.querySelector("[data-optmodel] option[selected]")!.getAttribute("value")).toBe("haiku");
-  // je Hintergrund-KI gemerkt
-  expect(w.localStorage.getItem("herdr:optModel:claude")).toBe('"haiku"');
+  expect(d.querySelector("[data-optmodel] option[selected]")!.getAttribute("value")).toBe("claude|haiku");
+  expect(JSON.parse(w.localStorage.getItem("herdr:opt")!)).toEqual({ engine: "claude", model: "haiku" });
   (d.querySelector("[data-optimize-undo]") as any).click();
   expect((d.getElementById("msg") as any).value).toBe("mach login [Bild 1]");
   expect(d.querySelector("[data-optimize-undo]")).toBeNull();
@@ -1962,18 +1963,18 @@ test("Aufgabe mit KI verbessern: Opus vorausgewählt, Modell wählbar, Rückgän
   await new Promise(r => setTimeout(r, 80));
   (d.querySelector('[data-job-edit="j1"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
-  expect((d.getElementById("jOptModel") as any).value).toBe("opus");
+  expect((d.getElementById("jOptModel") as any).value).toBe("claude|opus");
   (d.getElementById("jPrompt") as any).value = "such radios";
   (d.getElementById("jName") as any).value = "Radios";
   const sel = d.getElementById("jOptModel") as any;
-  sel.value = "sonnet"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  sel.value = "claude|sonnet"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
   calls.length = 0;
   (d.querySelector("[data-jopt]") as any).click();
   await new Promise(r => setTimeout(r, 60));
-  expect(calls.find(c => c.p === "/api/jobs/optimize")!.body).toMatchObject({ prompt: "such radios", name: "Radios", optModel: "sonnet", cwd: "/home/alex/src/idlegame", telegram: true });
+  expect(calls.find(c => c.p === "/api/jobs/optimize")!.body).toMatchObject({ prompt: "such radios", name: "Radios", optEngine: "claude", optModel: "sonnet", cwd: "/home/alex/src/idlegame", telegram: true });
   expect((d.getElementById("jPrompt") as any).value).toBe("Besser: such radios");
   expect((d.getElementById("jName") as any).value).toBe("Radios");
-  expect((d.getElementById("jOptModel") as any).value).toBe("sonnet");
+  expect((d.getElementById("jOptModel") as any).value).toBe("claude|sonnet");
   (d.querySelector("[data-jopt-undo]") as any).click();
   expect((d.getElementById("jPrompt") as any).value).toBe("such radios");
   expect(d.querySelector("[data-jopt-undo]")).toBeNull();
@@ -2048,10 +2049,11 @@ test("Einstellungen: Stimme, Telegram und Anhänge", async () => {
   expect(d.getElementById("ttsGroup")!.textContent).toContain("Browser-Stimme");
   expect(d.getElementById("storeGroup")!.textContent).toContain("3 Dateien (4,5 MB), 12 Bilder (21,0 MB)");
   calls.length = 0;
-  (d.querySelector('[data-tts-model="haiku"]') as any).click();
+  // KI und Modell fürs Gespräch: alle KIs wählbar, gespeichert mit KI und Modell
+  const tp = d.getElementById("tPick") as any;
+  tp.value = "codex|gpt-6-luna"; tp.dispatchEvent(new w.Event("change", { bubbles: true }));
   await new Promise(r => setTimeout(r, 30));
-  // Gesprächsmodell je Hintergrund-KI (hier Claude), Liste aus dem Katalog
-  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkModels: { claude: "haiku" }, voice: "marin" });
+  expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkEngine: "codex", talkModels: { codex: "gpt-6-luna" }, voice: "marin" });
   (d.getElementById("gToken") as any).value = "123:abc";
   (d.querySelector("[data-gsave]") as any).click();
   await new Promise(r => setTimeout(r, 30));
@@ -2764,31 +2766,29 @@ test("Laufender opencode-Agent: Modell im Kopf mit Namen aus dem Katalog, Wechse
   } finally { for (const k of Object.keys(ag)) delete ag[k]; Object.assign(ag, was); }
 });
 
-test("Hintergrund-KI Codex: Verbessern und Gespräch bieten Codex-Modelle, gemerkt je KI", async () => {
+test("Hintergrund-KI Codex: Verbessern startet mit Codex, jede andere KI wählbar; Gespräch ebenso", async () => {
   const st = STATE as any, was = st.ai;
   st.ai = { provider: "codex", jobs: true };
   try {
-    const w = await boot(); const d = w.document;
+    // ohne gemerkte Wahl aus anderen Tests
+    const w = await boot(x => x.localStorage.removeItem("herdr:opt")); const d = w.document;
     (d.querySelector('[data-agent="w1:p2"]') as any).click();
     await new Promise(r => setTimeout(r, 150));
     const sel = d.querySelector("[data-optmodel]") as any;
-    expect([...sel.options].map((o: any) => o.value)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
-    expect(sel.value).toBe("gpt-6-luna");
-    sel.value = "gpt-6.2-sol"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
-    expect(w.localStorage.getItem("herdr:optModel:codex")).toBe('"gpt-6.2-sol"');
+    // happy-dom liest select.value bei optgroup falsch, daher die markierte Option
+    expect(sel.querySelector("option[selected]").value).toBe("codex|gpt-6-luna");
+    expect([...sel.options].map((o: any) => o.value)).toContain("opencode|ollama/llama");
+    sel.value = "opencode|ollama/llama"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
     const ta = d.getElementById("msg") as any;
     ta.value = "mach was"; ta.dispatchEvent(new w.Event("input", { bubbles: true }));
     calls.length = 0;
     (d.querySelector("[data-optimize]") as any).click();
     await new Promise(r => setTimeout(r, 60));
-    expect(calls.find(c => c.p === "/api/optimize")!.body.model).toBe("gpt-6.2-sol");
+    expect(calls.find(c => c.p === "/api/optimize")!.body).toMatchObject({ engine: "opencode", model: "ollama/llama" });
     (d.querySelector('.tabbar [data-tab="settings"]') as any).click();
     await new Promise(r => setTimeout(r, 100));
-    expect(d.getElementById("ttsGroup")!.textContent).toContain("Modell im Gespräch");
-    calls.length = 0;
-    (d.querySelector('[data-tts-model="gpt-6-luna"]') as any).click();
-    await new Promise(r => setTimeout(r, 30));
-    expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings/tts")!.body).toMatchObject({ talkModels: { codex: "gpt-6-luna" } });
+    expect(d.getElementById("ttsGroup")!.textContent).toContain("KI und Modell im Gespräch");
+    expect((d.getElementById("tPick") as any).querySelector("option[selected]").value.startsWith("codex|")).toBe(true);
     await w.happyDOM.abort(); w.close();
   } finally { st.ai = was; }
 });

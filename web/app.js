@@ -191,16 +191,32 @@
     return '<div class="field"><label>Modell</label><div class="radios">' + c.models.map(x => btn("model", x.id, x.id === p.model, '<span class="r"></span><span><b data-noi18n>' + esc(x.name) + '</b>' + (x.id === c.model && c.models.length > 1 ? ' <small class="muted">Vorgabe</small>' : "") + (x.desc ? '<small' + (e === "claude" ? "" : " data-noi18n") + '>' + esc(x.desc) + '</small>' : "") + '</span>')).join("") + '</div></div>' +
       (m.efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + m.efforts.map(x => btn("effort", x, x === p.effort, esc(EFF[x] || x))).join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
   }
-  // Modell der Hintergrund-KI fürs Verbessern: je KI gemerkt, ohne Wahl die Vorgabe
-  const optKey = () => "optModel:" + (aiProv() || "");
-  function optModel() { const e = aiProv(), c = catOf(e); const v = store.get(optKey(), e === "claude" ? store.get("optModel", "opus") : ""); return c && c.models.some(x => x.id === v) ? v : (c && c.model) || v || undefined; }
-  // Auswahlfeld fürs Verbessern; nur, wenn die Hintergrund-KI mehrere Modelle hat
-  function optSelect(id, busy) {
-    const c = catOf(aiProv());
-    if (!c || c.models.length < 2) { if (!MC) loadModels(); return ""; }
-    const cur = optModel();
-    return '<select class="optsel" data-optmodel' + (id ? ' id="' + id + '"' : "") + ' aria-label="Modell zum Verbessern"' + (busy ? " disabled" : "") + '>' + c.models.map(x => '<option value="' + esc(x.id) + '"' + (x.id === cur ? " selected" : "") + ' data-noi18n>' + esc(x.name) + (x.id === c.model ? " (Vorgabe)" : "") + '</option>').join("") + '</select>';
+  // KI und Modell für einen Aufruf (Verbessern, Gespräch): jede eingerichtete KI mit jedem ihrer Modelle wählbar.
+  // Gültige Wahl {engine, model}; Unbekanntes wird zur Hintergrund-KI mit ihrer Vorgabe.
+  function engPick(want) {
+    const ok = e => !!(catOf(e) && catOf(e).models.length);
+    const e = want && ok(want.engine) ? want.engine : ok(aiProv()) ? aiProv() : ((MC && MC.engines.find(c => c.models.length)) || {}).engine;
+    const c = catOf(e); if (!c) return { engine: aiProv() || undefined, model: undefined };
+    const m = want && want.engine === e && c.models.some(x => x.id === want.model) ? want.model : c.model || c.models[0].id;
+    return { engine: e, model: m };
   }
+  // Auswahlfeld über alle KIs, nach KI gruppiert; Wert "ki|modell". Nur, wenn es überhaupt etwas zu wählen gibt.
+  function engSelect(attr, id, cur, busy, label) {
+    if (!MC) { loadModels(); return ""; }
+    const list = MC.engines.filter(c => c.models.length);
+    if (list.reduce((n, c) => n + c.models.length, 0) < 2) return "";
+    return '<select class="optsel" ' + attr + (id ? ' id="' + id + '"' : "") + ' aria-label="' + esc(label) + '"' + (busy ? " disabled" : "") + '>' + list.map(c =>
+      '<optgroup label="' + esc(AI_NAME[c.engine] || c.name) + '">' + c.models.map(x => '<option value="' + esc(c.engine + "|" + x.id) + '"' + (c.engine === cur.engine && x.id === cur.model ? " selected" : "") + ' data-noi18n>' + esc(x.name) + (x.id === c.model && c.models.length > 1 ? " (Vorgabe)" : "") + '</option>').join("") + '</optgroup>').join("") + '</select>';
+  }
+  const splitPick = v => { const i = String(v).indexOf("|"); return { engine: v.slice(0, i), model: v.slice(i + 1) }; };
+  // Verbessern: zuletzt gewählte KI samt Modell (gemerkt), sonst die Hintergrund-KI mit dem früher gemerkten Modell
+  function optPick() {
+    const saved = store.get("opt", null);
+    if (saved) return engPick(saved);
+    const e = aiProv();
+    return engPick({ engine: e, model: store.get("optModel:" + e, e === "claude" ? store.get("optModel", "opus") : "") });
+  }
+  const optSelect = (id, busy) => engSelect("data-optmodel", id, optPick(), busy, "KI und Modell zum Verbessern");
 
   const byId = id => S.agents.find(a => a.id === id);
   const shellById = id => S.shells.find(x => x.id === id);
@@ -1303,12 +1319,15 @@
       .catch(e => { toast(e.message || "Ging nicht"); paintInteg(); });
   }
   // Modell fürs Gespräch: aus dem Katalog der Hintergrund-KI, je KI gemerkt; nur bei mehr als einem Modell
+  // KI und Modell fürs Gespräch: jede eingerichtete KI wählbar, ohne Wahl die Hintergrund-KI; Modell je KI gemerkt
+  function talkPick(v) {
+    const e = v.talkEngine && catOf(v.talkEngine) ? v.talkEngine : aiProv();
+    return engPick({ engine: e, model: (v.talkModels || {})[e] || (e === "claude" ? v.talkModel : "") });
+  }
   function talkModelHTML(v) {
-    const e = aiProv(), c = catOf(e);
     if (!MC) { loadModels().then(paintInteg); return ""; }
-    if (!c || c.models.length < 2 || e === "openai") return "";
-    const cur = (v.talkModels || {})[e] || (e === "claude" ? v.talkModel : "") || c.model;
-    return '<div class="field"><label>Modell im Gespräch</label><div class="chips">' + c.models.map(x => '<button type="button" data-tts-model="' + esc(x.id) + '" aria-pressed="' + (cur === x.id) + '" data-noi18n>' + esc(x.name) + '</button>').join("") + '</div><div class="hint">Kleinere Modelle antworten schneller.</div></div>';
+    const sel = engSelect("data-talkpick", "tPick", talkPick(v), false, "KI und Modell im Gespräch");
+    return sel ? '<div class="field"><label for="tPick">KI und Modell im Gespräch</label>' + sel + '<div class="hint">Kleinere Modelle antworten schneller.</div></div>' : "";
   }
   const TTS_VOICES = ["marin", "cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"];
   function ttsSetHTML() {
@@ -1601,7 +1620,6 @@
       API.post("/api/settings/ai/test", {}).then(r => toast(AI_NAME[r.provider] + " antwortet: " + r.text)).catch(e => toast(e.message));
       return true;
     }
-    if (t.dataset.ttsModel) { const e = aiProv(); integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [e]: t.dataset.ttsModel }); saveTtsSet({ talkModels: { [e]: t.dataset.ttsModel } }).catch(err => toast(err.message)); return true; }
     if (t.dataset.ttsVoice) { integ.tts.voice = t.dataset.ttsVoice; saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tsave")) { saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tclear")) { saveTtsSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
@@ -2131,7 +2149,8 @@
     if (!before.trim()) { toast("Erst eine Nachricht eintippen"); return; }
     optBusy = key; renderMain();
     try {
-      const r = await API.post("/api/optimize", { prompt: before, model: optModel(), cwd: a.cwd });
+      const op = optPick();
+      const r = await API.post("/api/optimize", { prompt: before, engine: op.engine, model: op.model, cwd: a.cwd });
       const el = $("#msg");
       if (state.agent === key && el && el.value === before) { el.value = r.prompt; autoGrow(el); }
       else if (state.agent === key && el) { toast("Text wurde inzwischen geändert, Vorschlag verworfen"); return; }
@@ -2911,7 +2930,7 @@
   // Name und Abo der Hintergrund-KI (Aufträge, Live-Gespräch): Claude, Codex oder eigene API
   const aiName = () => ({ claude: "Claude", codex: "Codex" })[aiProv()] || "die KI";
   const aiPlan = () => ({ claude: "dein Claude-Abo", codex: "dein ChatGPT-Abo", opencode: "deine lokale KI", openai: "deine eigene API" })[aiProv()] || "deine Hintergrund-KI";
-  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optModel, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
@@ -2931,7 +2950,8 @@
   document.addEventListener("toggle", e => { const d = e.target; if (d && d.dataset && d.dataset.tipx) tipOpen[d.dataset.tipx] = d.open; }, true);
   document.addEventListener("change", e => {
     if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
-    if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { store.set(optKey(), e.target.value); return; }
+    if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { store.set("opt", splitPick(e.target.value)); return; }
+    if (e.target && e.target.matches && e.target.matches("[data-talkpick]")) { const p = splitPick(e.target.value); integ.tts.talkEngine = p.engine; integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [p.engine]: p.model }); saveTtsSet({ talkEngine: p.engine, talkModels: { [p.engine]: p.model } }).catch(err => toast(err.message)); return; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }
   });

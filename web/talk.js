@@ -4,7 +4,10 @@
 (function () {
   const U = () => window.HerdrUI;
   // Wer im Gespräch antwortet: die Hintergrund-KI (Claude, Codex oder eigene API)
-  const aiWho = () => { const n = U().aiName ? U().aiName() : "KI"; return n === "die KI" ? "KI" : n; };
+  // Name der KI, die das Gespräch führt (vom Server gemeldet), sonst die Hintergrund-KI
+  const WHO = { claude: "Claude", codex: "Codex", opencode: "Lokale KI", openai: "KI" };
+  let talkWho = "";
+  const aiWho = () => { if (WHO[talkWho]) return WHO[talkWho]; const n = U().aiName ? U().aiName() : "KI"; return n === "die KI" ? "KI" : n; };
   const $ = s => document.querySelector(s);
   const enc = encodeURIComponent;
   let T = null;
@@ -240,6 +243,7 @@
     try {
       const r = await fetch("/api/talk/" + enc(t.agent), { method: "POST", headers: { "X-Herdr-App": "1", "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin", signal: ctl.signal });
       if (!r.ok || !r.body) { const d = await r.json().catch(() => ({})); throw new Error(d.error || "Fehler " + r.status); }
+      talkWho = r.headers.get("x-herdr-talk-engine") || "";
       const rd = r.body.getReader(), dec = new TextDecoder(); let rest = "";
       while (true) {
         const { done, value } = await rd.read(); if (done) break;

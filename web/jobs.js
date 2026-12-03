@@ -151,7 +151,7 @@
     if (!e || e.optBusy) return;
     if (!e.prompt.trim()) { U().toast("Erst eine Aufgabe eintragen"); return; }
     e.optBusy = true; paintEditor();
-    U().API.post("/api/jobs/optimize", { name: e.name, prompt: e.prompt, cwd: e.cwd, email: e.email, telegram: e.telegram, optModel: U().optModel() })
+    U().API.post("/api/jobs/optimize", { name: e.name, prompt: e.prompt, cwd: e.cwd, email: e.email, telegram: e.telegram, optEngine: U().optPick().engine, optModel: U().optPick().model })
       .then(r => { if (ed !== e) return; readForm(); e.promptBefore = e.prompt; e.prompt = r.prompt; }, err => U().toast(err.message))
       .finally(() => { if (ed !== e) return; e.optBusy = false; paintEditor(); });
   }

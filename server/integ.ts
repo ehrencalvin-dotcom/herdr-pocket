@@ -77,10 +77,12 @@ export const TTS_DEFAULT = {
   talkModel: "sonnet",
   // Modell fürs Gespräch je Hintergrund-KI (claude, codex, opencode); talkModel bleibt für Claude (ältere Einstellungen)
   talkModels: {} as Record<string, string>,
+  // KI fürs Gespräch: "" = die Hintergrund-KI, sonst claude, codex, opencode oder openai (eigene API)
+  talkEngine: "",
 };
 export type Tts = typeof TTS_DEFAULT;
 export const TALK_MODELS = ["haiku", "sonnet", "opus", "fable"];
-const TALK_ENGINES = ["claude", "codex", "opencode"];
+const TALK_ENGINES = ["claude", "codex", "opencode", "openai"];
 const ttsCfg = (dir: string): Tts => ({ ...TTS_DEFAULT, ...readJson<Partial<Tts>>("tts.json", {}, dir) });
 
 export function ttsOf(dir: string): (Tts & { key: string }) | null {
@@ -92,6 +94,7 @@ export function ttsView(dir: string) {
   return { ...ttsCfg(dir), keyHint: key ? keyHint(key) : null };
 }
 // Gewähltes Gesprächsmodell der Engine; leer = Vorgabe aus dem Katalog
+export function talkEngine(dir: string): string { return ttsCfg(dir).talkEngine || ""; }
 export function talkModel(dir: string, engine = "claude"): string {
   const c = ttsCfg(dir);
   return (c.talkModels || {})[engine] || (engine === "claude" ? c.talkModel : "");
@@ -120,7 +123,9 @@ export function saveTts(dir: string, b: Record<string, unknown>) {
     if (m) tms[e] = m; else delete tms[e];
   }
   const talkModel = tms.claude && TALK_MODELS.includes(tms.claude) ? tms.claude : cur.talkModel;
-  writeJson("tts.json", { baseUrl, model, voice, instructions, talkModel, talkModels: tms }, dir);
+  const talkEngine = String(b.talkEngine ?? cur.talkEngine ?? "");
+  if (talkEngine && !TALK_ENGINES.includes(talkEngine)) throw new IntegError("Unbekannte KI für das Gespräch");
+  writeJson("tts.json", { baseUrl, model, voice, instructions, talkModel, talkModels: tms, talkEngine }, dir);
   const key = String(b.key ?? "").trim();
   if (b.clearKey) clearKey(dir, "tts"); else if (key) saveKey(dir, "tts", key);
 }

@@ -25,10 +25,10 @@ import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spawn } from "./jobs.ts";
 import { matchRoute } from "./route.ts";
-import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, speech } from "./integ.ts";
+import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, talkEngine, speech } from "./integ.ts";
 import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
 import { loadSmtp, saveSmtp, smtpPass, sendMail, MailError } from "./mail.ts";
-import { loadAi, saveAi, aiKey, pickProvider, canRunJobs, JOB_ENGINES, complete as aiComplete, talkStarter, runCodexJob, runOpencodeJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
+import { loadAi, saveAi, aiKey, pickProvider, PROVIDERS, type Provider, canRunJobs, JOB_ENGINES, complete as aiComplete, talkStarter, runCodexJob, runOpencodeJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
 import { voiceProvider, voiceView, saveVoice, VoiceError } from "./voice.ts";
 import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type Run } from "./browserctl.ts";
@@ -201,9 +201,15 @@ setInterval(() => jobs.tick(), 30_000);
 // Hintergrund-KI (Stufe 3): Anbieter für Optimierer, Zusammenfassung, Gespräch und Aufträge, siehe ai.ts
 let aiSettings = loadAi(STATE_DIR);
 const aiProvider = () => pickProvider(aiSettings, FEATURES.kinds || ["claude"]);
-const aiCtx = (): AiCtx | null => { const provider = aiProvider(); return provider ? { provider, settings: aiSettings, key: aiKey(STATE_DIR), spawn: jobSpawn } : null; };
-// Für Claude bleibt alles wie bisher (eigene Aufrufe); ask nur bei Codex und eigener API
-const aiAsk = () => { const c = aiCtx(); return c && c.provider !== "claude" ? (a: Ask) => aiComplete(c, a) : undefined; };
+// KI für einen Aufruf: ausdrücklich gewählt (Verbessern, Gespräch), sonst die Hintergrund-KI. Nur, was eingerichtet ist (Katalog).
+const aiEngine = (want?: unknown): Provider | string => {
+  const e = want ? String(want) : aiProvider();
+  if (!e) return "Kein KI-Anbieter eingerichtet";
+  return catalogOf(modelCatalogs(), e) ? e as Provider : "Diese KI ist hier nicht eingerichtet";
+};
+const aiCtx = (engine?: Provider | null): AiCtx | null => { const provider = engine || aiProvider(); return provider ? { provider, settings: aiSettings, key: aiKey(STATE_DIR), spawn: jobSpawn } : null; };
+// Für Claude eigene Aufrufe (claude -p); ask bei allen anderen
+const aiAsk = (engine?: Provider | null) => { const c = aiCtx(engine); return c && c.provider !== "claude" ? (a: Ask) => aiComplete(c, a) : undefined; };
 // Aufträge: jeder Auftrag hat seinen Agent (engine) mit Modell und Effort aus dem Katalog
 const jobEngines = () => (FEATURES.kinds || []).filter(k => JOB_ENGINES.includes(k));
 jobs.check = (engine, model, effort) => {
@@ -228,8 +234,8 @@ jobs.runner = (j, prompt, timeoutMs) => {
 // Ältere Aufträge liefen über die Hintergrund-KI (Claude oder Codex): einmal so festschreiben
 jobs.migrate(() => (aiProvider() === "codex" && jobEngines().includes("codex") ? "codex" : "claude"));
 // Modell der Hintergrund-KI aus ihrem Katalog: strict für Auswahlen der Oberfläche, sonst Vorgabe statt Unbekanntem
-function aiModel(want: unknown, strict: boolean): { model?: string; effort?: string } | string {
-  const p = aiProvider(); if (!p) return "Kein KI-Anbieter eingerichtet";
+function aiModel(want: unknown, strict: boolean, engine?: string | null): { model?: string; effort?: string } | string {
+  const p = engine || aiProvider(); if (!p) return "Kein KI-Anbieter eingerichtet";
   const cat = catalogOf(modelCatalogs(), p);
   if (!cat) return {};
   return pick(cat, { model: want ? String(want) : undefined }, strict);
@@ -239,6 +245,7 @@ function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (co
 
 // Gespräche je Agent; nach 10 Minuten ohne Nachricht beendet
 const talks = new Map<string, Talk>();
+const talkEng = new Map<string, string>();   // welche KI das Gespräch führt (für den Namen in der Oberfläche)
 setInterval(() => { for (const [k, t] of talks) if (Date.now() - t.last > 10 * 60_000) { t.close(); talks.delete(k); } }, 60_000);
 
 // Geteilte Inhalte (Teilen-Menü des Handys): bis zur Wahl des Agents eine Stunde aufgehoben
@@ -775,8 +782,10 @@ async function route(req: Request, url: URL): Promise<Response> {
     let t = talks.get(a.id);
     if (!t || t.closed || b.reset) {
       t?.close();
-      t = new Talk(talkStarter(aiCtx()!, startClaude("/tmp", TOOL_ENV)), (() => { const mo = aiModel(talkModel(STATE_DIR, aiProvider() || "claude"), false); return typeof mo === "string" ? "" : mo.model || ""; })(), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
-      talks.set(a.id, t);
+      // KI fürs Gespräch: eingestellt (falls noch eingerichtet), sonst die Hintergrund-KI
+      const te = aiEngine(talkEngine(STATE_DIR) || undefined), tEng = PROVIDERS.includes(te as Provider) ? te as Provider : aiProvider()!;
+      t = new Talk(talkStarter(aiCtx(tEng)!, startClaude("/tmp", TOOL_ENV)), (() => { const mo = aiModel(talkModel(STATE_DIR, tEng), false, tEng); return typeof mo === "string" ? "" : mo.model || ""; })(), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
+      talks.set(a.id, t); talkEng.set(a.id, tEng);
     } else {
       const news = feedSince(info?.feed || [], t.seen);
       if (news) text = "[Neuer Stand des Agents (" + a.status + "):\n" + news + "]\n\n" + text;
@@ -804,7 +813,7 @@ async function route(req: Request, url: URL): Promise<Response> {
         try { ctl.close(); } catch {}
       },
     });
-    return new Response(stream, { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+    return new Response(stream, { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-herdr-talk-engine": talkEng.get(a.id) || "" } });
   }
   if (req.method === "DELETE" && (r = m(/^\/api\/talk\/([^/]+)$/))) {
     talks.get(r[1])?.close(); talks.delete(r[1]); return json({ ok: true });
@@ -822,9 +831,10 @@ async function route(req: Request, url: URL): Promise<Response> {
       // Gesprächsmodelle gegen den Katalog der jeweiligen KI prüfen
       for (const [e, v] of Object.entries(b.talkModels && typeof b.talkModels === "object" ? b.talkModels : {})) {
         const cat = catalogOf(modelCatalogs(), e);
-        if (!cat || e === "openai") return fail(400, "Diese KI ist hier nicht eingerichtet");
+        if (!cat) return fail(400, "Diese KI ist hier nicht eingerichtet");
         if (v) { const r = pick(cat, { model: String(v) }, true); if (typeof r === "string") return fail(400, r); }
       }
+      if (b.talkEngine && !catalogOf(modelCatalogs(), String(b.talkEngine))) return fail(400, "Diese KI ist hier nicht eingerichtet");
       saveTts(STATE_DIR, b);
     } catch (e) { if (e instanceof IntegError) return fail(400, e.message); throw e; }
     for (const t of talks.values()) t.close(); talks.clear();
@@ -863,13 +873,15 @@ async function route(req: Request, url: URL): Promise<Response> {
     try { return json(jobs.upsert(await body())); } catch (e) { if (e instanceof JobError) return fail(e.status, e.message); throw e; }
   }
   if (req.method === "POST" && p === "/api/optimize") {
-    try { const b = await body(); const mo = aiModel(b.model, true); if (typeof mo === "string") return fail(400, mo);
-      return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, mo.model || "opus", "agent", aiAsk()) }); }
+    try { const b = await body(); const e = aiEngine(b.engine); if (!PROVIDERS.includes(e as Provider)) return fail(400, e);
+      const mo = aiModel(b.model, true, e); if (typeof mo === "string") return fail(400, mo);
+      return json({ prompt: await optimizePrompt(jobSpawn, { prompt: b.prompt, cwd: b.cwd }, mo.model || "opus", "agent", aiAsk(e as Provider)) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if (req.method === "POST" && p === "/api/jobs/optimize") {
-    try { const b = await body(); const mo = aiModel(b.optModel, true); if (typeof mo === "string") return fail(400, mo);
-      return json({ prompt: await optimizePrompt(jobSpawn, b, mo.model || "opus", "job", aiAsk()) }); }
+    try { const b = await body(); const e = aiEngine(b.optEngine); if (!PROVIDERS.includes(e as Provider)) return fail(400, e);
+      const mo = aiModel(b.optModel, true, e); if (typeof mo === "string") return fail(400, mo);
+      return json({ prompt: await optimizePrompt(jobSpawn, b, mo.model || "opus", "job", aiAsk(e as Provider)) }); }
     catch (e: any) { if (e instanceof JobError) return fail(e.status, e.message); return fail(502, e?.message || String(e)); }
   }
   if ((r = m(/^\/api\/jobs\/([\w-]+)(\/run|\/runs)?$/))) {
