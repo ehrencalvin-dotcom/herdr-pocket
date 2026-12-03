@@ -9,6 +9,22 @@ export class Poller extends EventTarget {
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
   private last = "";
+  // Agents, die gerade neu starten: zwischen Beenden und Fortsetzen hat die Pane kurz keinen Agent. Damit die Apps
+  // den Chat nicht für geschlossen halten (und zu einem anderen springen), bleibt der alte Eintrag so lange stehen.
+  private held = new Map<string, { agent: Agent; until: number }>();
+  hold(agent: Agent, ms = 90000) { this.held.set(agent.id, { agent: { ...agent }, until: Date.now() + ms }); }
+  release(id: string) { this.held.delete(id); }
+  private withHeld(next: Snapshot): Snapshot {
+    if (!this.held.size) return next;
+    const now = Date.now(), ids = new Set(next.agents.map(a => a.id)), add: Agent[] = [];
+    for (const [id, h] of this.held) {
+      if (ids.has(id) || h.until < now) { this.held.delete(id); continue; }   // wieder da oder zu lange weg
+      add.push(h.agent);
+    }
+    if (!add.length) return next;
+    const addIds = new Set(add.map(a => a.id));
+    return { ...next, agents: [...next.agents, ...add], shells: next.shells.filter(x => !addIds.has(x.id)) };
+  }
 
   constructor(private callFn: CallFn = herdrCall) { super(); }
 
@@ -27,7 +43,7 @@ export class Poller extends EventTarget {
       let next: Snapshot;
       try {
         const [p, w] = await Promise.all([this.callFn("pane.list", {}), this.callFn("workspace.list", {})]);
-        next = buildSnapshot(p.panes || [], w.workspaces || [], this.snapshot.ok ? this.snapshot : undefined);
+        next = this.withHeld(buildSnapshot(p.panes || [], w.workspaces || [], this.snapshot.ok ? this.snapshot : undefined));
       } catch {
         next = { ...this.snapshot, ok: false, error: "herdr nicht erreichbar" };
       }

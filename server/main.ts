@@ -522,7 +522,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const fresh = !!(await body()).fresh;
     const i = await session(a);
-    await actions.restartAgent(a.id, { model: cfgOf(a.sessionId, i, "model") || i?.model, effort: cfgOf(a.sessionId, i, "effort") || i?.effort, mode: i?.mode }, fresh);
+    poller.hold(a);
+    try { await actions.restartAgent(a.id, { model: cfgOf(a.sessionId, i, "model") || i?.model, effort: cfgOf(a.sessionId, i, "effort") || i?.effort, mode: i?.mode }, fresh); }
+    catch (e) { poller.release(a.id); throw e; }
     activity.add({ s: "end", pane: a.id, project: a.project, w: fresh ? "Neu gestartet (neue Sitzung)" : "Neu gestartet", d: a.title });
     sessions.delete(a.id); scheduleState();
     return json({ pane: a.id });
