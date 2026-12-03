@@ -2,6 +2,7 @@
 import { homedir } from "os";
 import { join } from "path";
 import { browserTool, describeBrowser } from "./browser.ts";
+import { lruSet } from "./bounded.ts";
 
 export type FeedItem =
   | { t: "user"; v: string }
@@ -286,7 +287,10 @@ export function slimLine(l: string): string | null {
 }
 
 // Verlauf verschlankt lesen. JSONL wird nur angehängt: deshalb je Datei merken, bis wohin gelesen ist, und nur Neues nachlesen.
+// Je Verlauf bis zu 8 MB Text: nur die zuletzt gelesenen Dateien behalten
 const slimCache = new Map<string, { off: number; text: string }>();
+const SLIM_FILES = 16;
+export const slimCacheSize = () => slimCache.size;
 const CHUNK = 8 * 1024 * 1024;
 export async function readSlim(path: string, maxBytes = MAX_READ): Promise<string> {
   const f = Bun.file(path);
@@ -295,17 +299,19 @@ export async function readSlim(path: string, maxBytes = MAX_READ): Promise<strin
   if (!c || size < c.off) c = { off: 0, text: "" };
   let off = c.off;
   const parts: string[] = [c.text];
-  let carry = "";
-  // Stückgrenzen können mitten in einem UTF-8-Zeichen liegen: fortlaufend dekodieren
+  // Als Bytes bis zum letzten Zeilenumbruch: vollständige Zeilen sind immer ganzes UTF-8, der Rest (auch ein halbes
+  // Zeichen am Dateiende) bleibt als Bytes liegen und wird beim nächsten Mal von seinem Anfang an gelesen
+  let carry: Uint8Array = new Uint8Array(0);
   const dec = new TextDecoder();
   while (off < size) {
     const end = Math.min(size, off + CHUNK);
-    const t = carry + dec.decode(new Uint8Array(await f.slice(off, end).arrayBuffer()), { stream: end < size });
+    const got = new Uint8Array(await f.slice(off, end).arrayBuffer());
     off = end;
-    const nl = t.lastIndexOf("\n");
-    if (nl < 0) { carry = t; continue; }
-    carry = t.slice(nl + 1);
-    for (const l of t.slice(0, nl).split("\n")) { const s = slimLine(l); if (s !== null) parts.push(s + "\n"); }
+    const b = carry.length ? Buffer.concat([carry, got]) : got;
+    const nl = b.lastIndexOf(10);
+    if (nl < 0) { carry = b; continue; }
+    carry = b.slice(nl + 1);
+    for (const l of dec.decode(b.subarray(0, nl)).split("\n")) { const s = slimLine(l); if (s !== null) parts.push(s + "\n"); }
   }
   let text = parts.join("");
   if (text.length > maxBytes) {
@@ -314,7 +320,7 @@ export async function readSlim(path: string, maxBytes = MAX_READ): Promise<strin
     text = nl >= 0 ? cut.slice(nl + 1) : "";
   }
   // Unvollständige letzte Zeile beim nächsten Mal neu lesen
-  slimCache.set(path, { off: size - Buffer.byteLength(carry), text });
+  lruSet(slimCache, path, { off: size - carry.length, text }, SLIM_FILES);
   return text;
 }
 

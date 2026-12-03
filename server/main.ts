@@ -47,6 +47,7 @@ import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedS
 import { searchTranscripts, SearchError } from "./search.ts";
 import { runCmd } from "./proc.ts";
 import { coalesce } from "./coalesce.ts";
+import { keepOnly } from "./bounded.ts";
 import { isLongRequest, IDLE_TIMEOUT } from "./longreq.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
@@ -496,6 +497,11 @@ poller.addEventListener("status", (e: any) => {
 
 // Rückgängig nach dem Beenden
 const undo = new Map<string, { info: any; exp: number }>();
+// Zwischenspeicher je Pane: Einträge geschlossener Panes und abgelaufene Rückgängig-Token aufräumen
+poller.addEventListener("snapshot", () => {
+  keepOnly(new Set(poller.snapshot.agents.map(a => a.id)), sessions, welcomeCache, lastMtime, lastSid, talkEng);
+  for (const [k, u] of undo) if (u.exp < Date.now()) undo.delete(k);
+});
 
 // Schlafen legen: Claude beenden, Fenster schließen, Sitzung merken. Aufwecken startet "claude --resume" in einem neuen Tab.
 const viewed = new Map<string, number>(); // Chat zuletzt in der App geöffnet (Feed abgerufen)
