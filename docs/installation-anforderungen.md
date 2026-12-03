@@ -65,7 +65,7 @@ Die App kann in die Terminals tippen und startet ohne Anmeldung nicht.
 | Variante | Einstellungen | Braucht |
 |---|---|---|
 | A0. Eigene Anmeldung der App (Standard bei VPN und Tunnel) | `HERDR_APP_AUTH=local`, `HERDR_APP_ORIGIN`; Passwort mit `bun server/authcli.ts passwort` (der Assistent fragt danach) | nichts weiter; Authenticator-App und Passkeys richtet man danach in der App ein (Passkeys brauchen HTTPS oder localhost) |
-| A. Cloudflare Tunnel und Access (empfohlen für Zugriff von unterwegs) | `HERDR_APP_ORIGIN`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` oder `CF_ACCESS_AUD_FILE`, `HERDR_APP_EMAIL` | Cloudflare-Konto mit Domain, Zero Trust Team, Tunnel (Token; der Assistent installiert `cloudflared` als Dienst), Access-App mit genau einer erlaubten Mail. Statt Access geht auch der Tunnel mit der eigenen Anmeldung (A0) |
+| A. Cloudflare Tunnel und Access (empfohlen für Zugriff von unterwegs) | `HERDR_APP_ORIGIN`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` oder `CF_ACCESS_AUD_FILE`, `HERDR_APP_EMAIL` | Cloudflare-Konto mit Domain, Zero Trust Team, Tunnel (Token; der Assistent installiert `cloudflared` als Dienst), Access-App, die nur die erlaubten Mails zulässt (eine oder mehrere, in `HERDR_APP_EMAIL` mit Komma). Statt Access geht auch der Tunnel mit der eigenen Anmeldung (A0) |
 | B. Nur im eigenen Netz oder VPN (Tailscale, WireGuard) | `HERDR_APP_AUTH=none`, `HERDR_APP_ORIGIN` (die Adresse, die im Browser steht) | vertrauenswürdiges Netz, `HOST` nur auf die VPN-Adresse |
 | C. Nur lokal zum Ausprobieren | `HERDR_APP_DEV=1`, `HOST=127.0.0.1` | nichts |
 

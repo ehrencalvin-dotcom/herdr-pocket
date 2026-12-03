@@ -3,7 +3,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { parseUpstream } from "./browser.ts";
 
-export type Auth = { kind: "none" } | { kind: "local" } | { kind: "cloudflare"; issuer: string; aud: string; email: string };
+export type Auth = { kind: "none" } | { kind: "local" } | { kind: "cloudflare"; issuer: string; aud: string; emails: string[] };
 export type Config = { origin: string; auth: Auth; imageDir: string; browser: string | null };
 
 export class ConfigError extends Error {}
@@ -27,8 +27,11 @@ export function loadConfig(env: Env, home: string, dev = false): Config {
   const issuer = /^https:\/\//.test(team) ? team : "https://" + team;
   let aud = (env.CF_ACCESS_AUD || "").trim();
   if (!aud && env.CF_ACCESS_AUD_FILE) aud = readFileSync(env.CF_ACCESS_AUD_FILE, "utf8").trim();
-  const email = (env.HERDR_APP_EMAIL || "").trim().toLowerCase();
+  // eine oder mehrere erlaubte Adressen, getrennt durch Komma, Semikolon oder Leerzeichen
+  const emails = [...new Set((env.HERDR_APP_EMAIL || "").toLowerCase().split(/[\s,;]+/).filter(Boolean))];
   if (!aud) throw new ConfigError("CF_ACCESS_AUD oder CF_ACCESS_AUD_FILE fehlt");
-  if (!email) throw new ConfigError("HERDR_APP_EMAIL fehlt");
-  return { origin, auth: { kind: "cloudflare", issuer, aud, email }, imageDir, browser };
+  if (!emails.length) throw new ConfigError("HERDR_APP_EMAIL fehlt");
+  const bad = emails.find((e) => !/^[^@\s]+@[^@\s]+$/.test(e));
+  if (bad) throw new ConfigError(`HERDR_APP_EMAIL: „${bad}“ ist keine E-Mail-Adresse`);
+  return { origin, auth: { kind: "cloudflare", issuer, aud, emails }, imageDir, browser };
 }

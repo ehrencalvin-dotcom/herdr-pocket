@@ -246,7 +246,7 @@ function dropOf(a: Agent, i: SessionInfo | null) {
 export const hooks = { onStatus: [] as ((a: Agent, from: Status, to: Status, s: Settings) => void)[] };
 
 let verify: ((r: Request) => Promise<{ email: string } | null>) | null = null;
-if (CFG.auth.kind === "cloudflare") verify = accessVerifier(CFG.auth.issuer, CFG.auth.aud, CFG.auth.email);
+if (CFG.auth.kind === "cloudflare") verify = accessVerifier(CFG.auth.issuer, CFG.auth.aud, CFG.auth.emails);
 // Eigene Anmeldung: Sitzungs-Cookie nach Passwort plus TOTP oder Passkey
 const LOCAL = CFG.auth.kind === "local" ? new LocalAuth(STATE_DIR, ORIGIN) : null;
 if (LOCAL) {
