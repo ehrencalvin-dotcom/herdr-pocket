@@ -1,7 +1,9 @@
-// Geplante Aufträge: zu festen Zeiten (Cron, Ortszeit) läuft "claude -p" unbeaufsichtigt im gewählten Ordner,
-// mit Modell und Effort nach Wahl. Das Ergebnis geht auf Wunsch per Telegram und E-Mail raus (Mail per SMTP aus der App,
+// Geplante Aufträge: zu festen Zeiten (Cron, Ortszeit) läuft ein Agent unbeaufsichtigt im gewählten Ordner,
+// je Auftrag wählbar (engine: claude, codex oder opencode) mit Modell und Effort aus dem Katalog (models.ts).
+// claude läuft hier als "claude -p", die anderen über JobStore.runner (main.ts, ai.ts). Das Ergebnis geht auf Wunsch per Telegram und E-Mail raus (Mail per SMTP aus der App,
 // siehe mail.ts; ohne SMTP schickt der Agent sie mit seinem eigenen Mail-Werkzeug). Je Auftrag bleiben die letzten Läufe mit Ausgabe, Dauer und Kosten erhalten.
 import { langWord, langWordDat } from "./i18n.ts";
+import { CLAUDE_MODELS, CLAUDE_EFFORTS } from "./models.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 
@@ -65,11 +67,12 @@ export function describeCron(expr: string): string {
 }
 
 // ---------- Aufträge ----------
-export const JOB_MODELS = ["haiku", "sonnet", "opus", "fable"];
-export const JOB_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+// Claude-Modelle und -Effort aus dem zentralen Katalog (models.ts)
+export const JOB_MODELS = CLAUDE_MODELS.map(m => m.id);
+export const JOB_EFFORTS = [...CLAUDE_EFFORTS];
 
 export type Job = {
-  id: string; name: string; cwd: string; prompt: string; cron: string; model: string; effort: string;
+  id: string; name: string; cwd: string; prompt: string; cron: string; engine: string; model: string; effort: string;
   telegram: boolean; email: string; enabled: boolean; created: number;
   tgChat?: string; // eigene Telegram-Gruppe, leer heißt Standardgruppe aus den Einstellungen
 };
@@ -83,13 +86,22 @@ export function silentNote(text: string): string | null {
   return m ? m[1].replace(/[)\s]+$/, "").trim() : null;
 }
 
-export function validateJob(b: any, prev?: Job): Job {
+// Prüft Modell und Effort gegen den Katalog der Engine; gibt die bereinigte Wahl (Lücken mit der Vorgabe gefüllt) oder einen Fehlertext zurück
+export type JobCheck = (engine: string, model: string, effort: string) => { model: string; effort: string } | string;
+// Ohne Katalog (Tests, ältere Aufrufer): nur Claude mit seinen festen Modellen
+const claudeOnly: JobCheck = (engine, model, effort) =>
+  engine !== "claude" ? "Unbekannter Agent" : !JOB_MODELS.includes(model) ? "Unbekanntes Modell" : !JOB_EFFORTS.includes(effort) ? "Unbekannter Effort" : { model, effort };
+
+export function validateJob(b: any, prev?: Job, check: JobCheck = claudeOnly, defEngine = "claude"): Job {
   const name = String(b.name ?? prev?.name ?? "").trim().slice(0, 80);
   const prompt = String(b.prompt ?? prev?.prompt ?? "").trim();
   const cwd = String(b.cwd ?? prev?.cwd ?? "").trim();
   const cron = String(b.cron ?? prev?.cron ?? "").trim();
-  const model = String(b.model ?? prev?.model ?? "sonnet");
-  const effort = String(b.effort ?? prev?.effort ?? "medium");
+  const engine = String(b.engine ?? prev?.engine ?? defEngine);
+  // Agent gewechselt: Modell und Effort des alten Agents gelten nicht mehr, ohne neue Angabe gilt die Vorgabe
+  const same = !!prev && (prev.engine || "claude") === engine;
+  let model = String(b.model ?? (same ? prev!.model : check === claudeOnly ? "sonnet" : "") ?? "");
+  let effort = String(b.effort ?? (same ? prev!.effort : check === claudeOnly ? "medium" : "") ?? "");
   const mails = String(b.email ?? prev?.email ?? "").split(/[\s,;]+/).filter(Boolean);
   const email = mails.join(", ");
   if (!name) throw new JobError(400, "Name fehlt");
@@ -98,14 +110,19 @@ export function validateJob(b: any, prev?: Job): Job {
   let dir = false; try { dir = statSync(cwd).isDirectory(); } catch {}
   if (!cwd.startsWith("/") || !dir) throw new JobError(400, "Ordner gibt es nicht");
   parseCron(cron);
-  if (!JOB_MODELS.includes(model)) throw new JobError(400, "Unbekanntes Modell");
-  if (!JOB_EFFORTS.includes(effort)) throw new JobError(400, "Unbekannter Effort");
+  // Nur Pausieren, Umbenennen usw.: Modell und Effort bleiben, auch wenn das Modell inzwischen nicht mehr gelistet ist (der Lauf nimmt dann die Vorgabe)
+  const untouched = same && b.model === undefined && b.effort === undefined;
+  if (!untouched) {
+    const ok = check(engine, model, effort);
+    if (typeof ok === "string") throw new JobError(400, ok);
+    model = ok.model; effort = ok.effort;
+  }
   const tgChat = String(b.tgChat ?? prev?.tgChat ?? "").trim();
   if (tgChat && !/^(-?\d{3,20}|@[\w]{4,40})$/.test(tgChat)) throw new JobError(400, "Telegram-Gruppe ist ungültig");
   const badMail = mails.find(m => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m));
   if (badMail) throw new JobError(400, "E-Mail-Adresse „" + badMail + "“ ist ungültig");
   return {
-    id: prev?.id || crypto.randomUUID().slice(0, 8), name, cwd, prompt, cron, model, effort, email,
+    id: prev?.id || crypto.randomUUID().slice(0, 8), name, cwd, prompt, cron, engine, model, effort, email,
     telegram: !!(b.telegram ?? prev?.telegram ?? false), tgChat, enabled: !!(b.enabled ?? prev?.enabled ?? true), created: prev?.created || Date.now(),
   };
 }
@@ -142,7 +159,7 @@ export function parseResult(out: string): { text: string; cost: number; ok: bool
 export type Spawn = (cmd: string[], cwd: string, timeoutMs: number, env?: Record<string, string>) => Promise<{ code: number; out: string; err: string }>;
 
 // Aufgabe von Claude überarbeiten lassen: reiner Text, ohne Werkzeuge und ohne MCP, damit nichts nebenher passiert
-const OPTIMIZE_SYSTEM = "Du überarbeitest Aufgabenbeschreibungen für geplante Aufträge, die Claude Code später unbeaufsichtigt " +
+const OPTIMIZE_SYSTEM = "Du überarbeitest Aufgabenbeschreibungen für geplante Aufträge, die ein KI-Agent (Claude Code oder Codex) später unbeaufsichtigt " +
   "(claude -p, volle Rechte, ohne Rückfragen) zu festen Zeiten im angegebenen Ordner ausführt. Mach die Aufgabe klar, vollständig und eindeutig: " +
   "Ziel, konkrete Schritte, Kriterien (was zählt, was weglassen), Umgang mit Sonderfällen, gewünschtes Ergebnis und dessen Form. " +
   "Behalte jede Absicht, jede Angabe (Orte, Filter, Links, Namen) und die Sprache der Vorlage bei, erfinde keine neuen Anforderungen. " +
@@ -158,9 +175,10 @@ const OPTIMIZE_AGENT_SYSTEM = "Du überarbeitest eine Nachricht, die gleich an e
   "Keine Gedankenstriche, stattdessen Komma, Punkt oder Doppelpunkt. Gib nur die überarbeitete Nachricht zurück, ohne Einleitung, ohne Kommentar, ohne Codeblock.";
 
 // ask: anderer Anbieter (Codex, eigene API) statt claude -p; bekommt System- und Nutzertext
-export type AskFn = (a: { system: string; user: string; claudeModel?: string; cwd?: string; timeoutMs?: number }) => Promise<string>;
+// model: aus dem Katalog der Hintergrund-KI (main.ts prüft es vorher)
+export type AskFn = (a: { system: string; user: string; model?: string; claudeModel?: string; cwd?: string; timeoutMs?: number }) => Promise<string>;
 export async function optimizePrompt(spawn: Spawn, j: { name?: string; prompt?: string; cwd?: string; email?: string; telegram?: boolean }, model = "opus", kind: "job" | "agent" = "job", ask?: AskFn): Promise<string> {
-  if (!JOB_MODELS.includes(model)) throw new JobError(400, "Unbekanntes Modell");
+  if (!ask && !JOB_MODELS.includes(model)) throw new JobError(400, "Unbekanntes Modell");
   const prompt = String(j.prompt || "").trim();
   if (!prompt) throw new JobError(400, "Aufgabe fehlt");
   if (prompt.length > 20000) throw new JobError(400, "Aufgabe ist zu lang");
@@ -169,7 +187,7 @@ export async function optimizePrompt(spawn: Spawn, j: { name?: string; prompt?: 
     "\n\nAufgabe, die du überarbeiten sollst:\n<<<\n" + prompt + "\n>>>";
   let cwd = "/tmp"; try { if (j.cwd && statSync(j.cwd).isDirectory()) cwd = j.cwd; } catch {}
   if (ask) {
-    const t = (await ask({ system: kind === "agent" ? OPTIMIZE_AGENT_SYSTEM : OPTIMIZE_SYSTEM, user, claudeModel: model, cwd, timeoutMs: 180_000 }).catch(e => { throw new JobError(502, String(e?.message || e)); }))
+    const t = (await ask({ system: kind === "agent" ? OPTIMIZE_AGENT_SYSTEM : OPTIMIZE_SYSTEM, user, model: model || undefined, cwd, timeoutMs: 180_000 }).catch(e => { throw new JobError(502, String(e?.message || e)); }))
       .trim().replace(/^```\w*\n([\s\S]*?)\n```$/, "$1").trim();
     if (!t) throw new JobError(502, "Optimieren ging nicht");
     return t;
@@ -188,12 +206,28 @@ export class JobStore {
   running = new Map<string, number>();
   // Verschickt die App Mails selbst (SMTP eingerichtet)? Dann bekommt der Agent keinen Mailauftrag
   appMail: () => boolean = () => false;
-  // Anderer Anbieter für Läufe (Codex); null = claude -p
+  // Läufe mit Codex oder opencode (je nach engine des Auftrags); null = claude -p
   runner: ((j: Job, prompt: string, timeoutMs: number) => Promise<{ code: number; text: string; cost: number; ok: boolean; err: string } | null>) | null = null;
+  // Prüfung gegen den Modellkatalog und Agent für neue Aufträge ohne Angabe (setzt main.ts)
+  check: JobCheck | undefined = undefined;
+  defaultEngine: () => string = () => "claude";
   private lastMinute = new Map<string, string>();
   // envOf: zusätzliche Umgebung je Lauf, z. B. HERDR_TELEGRAM_CHAT, damit Skripte des Auftrags in seine Gruppe schreiben
   constructor(private dir: string, private spawn: Spawn, private deliver: Deliver, private onChange: () => void = () => {}, private timeoutMs = 30 * 60_000, private envOf: (j: Job) => Record<string, string> = () => ({})) {
     try { this.jobs = JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")); } catch { this.jobs = []; }
+  }
+  // Ältere Aufträge ohne engine liefen über die Hintergrund-KI: einmal festschreiben, danach gilt der Agent des Auftrags
+  migrate(engineOf: (j: Job) => string) {
+    let changed = false;
+    this.jobs = this.jobs.map(j => {
+      if (j.engine) return j;
+      changed = true;
+      const engine = engineOf(j);
+      if (engine === "claude" || !this.check) return { ...j, engine };
+      const r = this.check(engine, "", "");
+      return typeof r === "string" ? { ...j, engine } : { ...j, engine, model: r.model, effort: r.effort };
+    });
+    if (changed) this.save();
   }
   private save() {
     mkdirSync(this.dir, { recursive: true });
@@ -210,7 +244,7 @@ export class JobStore {
   upsert(b: any, id?: string): Job {
     const prev = id ? this.get(id) : undefined;
     if (id && !prev) throw new JobError(404, "Auftrag nicht gefunden");
-    const j = validateJob(b, prev || undefined);
+    const j = validateJob(b, prev || undefined, this.check, this.defaultEngine());
     this.jobs = prev ? this.jobs.map(x => x.id === id ? j : x) : [...this.jobs, j];
     this.save(); this.onChange();
     return j;
@@ -237,7 +271,8 @@ export class JobStore {
     let run: Run;
     try {
       const appMail = this.appMail();
-      const alt = this.runner ? await this.runner(j, jobPrompt(j, new Date(), lastOk, appMail), this.timeoutMs) : null;
+      const alt = (j.engine || "claude") !== "claude" ? (this.runner ? await this.runner(j, jobPrompt(j, new Date(), lastOk, appMail), this.timeoutMs) : null) : null;
+      if ((j.engine || "claude") !== "claude" && !alt) throw new Error("Für diesen Agent ist kein Ablauf eingerichtet");
       const r = alt ? { code: alt.code, out: "", err: alt.err } : await this.spawn(claudeArgs(j, lastOk, appMail), j.cwd, this.timeoutMs, this.envOf(j));
       const res = alt ? { text: alt.text, cost: alt.cost, ok: alt.ok } : parseResult(r.out);
       run = { at, ms: Date.now() - at, ok: r.code === 0 && res.ok, text: res.text || r.err.trim().slice(-2000), cost: res.cost, manual, delivered: [] };

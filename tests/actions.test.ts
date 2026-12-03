@@ -470,3 +470,69 @@ test("restartAgent und resume bei Codex behalten Modell und Effort", async () =>
   await new Actions(w.fn as any, () => snap("idle"), 0).resume({ cwd: "/x", sessionId: "sid-9", kind: "codex", pane: "w1:p3", ws: "w1" }, { model: "gpt-6-luna", effort: "medium" });
   expect(w.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["resume", "sid-9", "-m", "gpt-6-luna", "-c", 'model_reasoning_effort="medium"']);
 });
+
+test("agentHere: Codex und opencode in der Shell, mit herdr-Art und passenden Argumenten", async () => {
+  const { calls, fn } = startFake();
+  const a = new Actions(fn as any, () => snap("idle"), 0);
+  a.catalogs = () => [{ engine: "opencode", name: "opencode", model: "litellm/qwen", hint: "", models: [{ id: "litellm/qwen", name: "qwen", desc: "", efforts: [], effort: null }] }];
+  await a.agentHere("w1:p5", "codex", { model: "gpt-6-luna", effort: "medium" });
+  await a.agentHere("w1:p5", "opencode", {});
+  const st = calls.filter(c => c.m === "agent.start");
+  expect(st.map(c => c.p.kind)).toEqual(["codex", "opencode"]);
+  expect(st[0].p.args).toEqual(["-m", "gpt-6-luna", "-c", 'model_reasoning_effort="medium"']);
+  expect(st[1].p.args).toEqual(["-m", "litellm/qwen"]);
+  // Claudes Modell bei opencode: klarer Fehler statt stillem Start mit falschem Modell
+  expect((await a.agentHere("w1:p5", "opencode", { model: "opus" }).catch(e => e)).status).toBe(400);
+  expect((await a.agentHere("w1:p5", "bash", {}).catch(e => e)).status).toBe(400);
+  expect((await a.agentHere("w1:p5", "codex", { model: "-x" }).catch(e => e)).status).toBe(400);
+});
+
+// opencode wie Codex: Modell aus dem Katalog, Wechsel setzt die Sitzung fort, Fortsetzen behält das Modell
+const ocSnap = (status: string): Snapshot => ({ ...snap(status), agents: snap(status).agents.map(a => ({ ...a, kind: "opencode" })) });
+const ocCat = () => [{ engine: "opencode" as const, name: "opencode", model: "litellm/qwen", hint: "", models: [
+  { id: "litellm/qwen", name: "qwen", desc: "", efforts: [], effort: null }, { id: "ollama/llama", name: "llama", desc: "", efforts: [], effort: null }] }];
+function ocExitFake() {
+  let alive = true;
+  return fake(() => idle, {
+    "pane.get": () => ({ pane: { agent: alive ? "opencode" : null } }),
+    "agent.prompt": (p: any) => { if (p.text === "/exit") alive = false; return {}; },
+    "pane.send_input": (p: any) => { if (String(p.text).includes("/exit")) alive = false; return {}; },
+    "pane.send_keys": () => ({}),
+  });
+}
+
+test("setConfig bei opencode: Modell aus dem Katalog, Sitzung mit --session und -m fortgesetzt; Unbekanntes 400", async () => {
+  const { calls, fn } = ocExitFake();
+  const a = new Actions(fn as any, () => ocSnap("idle"), 0);
+  a.catalogs = ocCat;
+  expect((await a.setConfig("w1:p1", { model: "opus" }).catch(e => e)).status).toBe(400);
+  expect((await a.setConfig("w1:p1", { mode: "plan" }).catch(e => e)).status).toBe(400);
+  await a.setConfig("w1:p1", { model: "ollama/llama" });
+  expect(calls.find(c => c.m === "agent.start")!.p).toMatchObject({ kind: "opencode", args: ["--session", "sid-1", "-m", "ollama/llama"] });
+});
+
+test("startAgent: jede Engine bekommt ihre Argumente aus dem Katalog, Claudes Modell bei Codex ist ein Fehler", async () => {
+  const w = startFake();
+  const a = new Actions(w.fn as any, () => snap("idle"), 0);
+  a.catalogs = () => [...ocCat(), { engine: "codex", name: "Codex", model: "gpt-6-luna", hint: "", models: [{ id: "gpt-6-luna", name: "Luna", desc: "", efforts: ["low", "medium"], effort: "medium" }] }];
+  await a.startAgent({ ws: "w1", cwd: "/x", agent: "opencode" } as any);
+  await a.startAgent({ ws: "w1", cwd: "/x", agent: "codex", effort: "low" } as any);
+  const st = w.calls.filter(c => c.m === "agent.start").map(c => c.p.args);
+  expect(st).toEqual([["-m", "litellm/qwen"], ["-m", "gpt-6-luna", "-c", 'model_reasoning_effort="low"']]);
+  expect((await a.startAgent({ ws: "w1", cwd: "/x", agent: "codex", model: "opus" } as any).catch(e => e)).status).toBe(400);
+  expect((await a.startAgent({ ws: "w1", cwd: "/x", agent: "codex", effort: "max" } as any).catch(e => e)).status).toBe(400);
+});
+
+test("resume und restart bei opencode: gültiges Modell bleibt, veraltetes fällt weg statt zu scheitern", async () => {
+  const w = startFake();
+  const a = new Actions(w.fn as any, () => snap("idle"), 0);
+  a.catalogs = ocCat;
+  await a.resume({ cwd: "/x", sessionId: "sid-9", kind: "opencode", pane: "w1:p3", ws: "w1" }, { model: "ollama/llama" });
+  await a.resume({ cwd: "/x", sessionId: "sid-9", kind: "opencode", pane: "w1:p3", ws: "w1" }, { model: "gibts/nicht" });
+  expect(w.calls.filter(c => c.m === "agent.start").map(c => c.p.args)).toEqual([["--session", "sid-9", "-m", "ollama/llama"], ["--session", "sid-9"]]);
+  const r = ocExitFake();
+  const b = new Actions(r.fn as any, () => ocSnap("idle"), 0, () => 1);
+  b.catalogs = ocCat;
+  await b.restartAgent("w1:p1", { model: "litellm/qwen" });
+  expect(r.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["--session", "sid-1", "-m", "litellm/qwen"]);
+});

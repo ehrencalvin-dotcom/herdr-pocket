@@ -152,11 +152,71 @@
   try { const n = localStorage.getItem("herdr-name"); if (n) showName(n); } catch (_) {}
   let seenDone = store.get("seenDone", {});
   let drafts = store.get("drafts", {});
-  // Nachricht im Eingabefeld von Claude verbessern lassen: Modell wird gemerkt, Rückgängig je Agent
-  const OPT_MODELS = [["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"], ["fable", "Fable"]];
-  let optModel = store.get("optModel", "opus"), optBusy = null, optUndo = null;
+  // Nachricht im Eingabefeld von der Hintergrund-KI verbessern lassen: Modell je KI gemerkt, Rückgängig je Agent
+  let optBusy = null, optUndo = null;
   let armed = null, armT, toastT, undoT, undoFn = null, pending = [], cfgAgent = null;
+  // Zuletzt gewählte Einstellungen beim neuen Agent: Claude (mode, model, effort) und je weiterer Engine (eng.codex, eng.opencode)
   const draft = Object.assign({ mode: "auto", model: "opus", effort: "high" }, store.get("newDraft", {}));
+  draft.eng = Object.assign({}, draft.eng);
+  if (draft.cxModel && !draft.eng.codex) draft.eng.codex = { model: draft.cxModel, effort: draft.cxEffort };
+  delete draft.cxModel; delete draft.cxEffort;
+
+  // ---------- Modellkatalog (eine Quelle für jede Modellwahl: neuer Agent, laufender Agent, Shell, Auftrag, Verbessern, Gespräch) ----------
+  // Vom Server (/api/models, models.ts): je KI Modelle mit Effort-Stufen und Vorgabe. null = noch nicht geladen.
+  let MC = null, mcLoading = null;
+  const mcHooks = [];
+  function loadModels(force) {
+    if (MC && !force) return Promise.resolve(MC);
+    return mcLoading || (mcLoading = API.get("/api/models").then(r => { MC = r && Array.isArray(r.engines) ? r : { engines: [], ai: null }; }, () => { MC = MC || { engines: [], ai: null }; })
+      .then(() => { mcLoading = null; mcHooks.forEach(f => { try { f(); } catch (_) {} }); return MC; }));
+  }
+  const catOf = e => (MC && MC.engines.find(c => c.engine === e)) || null;
+  // Gültige Wahl für die Engine: Unbekanntes durch die Vorgabe ersetzt, Effort passend zum Modell (wie pick() im Server)
+  function normPick(e, sel) {
+    const c = catOf(e), out = { model: sel && sel.model || undefined, effort: sel && sel.effort || undefined };
+    if (!c || !c.models.length) return out;
+    const m = c.models.find(x => x.id === out.model) || c.models.find(x => x.id === c.model) || c.models[0];
+    out.model = m.id;
+    out.effort = m.efforts.length ? (m.efforts.includes(out.effort) ? out.effort : m.effort || m.efforts[0]) : undefined;
+    return out;
+  }
+  const engModelName = (e, id) => { const m = catOf(e) && catOf(e).models.find(x => x.id === id); return m ? m.name : e === "claude" ? modelName(id) : id || "Vorgabe"; };
+  // Modell (Liste) und Effort (Stufen) für jede KI gleich dargestellt. ctx: wer den Tipp bekommt (new, cfg, job, here)
+  function pickFields(ctx, e, sel) {
+    if (!MC) { loadModels(); return '<div class="hint">Lade Modelle …</div>'; }
+    const c = catOf(e);
+    if (!c || !c.models.length) return '<div class="hint">' + esc(c ? c.hint : "Für diese KI sind keine Modelle bekannt. Es gilt ihre Vorgabe.") + '</div>';
+    const p = normPick(e, sel), m = c.models.find(x => x.id === p.model);
+    const btn = (k, v, on, inner) => '<button type="button" data-pick="' + ctx + '" data-eng="' + esc(e) + '" data-k="' + k + '" data-val="' + esc(v) + '" aria-pressed="' + on + '">' + inner + '</button>';
+    return '<div class="field"><label>Modell</label><div class="radios">' + c.models.map(x => btn("model", x.id, x.id === p.model, '<span class="r"></span><span><b data-noi18n>' + esc(x.name) + '</b>' + (x.id === c.model && c.models.length > 1 ? ' <small class="muted">Vorgabe</small>' : "") + (x.desc ? '<small' + (e === "claude" ? "" : " data-noi18n") + '>' + esc(x.desc) + '</small>' : "") + '</span>')).join("") + '</div></div>' +
+      (m.efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + m.efforts.map(x => btn("effort", x, x === p.effort, esc(EFF[x] || x))).join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
+  }
+  // KI und Modell für einen Aufruf (Verbessern, Gespräch): jede eingerichtete KI mit jedem ihrer Modelle wählbar.
+  // Gültige Wahl {engine, model}; Unbekanntes wird zur Hintergrund-KI mit ihrer Vorgabe.
+  function engPick(want) {
+    const ok = e => !!(catOf(e) && catOf(e).models.length);
+    const e = want && ok(want.engine) ? want.engine : ok(aiProv()) ? aiProv() : ((MC && MC.engines.find(c => c.models.length)) || {}).engine;
+    const c = catOf(e); if (!c) return { engine: aiProv() || undefined, model: undefined };
+    const m = want && want.engine === e && c.models.some(x => x.id === want.model) ? want.model : c.model || c.models[0].id;
+    return { engine: e, model: m };
+  }
+  // Auswahlfeld über alle KIs, nach KI gruppiert; Wert "ki|modell". Nur, wenn es überhaupt etwas zu wählen gibt.
+  function engSelect(attr, id, cur, busy, label) {
+    if (!MC) { loadModels(); return ""; }
+    const list = MC.engines.filter(c => c.models.length);
+    if (list.reduce((n, c) => n + c.models.length, 0) < 2) return "";
+    return '<select class="optsel" ' + attr + (id ? ' id="' + id + '"' : "") + ' aria-label="' + esc(label) + '"' + (busy ? " disabled" : "") + '>' + list.map(c =>
+      '<optgroup label="' + esc(AI_NAME[c.engine] || c.name) + '">' + c.models.map(x => '<option value="' + esc(c.engine + "|" + x.id) + '"' + (c.engine === cur.engine && x.id === cur.model ? " selected" : "") + ' data-noi18n>' + esc(x.name) + (x.id === c.model && c.models.length > 1 ? " (Vorgabe)" : "") + '</option>').join("") + '</optgroup>').join("") + '</select>';
+  }
+  const splitPick = v => { const i = String(v).indexOf("|"); return { engine: v.slice(0, i), model: v.slice(i + 1) }; };
+  // Verbessern: zuletzt gewählte KI samt Modell (gemerkt), sonst die Hintergrund-KI mit dem früher gemerkten Modell
+  function optPick() {
+    const saved = store.get("opt", null);
+    if (saved) return engPick(saved);
+    const e = aiProv();
+    return engPick({ engine: e, model: store.get("optModel:" + e, e === "claude" ? store.get("optModel", "opus") : "") });
+  }
+  const optSelect = (id, busy) => engSelect("data-optmodel", id, optPick(), busy, "KI und Modell zum Verbessern");
 
   const byId = id => S.agents.find(a => a.id === id);
   const shellById = id => S.shells.find(x => x.id === id);
@@ -229,7 +289,7 @@
   function shellHTML(x) {
     const cur = state.shell === x.id && isDesk() ? ' aria-current="true"' : "";
     return '<div class="shell"' + cur + '><button type="button" class="shell-main" data-shell="' + x.id + '"><span class="sh-ic">' + TERM_SVG + '</span><span class="sh-t"><b>Shell</b><code>' + esc(home(x.cwd)) + '</code></span></button>' +
-      '<div class="btnrow"><button type="button" class="btn primary" data-claude-here="' + x.id + '">Claude hier starten</button><button type="button" class="btn" data-close-shell="' + x.id + '">Schließen</button></div></div>';
+      '<div class="btnrow"><button type="button" class="btn primary" data-agent-here="' + x.id + '">' + esc(hereLabel(true)) + '</button><button type="button" class="btn" data-close-shell="' + x.id + '">Schließen</button></div></div>';
   }
 
   // Schlafende Agents (beendet, um RAM zu sparen) stehen als Karten zwischen den anderen, sortiert nach letzter Nachricht
@@ -528,10 +588,10 @@
     const left = Math.max(0, Math.round((end - Date.now()) / 1000));
     return '<div class="autoblock">⚠ Wird in <span class="cd" data-end="' + end + '">' + mmss(left) + '</span> automatisch abgelehnt</div>';
   }
-  function dialogHTML(d) {
+  function dialogHTML(d, a) {
     if (d.kind === "trust") {
-      // Erster Start in einem Ordner: Claude fragt, ob es dem Ordner vertrauen darf
-      return '<div class="perm trust"><div class="q">Diesem Ordner vertrauen?<small>Claude darf hier Dateien lesen, ändern und Befehle ausführen</small></div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") +
+      // Erster Start in einem Ordner: der Agent fragt, ob er dem Ordner vertrauen darf
+      return '<div class="perm trust"><div class="q">Diesem Ordner vertrauen?<small>' + esc(kindName(a)) + ' darf hier Dateien lesen, ändern und Befehle ausführen</small></div>' + (d.detail ? '<code>' + esc(d.detail) + '</code>' : "") +
         '<div class="opts"><button type="button" class="primary" data-opt="2" data-hash="' + esc(d.hash) + '">Ja, vertrauen</button><button type="button" data-opt="1" data-hash="' + esc(d.hash) + '">Nein, beenden</button></div></div>';
     }
     if (d.kind === "question") {
@@ -577,8 +637,8 @@
     return '<div class="welcomecard">' +
       '<b>' + esc(a.project) + '</b><small>' + esc(home(a.cwd)) + '</small>' +
       '<div class="wmeta"><span>' + esc(w.model) + '</span>' + (w.effort ? '<span>' + esc(EFF[w.effort] || w.effort) + '</span>' : "") + '<span>' + esc((MODE[a.mode] || MODE.default).s) + '</span></div>' +
-      '<p>Bereit. Schreib die erste Nachricht, dann legt Claude los.</p>' +
-      '<small class="wver">Claude Code ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
+      '<p>Bereit. Schreib die erste Nachricht, dann legt ' + esc(kindName(a)) + ' los.</p>' +
+      '<small class="wver">' + esc(KIND_CHIP[a.kind] || "Claude Code") + ' ' + esc(w.version) + (w.plan ? ' · ' + esc(w.plan) : "") + '</small></div>';
   }
   // Schnellantwort: endet die letzte Antwort mit einer Ja/Nein-Frage ("Soll ich …?"), Knöpfe Ja und Nein darunter
   const YESNO = /^(soll|sollen|möchtest|willst|darf|dürfen|kann|können|passt|ist|sind|machen|mache|nehme|nehmen|lege|legen|starte|starten|baue|bauen|räume|übernehme|wollen|magst|hast|habe|gibt|klingt)\b/i;
@@ -621,8 +681,8 @@
       else { const q = quickQuestion(lastIt.v); if (q) h += quickHTML(yesNo(q)); }
     }
     // Während der Arbeit geschickt: Claude Code hat sie eingereiht und nimmt sie nach dem laufenden Schritt auf
-    (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small>wartet, Claude liest sie nach dem laufenden Schritt</small></div>'; });
-    if (a.status === "blocked" && a.dialog) h += dialogHTML(a.dialog);
+    (F.pending || []).forEach(v => { h += '<div class="msg-user pending">' + imgHTML(v) + '<small>wartet, ' + esc(kindName(a)) + ' liest sie nach dem laufenden Schritt</small></div>'; });
+    if (a.status === "blocked" && a.dialog) h += dialogHTML(a.dialog, a);
     if (F.auth) h += authHTML(F.auth);
     if (F.panel) h += panelHTML(F.panel);
     if (F.tip) h += tipHTML(F.tip);
@@ -1018,8 +1078,8 @@
         '</div>' +
         '<div class="gutter" style="padding-block:8px 0;background:var(--bg)"><div class="segw"><button type="button" data-view="chat" aria-pressed="' + (state.view === "chat") + '">Chat</button><button type="button" data-view="changes" aria-pressed="' + (state.view === "changes") + '">Änderungen</button><button type="button" data-view="term" aria-pressed="' + (state.view === "term") + '">Terminal</button></div></div>' +
         (!isClaude(a) ? '<div class="cfgrow gutter"><span class="cfg kind-' + esc(a.kind) + '">' + esc(KIND_LONG[a.kind] || a.kind) + '</span>' + previewBtns(a) +
-          (a.kind === "codex" && a.sessionId ? (codexList ? "" : (loadCodexModels().then(() => { if (state.agent === a.id) renderMain(); }), "")) + '<button type="button" class="cfg" data-cfg><span class="k">Modell</span>' + esc(codexName(a.model)) + CHEV + '</button>' +
-            '<button type="button" class="cfg" data-cfg><span class="k">Effort</span>' + esc(EFF[a.effort] || a.effort || "?") + CHEV + '</button>' : "") + '</div>' : '<div class="cfgrow gutter">' + previewBtns(a) +
+          (canCfg(a) ? (MC ? "" : (loadModels(), "")) + '<button type="button" class="cfg" data-cfg><span class="k">Modell</span><span data-noi18n>' + esc(engModelName(a.kind, a.model)) + '</span>' + CHEV + '</button>' +
+            ((catOf(a.kind) && (catOf(a.kind).models.find(x => x.id === a.model) || {}).efforts || []).length || (a.effort && a.kind === "codex") ? '<button type="button" class="cfg" data-cfg><span class="k">Effort</span>' + esc(EFF[a.effort] || a.effort || "?") + CHEV + '</button>' : "") : "") + '</div>' : '<div class="cfgrow gutter">' + previewBtns(a) +
           '<button type="button" class="cfg ctx' + (a.ctx >= 80 ? " hot" : "") + '" data-ctx title="Kontext-Füllstand">' + ringSVG(a.ctx || 0) + (a.ctx || 0) + ' %</button>' +
           (a.usage && a.usage.msgs ? '<button type="button" class="cfg" data-usage title="Token-Verbrauch und Kosten zu API-Preisen"><span class="k">API</span>' + usd(a.usage.cost) + '</button>' : "") +
           '<button type="button" class="cfg mode-' + (a.mode === "acceptEdits" ? "edits" : a.mode) + '" data-cfg><span class="k">Modus</span>' + esc(mode.s) + CHEV + '</button>' +
@@ -1036,7 +1096,7 @@
           '<div class="keys">' +
             (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '">' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
             (!hasAi() ? "" : '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von der KI verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>') +
-            '<select class="optsel" data-optmodel aria-label="Modell zum Optimieren"' + (optBusy === a.id ? " disabled" : "") + '>' + OPT_MODELS.map(([k, l]) => '<option value="' + k + '"' + (optModel === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select>' +
+            optSelect("", optBusy === a.id) +
             (optUndo && optUndo.key === a.id && optBusy !== a.id ? '<button type="button" data-optimize-undo>↶ Rückgängig</button>' : "") +
             '<button type="button" data-key="Enter">⏎ Enter</button><button type="button" data-key="Esc">Esc</button><button type="button" data-key="/compact">/compact</button><button type="button" data-key="/clear">/clear</button>' +
             // Pfeile wirken nur im Terminal sichtbar (Verlauf, Menüs), im Chat passiert scheinbar nichts
@@ -1058,7 +1118,7 @@
     return '<div class="dhead gutter">' + BACK +
         '<span class="sh-ic">' + TERM_SVG + '</span>' +
         '<div class="t"><b>Shell</b><small>' + esc(home(x.cwd)) + ' · ' + esc(wsLabel(x.ws)) + '</small></div>' +
-        '<button type="button" class="btn primary" data-claude-here="' + x.id + '" style="padding:7px 12px;font-size:13.5px">Claude starten</button>' +
+        '<button type="button" class="btn primary" data-agent-here="' + x.id + '" style="padding:7px 12px;font-size:13.5px">' + esc(hereLabel(false)) + '</button>' +
       '</div>' +
       '<pre class="term" id="term">' + esc(screens[x.id] || "Lade …") + '</pre>' +
       '<div class="composer gutter">' +
@@ -1179,7 +1239,7 @@
   const SLEEP_OPTS = [[0, "Nie"], [2, "2 Std"], [6, "6 Std"], [12, "12 Std"], [24, "1 Tag"], [48, "2 Tage"]];
   function sleepSetHTML() {
     const n = sleepers().length;
-    return '<div class="row col"><div class="lbl">Untätige Agents schlafen legen nach<small>Beendet Claude, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf' + (n ? " (gerade " + n + " schlafend)" : "") + '.</small></div>' +
+    return '<div class="row col"><div class="lbl">Untätige Agents schlafen legen nach<small>Beendet den Agent, wenn so lange keine Nachricht kam (je Agent etwa 300 MB). Angeheftete und arbeitende bleiben. Sie bleiben gestrichelt in der Liste, Tippen weckt sie auf' + (n ? " (gerade " + n + " schlafend)" : "") + '.</small></div>' +
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
@@ -1258,13 +1318,24 @@
     API.put("/api/settings/features", patch).then(v => { integ.feat = v; paintInteg(); refreshState(); toast("Gespeichert"); })
       .catch(e => { toast(e.message || "Ging nicht"); paintInteg(); });
   }
+  // Modell fürs Gespräch: aus dem Katalog der Hintergrund-KI, je KI gemerkt; nur bei mehr als einem Modell
+  // KI und Modell fürs Gespräch: jede eingerichtete KI wählbar, ohne Wahl die Hintergrund-KI; Modell je KI gemerkt
+  function talkPick(v) {
+    const e = v.talkEngine && catOf(v.talkEngine) ? v.talkEngine : aiProv();
+    return engPick({ engine: e, model: (v.talkModels || {})[e] || (e === "claude" ? v.talkModel : "") });
+  }
+  function talkModelHTML(v) {
+    if (!MC) { loadModels().then(paintInteg); return ""; }
+    const sel = engSelect("data-talkpick", "tPick", talkPick(v), false, "KI und Modell im Gespräch");
+    return sel ? '<div class="field"><label for="tPick">KI und Modell im Gespräch</label>' + sel + '<div class="hint">Kleinere Modelle antworten schneller.</div></div>' : "";
+  }
   const TTS_VOICES = ["marin", "cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"];
   function ttsSetHTML() {
     const v = integ.tts;
     if (!v || !v.model) return '<div class="row"><div class="lbl">Lade …</div></div>';
     return '<div class="row col">' +
-      '<div class="lbl">Live-Gespräch mit einem Agent<small>Kopfhörer-Knopf im Chat. Claude denkt (über dein Abo), die Stimme kommt von ' + (v.keyHint ? "einem OpenAI-kompatiblen Dienst, Schlüssel " + esc(v.keyHint) : "der Browser-Stimme, solange kein Schlüssel hinterlegt ist") + '.</small></div>' +
-      (aiProv() !== "claude" ? "" : '<div class="field"><label>Claude im Gespräch</label><div class="chips">' + [["haiku", "Haiku: am schnellsten"], ["sonnet", "Sonnet"], ["opus", "Opus: am klügsten"]].map(([k, l]) => '<button type="button" data-tts-model="' + k + '" aria-pressed="' + (v.talkModel === k) + '">' + l + '</button>').join("") + '</div></div>') +
+      '<div class="lbl">Live-Gespräch mit einem Agent<small>Kopfhörer-Knopf im Chat. Es denkt ' + esc(aiName()) + ' (über ' + esc(aiPlan()) + '), die Stimme kommt von ' + (v.keyHint ? "einem OpenAI-kompatiblen Dienst, Schlüssel " + esc(v.keyHint) : "der Browser-Stimme, solange kein Schlüssel hinterlegt ist") + '.</small></div>' +
+      talkModelHTML(v) +
       '<div class="field"><label>Stimme</label><div class="chips">' + TTS_VOICES.map(k => '<button type="button" data-tts-voice="' + k + '" aria-pressed="' + (v.voice === k) + '">' + k + '</button>').join("") + '</div></div>' +
       field("tBase", "Adresse (OpenAI-kompatibel)", v.baseUrl, ' inputmode="url"') +
       field("tModel", "Sprachmodell", v.model) +
@@ -1328,14 +1399,16 @@
     const since = c.since ? new Date(c.since).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     return '<div class="row"><div class="lbl">Chrome-Container<small>' + (c.state === "running" ? "läuft seit " + esc(since) : esc(c.state)) + '</small></div><button type="button" class="btn" data-brestart>Neu starten</button></div>' +
       '<div class="row"><div class="lbl">DevTools-Port<small>' + (b.cdp.ok ? esc(b.cdp.browser || "erreichbar") : "nicht erreichbar") + '</small></div></div>' +
-      '<div class="row"><div class="lbl">MCP-Server in Claude Code<small>' + (m ? (m.connected ? "verbunden" : esc(m.status || "nicht verbunden")) + (m.version ? " · @playwright/mcp " + esc(m.version) : "") : "nicht eingetragen") + '</small></div><button type="button" class="btn" data-brefresh>Prüfen</button></div>' +
-      '<div class="row col">' +
+      // Je eingerichtetem Agent ein Eintrag; ältere Server liefern nur den von Claude Code
+      (b.mcps || [{ kind: "claude", mcp: m }]).map((x, i) => '<div class="row"><div class="lbl">MCP-Server in ' + esc(x.kind === "opencode" ? "opencode" : KIND_CHIP[x.kind] || x.kind) + '<small>' + (x.mcp ? (x.mcp.connected ? "verbunden" : esc(x.mcp.status || "nicht verbunden")) + (x.mcp.version ? " · @playwright/mcp " + esc(x.mcp.version) : "") : "nicht eingetragen") + '</small></div>' + (i === 0 ? '<button type="button" class="btn" data-brefresh>Prüfen</button>' : "") + '</div>').join("") +
+      // Version und Adresse ändern geht über "claude mcp", also nur mit Claude Code; sonst über install.sh
+      (!(b.mcps || [{ kind: "claude" }]).some(x => x.kind === "claude") ? '<div class="row"><small class="muted">Version und Adresse ändert install.sh, wenn du es erneut ausführst.</small></div>' : '<div class="row col">' +
         field("bVer", "Version von @playwright/mcp", m && m.version) +
         (b.latest ? '<div class="btnrow"><small class="muted">Neueste: ' + esc(b.latest) + '</small>' + (m && m.version === b.latest ? "" : '<button type="button" class="btn" data-blatest>Übernehmen</button>') + '</div>' : "") +
         field("bCdp", "DevTools-Adresse", (m && m.cdp) || "http://127.0.0.1:9222", ' inputmode="url"') +
         '<div class="btnrow"><button type="button" class="btn primary" data-bsave>MCP-Server neu eintragen</button></div>' +
-        '<small class="muted">Neue Agents nutzen das sofort, laufende erst nach einem Neustart.</small>' +
-      '</div>';
+        '<small class="muted">Gilt für Claude Code. Neue Agents nutzen das sofort, laufende erst nach einem Neustart.</small>' +
+      '</div>');
   }
   // E-Mail per SMTP: die App verschickt Ergebnisse von Aufträgen selbst, egal welche KI sie erarbeitet hat
   const MAIL_PRESET = { gmail: ["smtp.gmail.com", 465, "tls"], outlook: ["smtp.office365.com", 587, "starttls"] };
@@ -1363,7 +1436,7 @@
     return API.put("/api/settings/mail", body).then(v => { integ.mail = v; integ.mailSec = null; paintInteg(); API.get("/api/settings/features").then(f => { integ.feat = f; paintInteg(); }); toast(body.host ? "Gespeichert" : "Mailserver entfernt"); });
   }
   // Hintergrund-KI: wer Optimierer, Zusammenfassung, Gespräch und Aufträge übernimmt
-  const AI_NAME = { claude: "Claude Code", codex: "Codex", openai: "Eigene API" };
+  const AI_NAME = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI (opencode)", openai: "Eigene API" };
   function aiSetHTML() {
     const a = integ.ai;
     if (!a) return '<div class="row"><div class="lbl">Lade …</div></div>';
@@ -1371,8 +1444,8 @@
     const chip = (k, l) => '<button type="button" data-ai-prov="' + k + '" aria-pressed="' + (a.provider === k) + '">' + l + '</button>';
     return '<div class="row col">' +
       '<div class="lbl">Anbieter<small>Für Nachricht verbessern, Zusammenfassen, Live-Gespräch und Aufträge. Gerade aktiv: ' + esc(eff) +
-        (a.effective && !a.jobs ? '. Aufträge brauchen Claude Code oder Codex.' : "") + '</small></div>' +
-      '<div class="chips">' + chip("auto", "Automatisch") + (feat().kinds.includes("claude") ? chip("claude", "Claude Code") : "") + (feat().kinds.includes("codex") ? chip("codex", "Codex") : "") + chip("openai", "Eigene API") + '</div>' +
+        (a.effective && !a.jobs ? '. Aufträge brauchen Claude Code, Codex oder opencode.' : ". Aufträge wählen ihren Agent selbst.") + '</small></div>' +
+      '<div class="chips">' + chip("auto", "Automatisch") + ["claude", "codex", "opencode"].filter(k => feat().kinds.includes(k)).map(k => chip(k, AI_NAME[k])).join("") + chip("openai", "Eigene API") + '</div>' +
       (a.provider === "openai" || a.baseUrl ? field("aiBase", "Adresse (OpenAI-kompatibel, z. B. LiteLLM, Ollama, OpenAI)", a.baseUrl, ' inputmode="url" placeholder="http://127.0.0.1:11434/v1"') +
         field("aiModel", "Modell", a.model) +
         field("aiKey", "API-Schlüssel (leer bei lokalen Diensten)", "", ' type="password" placeholder="' + (a.hasKey ? "gespeichert, leer lassen zum Behalten" : "kein Schlüssel") + '"') : "") +
@@ -1384,7 +1457,7 @@
     const a = integ.ai;
     const body = Object.assign({ provider: a.provider, baseUrl: $("#aiBase") ? val("aiBase") : a.baseUrl, model: $("#aiModel") ? val("aiModel") : a.model }, extra || {});
     const key = $("#aiKey") ? val("aiKey") : ""; if (key) body.key = key;
-    return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); toast("Gespeichert"); });
+    return API.put("/api/settings/ai", body).then(v => { integ.ai = v; paintInteg(); refreshState(); loadModels(true); toast("Gespeichert"); });
   }
   // Eigene Anmeldung (nur ohne Cloudflare): Passwort, Authenticator-App, Passkeys, Abmelden
   const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -1511,7 +1584,7 @@
     API.get("/api/auth/security").then(v => { integ.sec = v; paintSec(); }).catch(() => { integ.sec = null; paintSec(); });
   }
   function saveTtsSet(extra) {
-    const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice, talkModel: integ.tts.talkModel }, extra || {});
+    const body = Object.assign({ baseUrl: val("tBase"), model: val("tModel"), instructions: val("tInstr"), voice: integ.tts.voice }, extra || {});
     const key = val("tKey"); if (key) body.key = key;
     return API.put("/api/settings/tts", body).then(v => { integ.tts = v; paintInteg(); toast("Gespeichert"); });
   }
@@ -1547,7 +1620,6 @@
       API.post("/api/settings/ai/test", {}).then(r => toast(AI_NAME[r.provider] + " antwortet: " + r.text)).catch(e => toast(e.message));
       return true;
     }
-    if (t.dataset.ttsModel) { integ.tts.talkModel = t.dataset.ttsModel; saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.dataset.ttsVoice) { integ.tts.voice = t.dataset.ttsVoice; saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tsave")) { saveTtsSet().catch(e => toast(e.message)); return true; }
     if (t.hasAttribute("data-tclear")) { saveTtsSet({ clearKey: true }).catch(e => toast(e.message)); return true; }
@@ -1638,43 +1710,21 @@
       '<div class="field"><label>Modell</label><div class="radios">' + MODELS.map(x => '<button type="button" data-set="' + pre + 'model" data-val="' + x.v + '" aria-pressed="' + (c.model === x.v) + '"><span class="r"></span><span><b>' + esc(x.n) + '</b>' + (x.d ? '<small>' + esc(x.d) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
       '<div class="field"><label>Effort</label><div class="segw">' + EFFORTS.map(e => '<button type="button" data-set="' + pre + 'effort" data-val="' + e[0] + '" aria-pressed="' + (c.effort === e[0]) + '">' + esc(e[1]) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>';
   }
-  // Codex: Modelle und Effort-Stufen liefert der Server aus der Liste von Codex; null = noch nicht geladen
-  let codexList = null, codexLoading = null;
-  function loadCodexModels() {
-    return codexLoading || (codexLoading = (async () => {
-      try { codexList = await API.get("/api/codex/models"); } catch (_) { codexList = { models: [], model: null, effort: null }; }
-      const box = $("#codexCfg"); if (box) box.innerHTML = codexFields();
-    })());
-  }
-  function codexFields() {
-    const L = codexList;
-    if (!L) return '<div class="hint">Lade Modelle von Codex …</div>';
-    if (!L.models.length) return '<div class="hint">Codex hat noch keine Modellliste. Einmal Codex starten, dann stehen die Modelle hier. Bis dahin gilt die Vorgabe von Codex.</div>';
-    const m = L.models.find(x => x.slug === draft.cxModel) || L.models.find(x => x.slug === L.model) || L.models[0];
-    draft.cxModel = m.slug;
-    if (!m.efforts.includes(draft.cxEffort)) draft.cxEffort = m.efforts.includes(L.effort) ? L.effort : m.effort;
-    return '<div class="field"><label for="cxModel">Modell</label><select id="cxModel">' + L.models.map(x => '<option value="' + esc(x.slug) + '"' + (x.slug === m.slug ? " selected" : "") + '>' + esc(x.name) + (x.slug === L.model ? " (Vorgabe)" : "") + '</option>').join("") + '</select>' +
-        (m.desc ? '<div class="hint" data-noi18n>' + esc(m.desc) + '</div>' : "") + '</div>' +
-      (m.efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + m.efforts.map(e => '<button type="button" data-set="cx-effort" data-val="' + esc(e) + '" aria-pressed="' + (draft.cxEffort === e) + '">' + esc(EFF[e] || e) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
-  }
-  const codexName = slug => { const m = codexList && codexList.models.find(x => x.slug === slug); return m ? m.name : slug || "unbekannt"; };
-  // Laufender Codex-Agent: ein Tipp auf Modell oder Effort setzt die Sitzung mit "codex resume … -m … -c …" fort
-  async function openCodexCfg(a) {
-    if (!codexList) await loadCodexModels();
-    const L = codexList, busy = a.status === "working" || a.status === "blocked";
-    const cur = L.models.find(x => x.slug === a.model);
-    const list = L.models.length ? L.models : (a.model ? [{ slug: a.model, name: a.model, desc: "", efforts: [], effort: "" }] : []);
-    const efforts = cur ? cur.efforts : [];
+  // Laufender Agent ohne Claude (Codex, opencode): ein Tipp auf Modell oder Effort setzt die Sitzung mit den neuen Werten fort
+  async function openEngineCfg(a) {
+    await loadModels();
+    const busy = a.status === "working" || a.status === "blocked";
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Agent einstellen"><div class="grab"></div><h2>' + esc(a.project) + '</h2><div class="hint">' + esc(a.title) + '</div>' +
-      '<div class="field"><label>Modell</label><div class="radios">' + list.map(x => '<button type="button" data-set="model" data-val="' + esc(x.slug) + '" aria-pressed="' + (a.model === x.slug) + '"><span class="r"></span><span><b>' + esc(x.name) + '</b>' + (x.desc ? '<small data-noi18n>' + esc(x.desc) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
-      (efforts.length ? '<div class="field"><label>Effort</label><div class="segw">' + efforts.map(e => '<button type="button" data-set="effort" data-val="' + esc(e) + '" aria-pressed="' + (a.effort === e) + '">' + esc(EFF[e] || e) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "") +
+      pickFields("cfg", a.kind, { model: a.model, effort: a.effort }) +
       '<div class="hint">' + (busy ? "Der Agent arbeitet gerade. Änderungen gehen erst, wenn er fertig ist." : "Modell und Effort starten die Sitzung kurz neu, der Verlauf bleibt. Gilt nur für diesen Agent.") + '</div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-close-btn style="flex:1">Fertig</button></div></div></div>';
   }
+  // Modell wählbar: Claude immer, die anderen mit Sitzung (der Wechsel setzt sie fort)
+  const canCfg = a => isClaude(a) || ((a.kind === "codex" || a.kind === "opencode") && !!a.sessionId);
   function openCfg(id) {
     cfgAgent = id || state.agent;
     const a = byId(cfgAgent); if (!a) return;
-    if (a.kind === "codex") { openCodexCfg(a); return; }
+    if (!isClaude(a)) { if (canCfg(a)) openEngineCfg(a); return; }
     const c = { mode: a.mode || "default", model: modelKey(a.model), effort: a.effort || "high" };
     const busy = a.status === "working" || a.status === "blocked";
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Agent einstellen"><div class="grab"></div><h2>' + esc(a.project) + '</h2><div class="hint">' + esc(a.title) + '</div>' +
@@ -1682,7 +1732,10 @@
       '<div class="hint">' + (busy ? "Der Agent arbeitet gerade. Änderungen gehen erst, wenn er fertig ist." : "Modell und Effort starten die Sitzung kurz neu, der Verlauf bleibt. Gilt nur für diesen Agent.") + '</div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-close-btn style="flex:1">Fertig</button></div></div></div>';
   }
-  let projects = [], projRoot = "~/src";
+  let projects = [], projRoot = "~/src", newKind = null;
+  // Katalog geladen: offene Wähler neu zeichnen
+  mcHooks.push(() => { const b = $("#engCfg"); if (b && newKind && newKind !== "claude" && newKind !== "shell") b.innerHTML = pickFields("new", newKind, draft.eng[newKind]); });
+  mcHooks.push(() => { if (state.tab === "agent" || state.agent) renderMain(); });
   async function openSheet() {
     if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Space nur vorbelegen, wenn man gerade in einem steckt; sonst "ohne"
@@ -1700,10 +1753,11 @@
         '<div class="newspace" id="newSpaceBox"><input id="newSpaceName" placeholder="Name des neuen Space" autocomplete="off"></div></div>' +
       '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips() + '</div><div class="hint" id="kindHint">' + esc(kindHint(feat().kinds[0])) + '</div></div>' +
       '<div id="draftCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? "" : " hidden") + '>' + cfgFields(draft, "new-") + '</div>' +
-      '<div id="codexCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "codex" ? "" : " hidden") + '>' + codexFields() + '</div>' +
+      '<div id="engCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? " hidden" : "") + '>' + (feat().kinds[0] === "claude" ? "" : pickFields("new", feat().kinds[0], draft.eng[feat().kinds[0]])) + '</div>' +
       '<div class="field" id="firstMsg"><label for="nt">Erste Nachricht (optional)</label><textarea id="nt" rows="3" placeholder="Was soll der Agent tun?"></textarea></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-start style="flex:1">Starten</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
-    if (feat().kinds.includes("codex") && !codexList) loadCodexModels();
+    newKind = feat().kinds[0];
+    loadModels(true);
   }
   // Verbrauch: Zahlen kurz und deutsch ("241,7 Mio", "818k"), Kosten in US-Dollar wie in der API-Preisliste
   const de = (x, d) => x.toFixed(d).replace(".", ",");
@@ -2095,7 +2149,8 @@
     if (!before.trim()) { toast("Erst eine Nachricht eintippen"); return; }
     optBusy = key; renderMain();
     try {
-      const r = await API.post("/api/optimize", { prompt: before, model: optModel, cwd: a.cwd });
+      const op = optPick();
+      const r = await API.post("/api/optimize", { prompt: before, engine: op.engine, model: op.model, cwd: a.cwd });
       const el = $("#msg");
       if (state.agent === key && el && el.value === before) { el.value = r.prompt; autoGrow(el); }
       else if (state.agent === key && el) { toast("Text wurde inzwischen geändert, Vorschlag verworfen"); return; }
@@ -2158,10 +2213,23 @@
       if (x) setTimeout(() => maybeAskCloseSpace(x.ws), 1500);
     } catch (e) { toast(e.message); }
   }
-  async function claudeHere(id) {
-    toast("Starte Claude …");
+  // Agent in der Shell starten: bei einem eingerichteten Agent direkt, sonst erst fragen welcher.
+  // Modell und Effort wie zuletzt im Dialog "Neuer Agent" gewählt.
+  const hereKinds = () => feat().kinds.filter(k => KIND_NAME[k]);
+  const hereLabel = long => { const k = hereKinds(); const n = k.length === 1 ? KIND_NAME[k[0]] : "Agent"; return n + (long ? " hier starten" : " starten"); };
+  function agentHereAsk(id) {
+    const k = hereKinds();
+    if (k.length === 1) { agentHere(id, k[0]); return; }
+    confirmSheet("Welcher Agent?", "Startet ihn in dieser Shell, mit Modell und Effort wie zuletzt beim neuen Agent.", [
+      ...k.map((x, i) => ({ l: KIND_CHIP[x] || KIND_NAME[x], kind: i === 0 ? "primary" : undefined, act: () => agentHere(id, x) })), { l: "Abbrechen" }]);
+  }
+  async function agentHere(id, kind) {
+    toast("Starte " + (KIND_NAME[kind] || "Agent") + " …");
+    const body = { agent: kind };
+    if (kind === "claude") Object.assign(body, { mode: draft.mode, model: draft.model, effort: draft.effort });
+    if (kind !== "claude") { await loadModels(); const p = normPick(kind, draft.eng[kind]); Object.assign(body, { model: p.model, effort: p.effort }); }
     try {
-      await API.post("/api/shells/" + enc(id) + "/claude", { mode: draft.mode, model: draft.model, effort: draft.effort });
+      await API.post("/api/shells/" + enc(id) + "/agent", body);
       state.shell = null;
       setTimeout(() => { if (byId(id)) openAgent(id); else goBack(); }, 2000);
     } catch (e) { toast(e.message); }
@@ -2169,13 +2237,12 @@
   async function setCfg(id, k, v) {
     const a = byId(id); if (!a) return;
     toast(k === "mode" ? "Modus wird gesetzt …" : "Sitzung startet mit neuen Einstellungen …");
-    if (a.kind === "codex") {
-      // Beides mitschicken: "codex resume" ohne -m nähme sonst die Vorgabe aus config.toml statt des bisherigen Modells
-      const model = k === "model" ? v : a.model, m = codexList && codexList.models.find(x => x.slug === model);
-      const effort = k === "effort" ? v : (a.effort && (!m || m.efforts.includes(a.effort)) ? a.effort : undefined);
+    if (!isClaude(a)) {
+      // Beides mitschicken: Fortsetzen ohne Modell nähme sonst die Vorgabe des Agents statt des bisherigen Modells
+      const p = normPick(a.kind, { model: k === "model" ? v : a.model, effort: k === "effort" ? v : a.effort });
       try {
-        await API.post("/api/agents/" + enc(id) + "/config", { model: model || undefined, effort });
-        toast(k === "model" ? "Modell: " + codexName(v) : "Effort: " + (EFF[v] || v));
+        await API.post("/api/agents/" + enc(id) + "/config", { model: p.model, effort: p.effort });
+        toast(k === "model" ? "Modell: " + engModelName(a.kind, v) : "Effort: " + (EFF[v] || v));
       } catch (e) { toast(e.message); }
       return;
     }
@@ -2192,7 +2259,8 @@
     if (np && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(np)) { toast("Projektname: nur Buchstaben, Ziffern, Punkt, - und _"); return; }
     if (np && projects.includes(np)) { toast("Projekt „" + np + "“ gibt es schon"); return; }
     const body = { agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
-    if (kind === "codex" && codexList && codexList.models.length) { body.codexModel = draft.cxModel; body.codexEffort = draft.cxEffort; }
+    // Modell und Effort gehören zum gewählten Agent: bei Claude die Claude-Wahl samt Modus, sonst die der Engine
+    if (kind !== "claude" && kind !== "shell") { const p = normPick(kind, draft.eng[kind]); draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
     if (wsv === "new") {
       body.newSpace = $("#newSpaceName").value.trim();
       if (!body.newSpace) { toast("Name für den neuen Space fehlt"); return; }
@@ -2337,7 +2405,7 @@
       if (on) autoRead[k] = 1; else delete autoRead[k];
       store.set("autoRead", autoRead); t.setAttribute("aria-pressed", String(on));
       // iOS gibt die Sprachausgabe erst nach einem Tippen frei: gleich hier etwas sagen
-      if (on) speak("Vorlesen an. Ich lese die Antworten von " + a.project + " vor, sobald Claude fertig ist.", "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
+      if (on) speak("Vorlesen an. Ich lese die Antworten von " + a.project + " vor, sobald " + kindName(a) + " fertig ist.", "hint"); else { stopSpeak(); toast("Vorlesen aus"); }
       return;
     }
     if (t.dataset.diffmode) { store.set("diffMode", t.dataset.diffmode); renderMain(); return; }
@@ -2410,7 +2478,7 @@
     if (t.dataset.agent) { openAgent(t.dataset.agent); return; }
     if (t.dataset.filter) { state.filter = state.filter === t.dataset.filter ? null : t.dataset.filter; renderList(); return; }
     if (t.dataset.shell) { openShell(t.dataset.shell); return; }
-    if (t.dataset.claudeHere) { claudeHere(t.dataset.claudeHere); return; }
+    if (t.dataset.agentHere) { agentHereAsk(t.dataset.agentHere); return; }
     if (t.dataset.closeShell) { closeShell(t.dataset.closeShell); return; }
     if (t.dataset.closeSpace) {
       const w = t.dataset.closeSpace, na = S.agents.filter(a => a.ws === w).length, ns = S.shells.filter(x => x.ws === w).length;
@@ -2423,9 +2491,9 @@
       const a = byId(state.agent); if (!a) return;
       confirmSheet(a.project, a.title, [
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
-        ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : a.kind === "codex" && a.sessionId ? [{ l: "Modell, Effort", act: () => openCfg(a.id) }] : []),
+        ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : canCfg(a) ? [{ l: "Modell, Effort", act: () => openCfg(a.id) }] : []),
         ...(RESUMABLE(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
-        ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : a.kind === "codex" ? " Modell und Effort bleiben." : ""), [
+        ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : " Modell und Effort bleiben."), [
           ...(a.sessionId ? [{ l: "Neu starten und Sitzung fortsetzen", kind: "primary", act: () => restartAgent(a.id, false) }] : []),
           { l: "Neu starten mit neuer Sitzung", kind: a.sessionId ? undefined : "primary", act: () => restartAgent(a.id, true) },
           { l: "Abbrechen" }]) }] : []),
@@ -2438,10 +2506,19 @@
       return;
     }
     if (t.hasAttribute("data-cfg")) { openCfg(); return; }
+    if (t.dataset.pick === "new") {
+      // Anderes Modell: bisheriger Effort bleibt, wenn das neue Modell ihn kennt, sonst dessen Vorgabe
+      const e = t.dataset.eng; draft.eng[e] = normPick(e, Object.assign(normPick(e, draft.eng[e]), { [t.dataset.k]: t.dataset.val }));
+      $("#engCfg").innerHTML = pickFields("new", e, draft.eng[e]); return;
+    }
+    if (t.dataset.pick === "cfg") {
+      const a = byId(cfgAgent);
+      if (a && (a.status === "working" || a.status === "blocked")) { toast("Der Agent arbeitet gerade"); return; }
+      closeSheet(); setCfg(cfgAgent, t.dataset.k, t.dataset.val); return;
+    }
     if (t.dataset.set) {
       const k = t.dataset.set, v = t.dataset.val;
       if (k.startsWith("new-")) { draft[k.slice(4)] = v; $("#draftCfg").innerHTML = cfgFields(draft, "new-"); return; }
-      if (k === "cx-effort") { draft.cxEffort = v; $("#codexCfg").innerHTML = codexFields(); return; }
       const a = byId(cfgAgent);
       if (a && (a.status === "working" || a.status === "blocked")) { toast("Der Agent arbeitet gerade"); return; }
       closeSheet(); setCfg(cfgAgent, k, v); return;
@@ -2608,7 +2685,9 @@
       t.parentElement.querySelectorAll("[data-chip]").forEach(c => c.setAttribute("aria-pressed", c === t));
       if (t.dataset.kind) {
         const k = t.dataset.kind;
-        $("#draftCfg").hidden = k !== "claude"; $("#codexCfg").hidden = k !== "codex"; $("#firstMsg").hidden = k === "shell";
+        newKind = k;
+        $("#draftCfg").hidden = k !== "claude"; $("#engCfg").hidden = k === "claude" || k === "shell"; $("#firstMsg").hidden = k === "shell";
+        if (!$("#engCfg").hidden) $("#engCfg").innerHTML = pickFields("new", k, draft.eng[k]);
         $("#kindHint").textContent = kindHint(k);
       }
       return;
@@ -2719,7 +2798,7 @@
     try { shared = await API.get("/api/share/" + encodeURIComponent(id)); } catch (e) { toast(e.message); return; }
     for (let i = 0; i < 80 && !loaded; i++) await new Promise(r => setTimeout(r, 100));
     const n = shared.files.length, what = [shared.text || shared.url ? "Text" : "", n ? n + (n === 1 ? " Anhang" : " Anhänge") : ""].filter(Boolean).join(" und ") || "Inhalt";
-    const list = S.agents.filter(isClaude);
+    const list = S.agents;
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Teilen"><div class="grab"></div><h2>An welchen Agent?</h2><div class="hint">' + esc(what) + ' landet im Eingabefeld, du kannst vor dem Senden noch etwas dazuschreiben.</div>' +
       '<div class="sharelist">' + (list.length ? list.map(a => '<button type="button" class="sharepick" data-share-to="' + esc(a.id) + '"><span class="dot ' + shown(a) + '"></span><b>' + esc(a.project) + '</b><small>' + esc(a.title || "") + '</small></button>').join("") : '<div class="hint">Gerade läuft kein Claude-Agent. Starte erst einen, dann noch einmal teilen.</div>') + '</div>' +
       '<div class="btnrow"><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
@@ -2848,7 +2927,10 @@
   loadBrief();
   loadShare();
   // Für jobs.js und talk.js: was sie von der App brauchen
-  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  // Name und Abo der Hintergrund-KI (Aufträge, Live-Gespräch): Claude, Codex oder eigene API
+  const aiName = () => ({ claude: "Claude", codex: "Codex" })[aiProv()] || "die KI";
+  const aiPlan = () => ({ claude: "dein Claude-Abo", codex: "dein ChatGPT-Abo", opencode: "deine lokale KI", openai: "deine eigene API" })[aiProv()] || "deine Hintergrund-KI";
+  window.HerdrUI = { API, esc, features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
@@ -2868,8 +2950,8 @@
   document.addEventListener("toggle", e => { const d = e.target; if (d && d.dataset && d.dataset.tipx) tipOpen[d.dataset.tipx] = d.open; }, true);
   document.addEventListener("change", e => {
     if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
-    if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { optModel = e.target.value; store.set("optModel", optModel); return; }
-    if (e.target.id === "cxModel") { draft.cxModel = e.target.value; $("#codexCfg").innerHTML = codexFields(); return; }
+    if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { store.set("opt", splitPick(e.target.value)); return; }
+    if (e.target && e.target.matches && e.target.matches("[data-talkpick]")) { const p = splitPick(e.target.value); integ.tts.talkEngine = p.engine; integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [p.engine]: p.model }); saveTtsSet({ talkEngine: p.engine, talkModels: { [p.engine]: p.model } }).catch(err => toast(err.message)); return; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }
   });

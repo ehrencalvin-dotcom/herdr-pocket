@@ -186,7 +186,8 @@ export function readOpencode(sessionId: string, cwd = "", path?: string): Sessio
     for (const m of msgs) {
       const md = J(m.data);
       info.last = Math.max(info.last, Number(md.time?.completed || md.time?.created || m.time_created) || 0);
-      if (md.role === "assistant" && md.modelID) info.model = md.modelID;
+      // Wie im Modellkatalog (models.ts) und bei "opencode -m": anbieter/modell
+      if (md.role === "assistant" && md.modelID) info.model = md.providerID ? md.providerID + "/" + md.modelID : md.modelID;
       for (const p of byMsg.get(m.id) || []) {
         if (p.type === "text" && !p.synthetic && !p.ignored) {
           if (md.role === "user") { const t = String(p.text || "").trim(); if (t) feed.push({ t: "user", v: t }); }

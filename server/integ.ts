@@ -75,9 +75,14 @@ export const TTS_DEFAULT = {
   baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "marin",
   instructions: "Sprich natürlich, warm und zügig, wie in einem lockeren Gespräch auf Deutsch.",
   talkModel: "sonnet",
+  // Modell fürs Gespräch je Hintergrund-KI (claude, codex, opencode); talkModel bleibt für Claude (ältere Einstellungen)
+  talkModels: {} as Record<string, string>,
+  // KI fürs Gespräch: "" = die Hintergrund-KI, sonst claude, codex, opencode oder openai (eigene API)
+  talkEngine: "",
 };
 export type Tts = typeof TTS_DEFAULT;
-export const TALK_MODELS = ["haiku", "sonnet", "opus"];
+export const TALK_MODELS = ["haiku", "sonnet", "opus", "fable"];
+const TALK_ENGINES = ["claude", "codex", "opencode", "openai"];
 const ttsCfg = (dir: string): Tts => ({ ...TTS_DEFAULT, ...readJson<Partial<Tts>>("tts.json", {}, dir) });
 
 export function ttsOf(dir: string): (Tts & { key: string }) | null {
@@ -88,7 +93,12 @@ export function ttsView(dir: string) {
   const key = readKey(join(dir, "tts.key"));
   return { ...ttsCfg(dir), keyHint: key ? keyHint(key) : null };
 }
-export function talkModel(dir: string) { return ttsCfg(dir).talkModel; }
+// Gewähltes Gesprächsmodell der Engine; leer = Vorgabe aus dem Katalog
+export function talkEngine(dir: string): string { return ttsCfg(dir).talkEngine || ""; }
+export function talkModel(dir: string, engine = "claude"): string {
+  const c = ttsCfg(dir);
+  return (c.talkModels || {})[engine] || (engine === "claude" ? c.talkModel : "");
+}
 export function saveTts(dir: string, b: Record<string, unknown>) {
   const cur = ttsCfg(dir);
   const baseUrl = String(b.baseUrl ?? cur.baseUrl).trim().replace(/\/+$/, "");
@@ -97,9 +107,25 @@ export function saveTts(dir: string, b: Record<string, unknown>) {
   if (!model || /\s/.test(model) || model.length > 100) throw new IntegError("Modell fehlt oder ist ungültig");
   if (!voice || /\s/.test(voice) || voice.length > 60) throw new IntegError("Stimme fehlt oder ist ungültig");
   const instructions = String(b.instructions ?? cur.instructions).trim().slice(0, 1000);
-  const tm = String(b.talkModel ?? cur.talkModel);
-  if (!TALK_MODELS.includes(tm)) throw new IntegError("Unbekanntes Modell für das Gespräch");
-  writeJson("tts.json", { baseUrl, model, voice, instructions, talkModel: tm }, dir);
+  // talkModels: Teilangaben je Engine (main.ts prüft sie vorher gegen den Katalog), hier nur die Form.
+  // talkModel: ältere Schreibweise für Claude; talkModels.claude geht vor.
+  const tms: Record<string, string> = { ...(cur.talkModels || {}) };
+  if (b.talkModel !== undefined) {
+    const tm = String(b.talkModel);
+    if (!TALK_MODELS.includes(tm)) throw new IntegError("Unbekanntes Modell für das Gespräch");
+    tms.claude = tm;
+  }
+  const inTm = b.talkModels && typeof b.talkModels === "object" ? b.talkModels as Record<string, unknown> : {};
+  for (const [e, v] of Object.entries(inTm)) {
+    if (!TALK_ENGINES.includes(e)) throw new IntegError("Unbekannte KI für das Gespräch");
+    const m = String(v ?? "").trim();
+    if (m && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/.test(m)) throw new IntegError("Unbekanntes Modell für das Gespräch");
+    if (m) tms[e] = m; else delete tms[e];
+  }
+  const talkModel = tms.claude && TALK_MODELS.includes(tms.claude) ? tms.claude : cur.talkModel;
+  const talkEngine = String(b.talkEngine ?? cur.talkEngine ?? "");
+  if (talkEngine && !TALK_ENGINES.includes(talkEngine)) throw new IntegError("Unbekannte KI für das Gespräch");
+  writeJson("tts.json", { baseUrl, model, voice, instructions, talkModel, talkModels: tms, talkEngine }, dir);
   const key = String(b.key ?? "").trim();
   if (b.clearKey) clearKey(dir, "tts"); else if (key) saveKey(dir, "tts", key);
 }

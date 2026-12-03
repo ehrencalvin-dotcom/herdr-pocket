@@ -87,3 +87,20 @@ test("toolPath: ~/.local/bin und die neueste nvm-Node-Version vor dem Pfad des D
   expect(p).toBe("/home/alex/.local/bin:/home/alex/.nvm/versions/node/v22.23.3/bin:/usr/bin:/bin");
   expect(toolPath("/home/alex", "/usr/bin", [])).toBe("/home/alex/.local/bin:/usr/bin");
 });
+
+test("browserStatus je Agent: Codex per codex mcp get --json, opencode aus opencode.json, Claude nicht gefragt", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("fs");
+  const { join } = await import("path");
+  const home = mkdtempSync(join((await import("os")).tmpdir(), "bctl-"));
+  mkdirSync(join(home, ".config/opencode"), { recursive: true });
+  writeFileSync(join(home, ".config/opencode/opencode.json"), JSON.stringify({ mcp: { browser: { type: "local", command: ["npx", "-y", "@playwright/mcp@0.0.80", "--cdp-endpoint", "http://127.0.0.1:9222"] } } }));
+  const CX = JSON.stringify({ name: "browser", enabled: true, transport: { type: "stdio", command: "npx", args: ["-y", "@playwright/mcp@0.0.84", "--cdp-endpoint", "http://127.0.0.1:9222", "--output-dir", "/x"] } });
+  const { run, calls } = fakeRun({ "docker inspect": { out: "running 2026-11-23T03:00:40.48Z\n" }, "codex mcp get browser --json": { out: CX } });
+  const s = await browserStatus(run, (async () => { throw new Error("aus"); }) as any, ["codex", "opencode"], home);
+  expect(s.mcps).toEqual([
+    { kind: "codex", mcp: { connected: false, status: "eingetragen", version: "0.0.84", cdp: "http://127.0.0.1:9222", outputDir: "/x" } },
+    { kind: "opencode", mcp: { connected: false, status: "eingetragen", version: "0.0.80", cdp: "http://127.0.0.1:9222", outputDir: null } },
+  ]);
+  expect(s.mcp!.version).toBe("0.0.84");
+  expect(calls.some(c => c[0] === "claude")).toBe(false);
+});

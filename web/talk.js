@@ -3,6 +3,11 @@
 // Reinreden unterbricht die Antwort. Aufträge, die Claude an den Agent gibt, erscheinen im Verlauf.
 (function () {
   const U = () => window.HerdrUI;
+  // Wer im Gespräch antwortet: die Hintergrund-KI (Claude, Codex oder eigene API)
+  // Name der KI, die das Gespräch führt (vom Server gemeldet), sonst die Hintergrund-KI
+  const WHO = { claude: "Claude", codex: "Codex", opencode: "Lokale KI", openai: "KI" };
+  let talkWho = "";
+  const aiWho = () => { if (WHO[talkWho]) return WHO[talkWho]; const n = U().aiName ? U().aiName() : "KI"; return n === "die KI" ? "KI" : n; };
   const $ = s => document.querySelector(s);
   const enc = encodeURIComponent;
   let T = null;
@@ -90,7 +95,7 @@
   function log(who, text, cls) {
     const el = $(".talk .tlog"); if (!el) return null;
     const d = document.createElement("div"); d.className = "tline " + (cls || who);
-    d.innerHTML = (who === "you" ? "<b>Du</b> " : who === "ai" ? "<b>Claude</b> " : "") + U().esc(text);
+    d.innerHTML = (who === "you" ? "<b>Du</b> " : who === "ai" ? "<b>" + U().esc(aiWho()) + "</b> " : "") + U().esc(text);
     el.appendChild(d); el.scrollTop = el.scrollHeight;
     return d;
   }
@@ -238,6 +243,7 @@
     try {
       const r = await fetch("/api/talk/" + enc(t.agent), { method: "POST", headers: { "X-Herdr-App": "1", "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin", signal: ctl.signal });
       if (!r.ok || !r.body) { const d = await r.json().catch(() => ({})); throw new Error(d.error || "Fehler " + r.status); }
+      talkWho = r.headers.get("x-herdr-talk-engine") || "";
       const rd = r.body.getReader(), dec = new TextDecoder(); let rest = "";
       while (true) {
         const { done, value } = await rd.read(); if (done) break;
@@ -249,7 +255,7 @@
           if (e.t === "delta") {
             full += e.v; buf += e.v;
             if (!line) { line = log("ai", ""); t.cur = line; }
-            line.innerHTML = "<b>Claude</b> " + U().esc(full);
+            line.innerHTML = "<b>" + U().esc(aiWho()) + "</b> " + U().esc(full);
             const [ss, b] = takeSentences(buf, false); buf = b;
             for (const s of ss) { t.speaker.say(s); setState("speaking"); }
             t.spoken = full;
