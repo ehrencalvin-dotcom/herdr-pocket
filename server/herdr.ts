@@ -19,6 +19,7 @@ export function call<T = any>(method: string, params: object, opts: { socket?: s
   const id = `app:${++seq}`;
   return new Promise<T>((resolve, reject) => {
     let buf = "";
+    const dec = new TextDecoder();   // stream: Zeichen über Chunk-Grenzen bleiben ganz
     let done = false;
     let sock: any = null;
     const finish = (err: HerdrError | null, value?: any) => {
@@ -34,7 +35,7 @@ export function call<T = any>(method: string, params: object, opts: { socket?: s
       socket: {
         open(s) { sock = s; s.write(JSON.stringify({ id, method, params }) + "\n"); },
         data(_s, chunk) {
-          buf += chunk.toString();
+          buf += dec.decode(chunk, { stream: true });
           const nl = buf.indexOf("\n");
           if (nl < 0) return;
           let msg: any;
