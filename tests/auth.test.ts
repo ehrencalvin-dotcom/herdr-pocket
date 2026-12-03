@@ -6,7 +6,7 @@ const AUD = "a".repeat(64);
 const ISS = "https://myteam.cloudflareaccess.com";
 const { publicKey, privateKey } = await generateKeyPair("RS256");
 const jwk = { ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256" };
-const verify = makeVerifier({ jwks: createLocalJWKSet({ keys: [jwk] }), aud: AUD, iss: ISS, email: "me@example.com" });
+const verify = makeVerifier({ jwks: createLocalJWKSet({ keys: [jwk] }), aud: AUD, iss: ISS, emails: ["me@example.com", "partner@example.com"] });
 
 const token = (claims: any = {}, exp = "5m") =>
   new SignJWT({ email: "me@example.com", ...claims }).setProtectedHeader({ alg: "RS256", kid: "k1" })
@@ -21,6 +21,12 @@ test("falsche AUD wird abgelehnt", async () => {
 });
 test("abgelaufenes Token wird abgelehnt", async () => {
   expect(await verify(req(await token({}, "-1m")))).toBeNull();
+});
+test("zweite erlaubte E-Mail wird angenommen", async () => {
+  expect(await verify(req(await token({ email: "Partner@Example.com" })))).toEqual({ email: "partner@example.com" });
+});
+test("Token ohne E-Mail wird abgelehnt", async () => {
+  expect(await verify(req(await token({ email: "" })))).toBeNull();
 });
 test("fremde E-Mail wird abgelehnt", async () => {
   expect(await verify(req(await token({ email: "x@example.com" })))).toBeNull();

@@ -12,7 +12,7 @@ Environment=HOST=127.0.0.1
 Environment=PORT=7683
 # Public address of the app, used for CSRF and WebSocket origin checks
 Environment=HERDR_APP_ORIGIN=https://herdr.example.com
-# Cloudflare Access: team domain, application AUD tag and the one email allowed in
+# Cloudflare Access: team domain, application AUD tag and the email(s) allowed in (several separated by commas)
 Environment=CF_ACCESS_TEAM_DOMAIN=myteam.cloudflareaccess.com
 Environment=CF_ACCESS_AUD_FILE=%h/.config/herdr-app/cf-access-aud
 Environment=HERDR_APP_EMAIL=me@example.com

@@ -64,7 +64,7 @@ Die App kann in die Terminals tippen und startet ohne Anmeldung nicht.
 
 | Variante | Einstellungen | Braucht |
 |---|---|---|
-| A. Cloudflare Tunnel und Access (empfohlen für Zugriff von unterwegs) | `HERDR_APP_ORIGIN`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` oder `CF_ACCESS_AUD_FILE`, `HERDR_APP_EMAIL` | Cloudflare-Konto mit Domain, Zero Trust Team, Tunnel (`cloudflared`), Access-App mit genau einer erlaubten Mail |
+| A. Cloudflare Tunnel und Access (empfohlen für Zugriff von unterwegs) | `HERDR_APP_ORIGIN`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` oder `CF_ACCESS_AUD_FILE`, `HERDR_APP_EMAIL` | Cloudflare-Konto mit Domain, Zero Trust Team, Tunnel (`cloudflared`), Access-App, die nur die erlaubten Mails zulässt (eine oder mehrere, in `HERDR_APP_EMAIL` mit Komma) |
 | B. Nur im eigenen Netz oder VPN (Tailscale, WireGuard) | `HERDR_APP_AUTH=none`, `HERDR_APP_ORIGIN` (die Adresse, die im Browser steht) | vertrauenswürdiges Netz, `HOST` nur auf die VPN-Adresse |
 | C. Nur lokal zum Ausprobieren | `HERDR_APP_DEV=1`, `HOST=127.0.0.1` | nichts |
 
