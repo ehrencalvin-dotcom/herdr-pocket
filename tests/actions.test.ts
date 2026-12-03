@@ -189,6 +189,21 @@ test("startAgent mit Codex: herdr-Art codex, keine Claude-Optionen", async () =>
   expect(s.p.args).toEqual([]);
 });
 
+test("startAgent mit Codex, Modell und Effort: -m und model_reasoning_effort", async () => {
+  const { calls, fn } = startFake();
+  await new Actions(fn as any, () => snap("idle"), 0).startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "codex", model: "gpt-6.2-sol", effort: "xhigh", mode: "auto" } as any);
+  const s = calls.find(c => c.m === "agent.start")!;
+  expect(s.p.kind).toBe("codex");
+  expect(s.p.args).toEqual(["-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="xhigh"']);
+});
+
+test("startAgent mit Codex und unsauberem Modellnamen: 400, nichts gestartet", async () => {
+  const { calls, fn } = startFake();
+  const e: any = await new Actions(fn as any, () => snap("idle"), 0).startAgent({ ws: "w1", cwd: "/x", agent: "codex", model: "--dangerously-bypass" } as any).catch(e => e);
+  expect(e.status).toBe(400);
+  expect(calls.length).toBe(0);
+});
+
 test("startAgent mit lokaler KI: herdr-Art opencode", async () => {
   const { calls, fn } = startFake();
   await new Actions(fn as any, () => snap("idle"), 0).startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "opencode" } as any);
@@ -417,4 +432,41 @@ test("restartAgent: lässt sich Claude gar nicht beenden, gibt es einen Fehler u
   expect(e).toBeInstanceOf(ActionError);
   expect(e.status).toBe(504);
   expect(calls.some(c => c.m === "agent.start")).toBe(false);
+});
+
+// Codex: Modell und Effort im laufenden Agent wechseln heißt beenden und "codex resume <sitzung> -m … -c …"
+const codexSnap = (status: string): Snapshot => ({ ...snap(status), agents: snap(status).agents.map(a => ({ ...a, kind: "codex" })) });
+function codexExitFake() {
+  let alive = true;
+  return fake(() => idle, {
+    "pane.get": () => ({ pane: { agent: alive ? "codex" : null } }),
+    "agent.prompt": (p: any) => { if (p.text === "/exit") alive = false; return {}; },
+    "pane.send_input": (p: any) => { if (String(p.text).includes("/exit")) alive = false; return {}; },
+    "pane.send_keys": () => ({}),
+  });
+}
+
+test("setConfig bei Codex: beendet und setzt die Sitzung mit neuem Modell und Effort fort", async () => {
+  const { calls, fn } = codexExitFake();
+  await new Actions(fn as any, () => codexSnap("idle"), 0).setConfig("w1:p1", { model: "gpt-6.2-sol", effort: "high" });
+  const start = calls.find(c => c.m === "agent.start")!;
+  expect(start.p.kind).toBe("codex");
+  expect(start.p.args).toEqual(["resume", "sid-1", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"']);
+});
+
+test("setConfig bei Codex: Modus gibt es nicht, unsauberes Modell auch nicht", async () => {
+  const { calls, fn } = codexExitFake();
+  const a = new Actions(fn as any, () => codexSnap("idle"), 0);
+  expect((await a.setConfig("w1:p1", { mode: "plan" }).catch(e => e)).status).toBe(400);
+  expect((await a.setConfig("w1:p1", { model: "-c x" }).catch(e => e)).status).toBe(400);
+  expect(calls.some(c => c.m === "agent.start")).toBe(false);
+});
+
+test("restartAgent und resume bei Codex behalten Modell und Effort", async () => {
+  const r = codexExitFake();
+  await new Actions(r.fn as any, () => codexSnap("idle"), 0, () => 1).restartAgent("w1:p1", { model: "gpt-6-luna", effort: "low" });
+  expect(r.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["resume", "sid-1", "-m", "gpt-6-luna", "-c", 'model_reasoning_effort="low"']);
+  const w = startFake();
+  await new Actions(w.fn as any, () => snap("idle"), 0).resume({ cwd: "/x", sessionId: "sid-9", kind: "codex", pane: "w1:p3", ws: "w1" }, { model: "gpt-6-luna", effort: "medium" });
+  expect(w.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["resume", "sid-9", "-m", "gpt-6-luna", "-c", 'model_reasoning_effort="medium"']);
 });

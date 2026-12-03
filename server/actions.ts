@@ -4,6 +4,7 @@ import { call as herdrCall, HerdrError } from "./herdr.ts";
 import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, markOpencodeCursor, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
 import { readFileSync, readdirSync } from "fs";
+import { codexArgs, checkCodex } from "./codexmodels.ts";
 
 type CallFn = (method: string, params: object, opts?: object) => Promise<any>;
 export type KillFn = (pane: string, signal: "SIGTERM" | "SIGKILL") => number;
@@ -225,6 +226,7 @@ export class Actions {
 
   async setConfig(pane: string, cfg: Cfg) {
     const a = this.agent(pane);
+    if (a.kind === "codex") return this.setCodexConfig(a, cfg);
     if (a.kind && a.kind !== "claude") throw new ActionError(400, "Modus, Modell und Effort gibt es nur bei Claude");
     if (a.status === "working" || a.status === "blocked") throw new ActionError(409, "Geht nur, wenn der Agent nicht arbeitet");
     if (cfg.model && !MODELS.has(cfg.model)) throw new ActionError(400, "Unbekanntes Modell");
@@ -247,6 +249,20 @@ export class Actions {
         }
         if (footerMode(await this.screen(pane)) !== cfg.mode) throw new ActionError(500, "Modus ließ sich nicht setzen");
       }
+    })());
+  }
+
+  // Codex: Modell und Effort wechseln heißt beenden und "codex resume <sitzung> -m … -c model_reasoning_effort=…".
+  // /model in Codex würde die Vorgabe in config.toml für alle künftigen Sitzungen ändern.
+  private setCodexConfig(a: { id: string; cwd: string; sessionId?: string | null; status: string }, cfg: { mode?: string; model?: string; effort?: string }) {
+    if (cfg.mode) throw new ActionError(400, "Einen Modus gibt es bei Codex nicht");
+    if (!cfg.model && !cfg.effort) throw new ActionError(400, "Modell oder Effort fehlt");
+    const bad = checkCodex([], cfg.model, cfg.effort); if (bad) throw new ActionError(400, bad);
+    if (a.status === "working" || a.status === "blocked") throw new ActionError(409, "Geht nur, wenn der Agent nicht arbeitet");
+    if (!a.sessionId) throw new ActionError(409, "Sitzung unbekannt");
+    return this.wrap((async () => {
+      await this.exitAgent(a.id);
+      await this.startIn(a.id, a.cwd, [...Actions.resumeArgs("codex", a.sessionId!), ...codexArgs(cfg)], "codex");
     })());
   }
 
@@ -291,12 +307,14 @@ export class Actions {
     throw new ActionError(504, "Agent hat sich nicht beendet");
   }
 
-  // agent: claude (Standard), codex (ChatGPT-Abo) oder opencode (lokale KI über LiteLLM). Modus, Modell, Effort nur bei claude.
+  // agent: claude (Standard), codex (ChatGPT-Abo) oder opencode (lokale KI über LiteLLM). Modus nur bei claude,
+  // Modell und Effort bei claude und codex (bei codex frei aus der Liste von Codex, hier nur das Format geprüft).
   async startAgent(o: { ws?: string; newSpace?: string; cwd: string; mode?: Mode; model?: string; effort?: string; prompt?: string; shell?: boolean; agent?: string }): Promise<string> {
     if (!o.cwd) throw new ActionError(400, "Projektordner fehlt");
     const kind = o.agent || "claude";
     if (!o.shell && !AGENT_KINDS.has(kind)) throw new ActionError(400, "Unbekannter Agent");
     if (!o.shell && kind === "claude" && (!MODELS.has(o.model!) || !EFFORTS.has(o.effort!) || !MODES.includes(o.mode!))) throw new ActionError(400, "Ungültige Einstellungen");
+    if (!o.shell && kind === "codex" && checkCodex([], o.model, o.effort)) throw new ActionError(400, "Ungültige Einstellungen");
     return this.wrap((async () => {
       let ws = o.ws;
       let tabId: string | undefined;
@@ -312,7 +330,7 @@ export class Actions {
       const pane = panes.panes.find((p: any) => p.tab_id === tabId)?.pane_id;
       if (!pane) throw new ActionError(500, "Neues Fenster nicht gefunden");
       if (o.shell) return pane;
-      await this.startIn(pane, o.cwd, kind === "claude" ? this.args(o) : [], kind);
+      await this.startIn(pane, o.cwd, kind === "claude" ? this.args(o) : kind === "codex" ? codexArgs(o) : [], kind);
       if (o.prompt?.trim()) {
         for (let i = 0; i < 40; i++) {
           await this.sleep(500);
@@ -343,7 +361,7 @@ export class Actions {
     if (!info.sessionId) throw new ActionError(409, "Sitzung unbekannt");
     const model = [...MODELS].find(m => cfg.model && (cfg.model === m || cfg.model.includes("-" + m)));
     const kind = info.kind || "claude";
-    const args = [...Actions.resumeArgs(kind, info.sessionId), ...(kind !== "claude" ? [] : this.args({
+    const args = [...Actions.resumeArgs(kind, info.sessionId), ...(kind === "codex" ? codexArgs({ model: cfg.model ?? undefined, effort: cfg.effort ?? undefined }) : kind !== "claude" ? [] : this.args({
       mode: MODES.includes(cfg.mode as Mode) ? cfg.mode as Mode : undefined, model, effort: cfg.effort && EFFORTS.has(cfg.effort) ? cfg.effort : undefined,
     }))];
     if (info.pane) return this.wrap(this.startIn(info.pane, info.cwd, args, kind).then(() => info.pane!));
@@ -377,7 +395,7 @@ export class Actions {
       const model = [...MODELS].find(m => cfg.model && (cfg.model === m || cfg.model.includes("-" + m)));
       const effort = cfg.effort && EFFORTS.has(cfg.effort) ? cfg.effort : undefined;
       await this.stopHard(pane, a.status === "idle" || a.status === "done");
-      const args = kind === "claude" ? this.args({ mode, model, effort }) : [];
+      const args = kind === "claude" ? this.args({ mode, model, effort }) : kind === "codex" ? codexArgs({ model: cfg.model ?? undefined, effort: cfg.effort ?? undefined }) : [];
       await this.startIn(pane, a.cwd, fresh ? args : [...Actions.resumeArgs(kind, a.sessionId!), ...args], kind);
       return pane;
     })());

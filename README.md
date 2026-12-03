@@ -34,8 +34,8 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 - "Done" turns into "ready" once you open the chat, and this is stored on the server, so it counts on every device
 - Pin agents to the top with the pin on each card or from the agent menu (stored on the server, works for sleeping agents too)
 - Idle agents go to sleep to save RAM (each Claude process holds about 300 MB): after a configurable time without a message (default 12 hours, or never) Claude is ended and the agent stays in the list as a dashed, greyed out card in its usual place. Tapping it resumes the session with `claude --resume` and the same model, effort and mode, in its old space. Pinned, working and waiting agents are never touched; you can also put an agent to sleep by hand from its menu
-- Start new agents: Claude Code, Codex or a local model via opencode, in an existing or new project and space
-- Change mode, model and effort per Claude session; end agents, close shells and spaces with undo
+- Start new agents: Claude Code, Codex or a local model via opencode, in an existing or new project and space; pick model and effort for Claude and for Codex (Codex models come from its own model list)
+- Change mode, model and effort per Claude session, model and effort per Codex session; end agents, close shells and spaces with undo
 
 **Approvals, questions and everything else that pops up in the terminal**
 - Allow or deny Claude Code permission prompts straight from the list

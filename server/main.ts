@@ -13,6 +13,7 @@ import { PromptQueue } from "./queue.ts";
 import { Activity, LABEL } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
 import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback, codexUsage } from "./agentlogs.ts";
+import { codexModels, checkCodex } from "./codexmodels.ts";
 import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
@@ -638,6 +639,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
     if ((b.model || b.effort) && !(await session(a))) return fail(409, "Modell und Effort gehen erst, wenn die Sitzung eine Nachricht hat");
+    if (a.kind === "codex") { const bad = checkCodex(codexModels().models, b.model ? String(b.model) : undefined, b.effort ? String(b.effort) : undefined); if (bad) return fail(400, bad); }
     await actions.setConfig(a.id, { mode: b.mode, model: b.model, effort: b.effort });
     if (a.sessionId && (b.model || b.effort)) cfgSet.set(a.sessionId, { model: b.model || null, effort: b.effort || null, at: Date.now() });
     sessions.delete(a.id); scheduleState(); return json({ ok: true });
@@ -998,6 +1000,8 @@ async function route(req: Request, url: URL): Promise<Response> {
     const ext = extname(f).slice(1).toLowerCase().replace("jpg", "jpeg");
     return new Response(Bun.file(f), { headers: { "content-type": "image/" + ext, "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
   }
+  // Modelle und Effort-Stufen von Codex (aus dem Cache, den Codex selbst pflegt) für den Dialog "Neuer Agent"
+  if (req.method === "GET" && p === "/api/codex/models") return json(codexModels());
   if (req.method === "GET" && p === "/api/projects") {
     const root = PROJECTS_ROOT;
     try { mkdirSync(root, { recursive: true }); } catch {}
@@ -1015,7 +1019,14 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (!/^[^/\\]+$/.test(name) || name.startsWith(".")) return fail(400, "Projekt ungültig");
     const cwd = join(PROJECTS_ROOT, name);
     try { if (!statSync(cwd).isDirectory()) throw 0; } catch { return fail(404, "Projektordner fehlt"); }
-    const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model: b.model, effort: b.effort, prompt: b.prompt, shell: !!b.shell, agent: b.agent ? String(b.agent) : "claude" });
+    const agent = b.agent ? String(b.agent) : "claude";
+    // Codex: eigene Felder, damit alte Oberflächen (schicken immer Claudes Modell mit) Codex nicht mit "opus" starten
+    let model = b.model, effort = b.effort;
+    if (agent === "codex") {
+      model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined;
+      const bad = checkCodex(codexModels().models, model, effort); if (bad) return fail(400, bad);
+    }
+    const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent });
     return json({ pane });
   }
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push
