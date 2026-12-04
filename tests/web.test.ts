@@ -4469,7 +4469,9 @@ test("Später senden: langes Drücken am Senden-Knopf, nach dem Limit oder zur U
     await tick(120);
     // Warteschlange mit Zeitpunkt
     const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    expect(d.querySelector(".queued small")!.textContent).toContain("Wird um " + hhmm(at) + " gesendet");
+    // Liegt der Zeitpunkt nicht mehr heute (abends plus 5 Stunden), steht der Wochentag davor
+    const day = new Date(at).toDateString() === new Date().toDateString() ? "" : new Date(at).toLocaleDateString("de-DE", { weekday: "short" }) + " ";
+    expect(d.querySelector(".queued small")!.textContent).toContain("Wird um " + day + hhmm(at) + " gesendet");
     const longPress = async () => {
       const b = d.querySelector("[data-send]") as any;
       b.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
