@@ -4611,3 +4611,15 @@ test("Start-Sheet: feste Einträge der Space-Auswahl passen aufs Handy (höchste
   }
   await w.happyDOM.abort(); w.close();
 }, 15_000);
+
+test("Einstellungen: Schlüssel- und Passwortfelder mit autocomplete=new-password (Chrome füllt sonst gespeicherte Passwörter ein)", async () => {
+  const w = await boot();
+  const d = w.document;
+  const t = [...d.querySelectorAll(".tabbar button, .tabbar a")].find((x: any) => /Einstellungen|Settings/.test(x.textContent)) as any;
+  t.click();
+  for (let i = 0; i < 200 && d.querySelectorAll('input[type="password"]').length < 2; i++) await tick(20);
+  const pw = [...d.querySelectorAll('input[type="password"]')] as any[];
+  expect(pw.length).toBeGreaterThanOrEqual(2);
+  for (const i of pw) expect(i.id + "=" + i.getAttribute("autocomplete")).toBe(i.id + "=new-password");
+  await w.happyDOM.abort(); w.close();
+}, 15_000);

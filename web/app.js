@@ -1741,7 +1741,8 @@
       '<div class="chips">' + [[7, "7 Tagen"], [14, "14 Tagen"], [30, "30 Tagen"], [90, "90 Tagen"], [0, "Nie"]].map(([d, l]) => '<button type="button" data-store-days="' + d + '" aria-pressed="' + (v.days === d) + '">' + l + '</button>').join("") + '</div></div>';
   }
   const VPRESET = { groq: ["https://api.groq.com/openai/v1", "whisper-large-v3-turbo"], openai: ["https://api.openai.com/v1", "whisper-1"] };
-  const field = (id, label, value, extra) => '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" value="' + esc(value || "") + '" autocomplete="off" autocapitalize="off" spellcheck="false"' + (extra || "") + '></div>';
+  // Passwortfelder: Chrome ignoriert autocomplete="off" und füllt gespeicherte Passwörter ein, new-password verhindert das
+  const field = (id, label, value, extra) => '<div class="field"><label for="' + id + '">' + label + '</label><input id="' + id + '" value="' + esc(value || "") + '" autocomplete="' + (/type="password"/.test(extra || "") ? "new-password" : "off") + '" autocapitalize="off" spellcheck="false"' + (extra || "") + '></div>';
   function voiceSetHTML() {
     const v = integ.voice;
     if (!v) return '<div class="row"><div class="lbl">Lade …</div></div>';
