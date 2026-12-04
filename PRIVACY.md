@@ -18,7 +18,7 @@ The app only connects to third parties for features you use:
 
 | Service | When | What is sent |
 |---|---|---|
-| Web push service of your browser (Apple, Google, Mozilla) | Push notifications are on | End-to-end encrypted message: project name, status, and, if "show details" is on, the command waiting for approval or the start of the agent's last answer |
+| Web push service of your browser (Apple, Google, Mozilla) | Push notifications are on | End-to-end encrypted message: project name, status, and, if you switch on "Show command and reply in the notification" in the notification settings (off by default), the command waiting for approval or the start of the agent's last answer |
 | GitHub (`api.github.com`, `ghcr.io`) | Update check | No personal data, only the request for the latest version |
 | GitHub issue | Only when you send a bug report yourself | The text you see in the preview before sending |
 | Groq or your configured speech service | You record a voice message | The recording |

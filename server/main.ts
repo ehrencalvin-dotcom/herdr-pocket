@@ -1354,7 +1354,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail !== false }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
     setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }
@@ -1529,7 +1529,7 @@ const pushHub = new PushHub();
 }
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date(), isPinned(mutes, a))) return;
-  if (to === "done" && settings.notify.detail !== false) {
+  if (to === "done" && settings.notify.detail === true) {
     // Fertig: letzte Antwort des Agents als Text, damit man ohne Öffnen sieht, was rausgekommen ist
     void session(a).then(i => { const t = [...(i?.feed || [])].reverse().find(f => f.t === "text") as { v: string } | undefined; return pushHub.notifyAll(pushPayload(a, to, L(), null, true, t?.v || "")); }).catch(e => console.error("Push:", e));
     return;
@@ -1539,7 +1539,7 @@ hooks.onStatus.push((a, _from, to, s) => {
   void (async () => {
     let d: Awaited<ReturnType<typeof actions.dialog>> | null = null;
     for (let i = 0; i < 4 && !d; i++) { d = await actions.dialog(a.id).catch(() => null); if (!d) await Bun.sleep(400); }
-    await pushHub.notifyAll(pushPayload(a, to, L(), d, settings.notify.detail !== false));
+    await pushHub.notifyAll(pushPayload(a, to, L(), d, settings.notify.detail === true));
   })().catch(e => console.error("Push:", e));
 });
 extraRoutes.push(async (req, url) => {

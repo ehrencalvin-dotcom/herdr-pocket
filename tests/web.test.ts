@@ -3781,29 +3781,29 @@ test("Einstellungen: Systemzustand mit Ampel und Hinweis, Neu prüfen lädt erne
   await w.happyDOM.abort(); w.close();
 });
 
-test("Einstellungen: Push-Details schalten notify.detail, Vorgabe an, ganzes Objekt geht mit", async () => {
+test("Einstellungen: Push-Details schalten notify.detail, Vorgabe aus, ganzes Objekt geht mit", async () => {
   const w = await openSettings();
   const d = w.document;
   const sw = d.querySelector('[data-sw="detail"]') as any;
   expect(sw).not.toBeNull();
-  expect(sw.getAttribute("aria-checked")).toBe("true");
+  expect(sw.getAttribute("aria-checked")).toBe("false");
   calls.length = 0;
   sw.click();
   await tick(40);
-  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(sw.getAttribute("aria-checked")).toBe("true");
   let put = calls.find(c => c.p === "/api/settings" && c.m === "PUT")!;
-  expect(put.body.notify).toEqual({ blocked: true, done: true, working: false, detail: false });
+  expect(put.body.notify).toEqual({ blocked: true, done: true, working: false, detail: true });
   expect(put.body.quiet).toBe(true);
   calls.length = 0;
   (d.querySelector('[data-sw="done"]') as any).click();
   await tick(40);
   put = calls.find(c => c.p === "/api/settings" && c.m === "PUT")!;
-  expect(put.body.notify).toEqual({ blocked: true, done: false, working: false, detail: false });
+  expect(put.body.notify).toEqual({ blocked: true, done: false, working: false, detail: true });
   calls.length = 0;
   sw.click();
   await tick(40);
-  expect(sw.getAttribute("aria-checked")).toBe("true");
-  expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")!.body.notify.detail).toBe(true);
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")!.body.notify.detail).toBe(false);
   await w.happyDOM.abort(); w.close();
 });
 
