@@ -2085,7 +2085,7 @@ test("Aufgabe mit KI verbessern: Opus vorausgewählt, Modell wählbar, Rückgän
   expect(calls.find(c => c.p === "/api/jobs/optimize")!.body).toMatchObject({ prompt: "such radios", name: "Radios", optEngine: "claude", optModel: "sonnet", cwd: "/home/alex/src/idlegame", telegram: true });
   expect((d.getElementById("jPrompt") as any).value).toBe("Besser: such radios");
   expect((d.getElementById("jName") as any).value).toBe("Radios");
-  expect((d.getElementById("jOptModel") as any).value).toBe("claude|sonnet");
+  expect((d.getElementById("jOptModel") as any).querySelector("option[selected]").value).toBe("claude|sonnet");
   (d.querySelector("[data-jopt-undo]") as any).click();
   expect((d.getElementById("jPrompt") as any).value).toBe("such radios");
   expect(d.querySelector("[data-jopt-undo]")).toBeNull();
