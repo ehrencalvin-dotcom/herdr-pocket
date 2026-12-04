@@ -1013,7 +1013,7 @@ test("Arbeitender Agent: Dauer läuft sichtbar mit, Tokens stehen dabei, letzte 
     const pend = d.querySelector(".feed .msg-user.pending") as any;
     expect(pend.textContent).toContain("Und das <hier> bitte auch");
     expect(pend.textContent).toContain("wartet");
-    expect(d.querySelector(".feed").innerHTML.indexOf("pending")).toBeGreaterThan(d.querySelector(".feed").innerHTML.indexOf("thinking"));
+    expect(d.querySelector(".feed")!.innerHTML.indexOf("pending")).toBeGreaterThan(d.querySelector(".feed")!.innerHTML.indexOf("thinking"));
     await new Promise(r => setTimeout(r, 2100));
     expect((d.querySelector(".feed .thinking") as any).textContent).not.toContain("10 Min 47 s");
     await w.happyDOM.abort(); w.close();
@@ -1083,7 +1083,7 @@ test("Browser-Tab bettet /browser/ ein, Verlassen entfernt den Rahmen", async ()
   const f = d.querySelector("#browserFrame iframe") as any;
   expect(f).not.toBeNull();
   expect(f.getAttribute("src")).toBe("/browser/");
-  expect(d.getElementById("app")!.dataset.tab).toBe("browser");
+  expect((d.getElementById("app") as any).dataset.tab).toBe("browser");
   expect(w.location.hash).toBe("#browser");
   // Neuer Zustand zeichnet neu, der Rahmen bleibt derselbe (Stream läuft weiter)
   FakeWS.last!.push({ type: "state", data: withBrowser(true) });
@@ -1106,7 +1106,7 @@ test("Agent im Browser: Kennzeichen auf der Karte, Tippen öffnet den Browser", 
   expect(d.querySelector('[data-card="w1:p1"] .bmark')).toBeNull();
   (card.querySelector(".bmark") as any).click();
   await new Promise(r => setTimeout(r, 20));
-  expect(d.getElementById("app")!.dataset.tab).toBe("browser");
+  expect((d.getElementById("app") as any).dataset.tab).toBe("browser");
   // Länger als 3 Minuten her: kein Kennzeichen mehr
   FakeWS.last!.push({ type: "state", data: withBrowser(true, Date.now() - 4 * 60 * 1000) });
   await new Promise(r => setTimeout(r, 20));
@@ -1133,7 +1133,7 @@ test("Browser-Schritte im Chat: eigene Zeile mit Live-Knopf", async () => {
   expect(d.querySelector(".thinking [data-open-browser]")).not.toBeNull();
   (bt.querySelector("[data-open-browser]") as any).click();
   await new Promise(r => setTimeout(r, 20));
-  expect(d.getElementById("app")!.dataset.tab).toBe("browser");
+  expect((d.getElementById("app") as any).dataset.tab).toBe("browser");
   withBrowserFeed = false;
   await w.happyDOM.abort(); w.close();
 });
@@ -1147,7 +1147,7 @@ test("Server schaltet den Browser ab: Tab wird verlassen", async () => {
   await new Promise(r => setTimeout(r, 20));
   FakeWS.last!.push({ type: "state", data: withBrowser(false) });
   await new Promise(r => setTimeout(r, 20));
-  expect(d.getElementById("app")!.dataset.tab).toBe("agents");
+  expect((d.getElementById("app") as any).dataset.tab).toBe("agents");
   expect(d.querySelector("#browserFrame iframe")).toBeNull();
   await w.happyDOM.abort(); w.close();
 });
@@ -1881,11 +1881,11 @@ test("Kosten auch in der rechten Spalte und über den Verbrauch eines Agents err
   const d = w.document;
   (d.querySelector('#sideSeg [data-sideview="costs"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
-  expect(d.getElementById("sideTl")!.hidden).toBe(true);
+  expect((d.getElementById("sideTl") as any).hidden).toBe(true);
   expect(d.querySelector("#sideCosts .chero b")!.textContent).toBe("121 $");
   expect(d.querySelector('#sideSeg [data-sideview="costs"]')!.getAttribute("aria-pressed")).toBe("true");
   (d.querySelector('#sideSeg [data-sideview="tl"]') as any).click();
-  expect(d.getElementById("sideCosts")!.hidden).toBe(true);
+  expect((d.getElementById("sideCosts") as any).hidden).toBe(true);
   (d.querySelector('.card[data-card="w1:p2"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
   (d.querySelector("[data-usage]") as any).click();
