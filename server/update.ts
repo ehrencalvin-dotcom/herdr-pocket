@@ -29,6 +29,20 @@ export function ciState(runs: { status: string; conclusion: string | null }[]): 
   return "ok";
 }
 
+// Zustand des Workflows CI (ci.yml, Ereignis push) für einen Commit. Andere Läufe am Commit (Release, Image) zählen
+// nicht, sonst wäre ein Commit während eines Releases "laufend" oder nach einem abgebrochenen Release "rot".
+export async function ciOf(f: typeof fetch, repo: string, sha: string): Promise<Ci> {
+  try {
+    const r = await f("https://api.github.com/repos/" + repo + "/actions/runs?head_sha=" + sha + "&event=push&per_page=50", { headers: { accept: "application/vnd.github+json", "user-agent": "herdr-pocket" } });
+    if (!r.ok) return "unknown";
+    const runs = (((await r.json()) as any).workflow_runs || []).filter((x: any) => x.path === ".github/workflows/ci.yml")
+      .sort((a: any, b: any) => String(b.created_at).localeCompare(String(a.created_at)));
+    if (!runs.length) return "none";
+    if (runs[0].status !== "completed") return "pending";
+    return runs[0].conclusion === "success" ? "ok" : "fail";
+  } catch { return "unknown"; }
+}
+
 async function git(exec: Exec, root: string, args: string[], timeoutMs = 30_000) {
   const r = await exec(["git", "-C", root, ...args], { timeoutMs });
   if (r.code !== 0) throw new UpdateError(500, "git " + args[0] + ": " + (r.err || r.out).trim().slice(0, 300));
@@ -50,10 +64,7 @@ export async function checkUpdate(exec: Exec, root: string, fetchFn: typeof fetc
   let ci: Ci = "unknown", ciUrl = "";
   if (github && behind) {
     ciUrl = "https://github.com/" + github + "/commit/" + latest;
-    try {
-      const r = await fetchFn("https://api.github.com/repos/" + github + "/commits/" + latest + "/check-runs?per_page=100", { headers: { accept: "application/vnd.github+json", "user-agent": "herdr-pocket" } });
-      if (r.ok) ci = ciState(((await r.json()) as any).check_runs || []);
-    } catch {}
+    ci = await ciOf(fetchFn, github, latest);
   }
   return { branch, current, latest, behind, ahead, dirty, commits, ci, ciUrl, github, checkedAt: now };
 }
