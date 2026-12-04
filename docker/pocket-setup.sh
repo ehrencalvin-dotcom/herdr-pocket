@@ -147,6 +147,13 @@ toml_block() { # toml_block datei inhalt|"" [name]
   if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
   cp "$f" "$f.bak-herdr-pocket"; cat "$tmp" > "$f"; rm -f "$tmp"; return 0
 }
+# claude mcp add mit einem zweiten Versuch (beim allerersten Aufruf richtet Claude Code sich erst ein); die Fehlermeldung landet im Log
+claude_mcp_add() {
+  local out
+  out=$(claude mcp add "$@" 2>&1) && return 0
+  sleep 2; out=$(claude mcp add "$@" 2>&1) && return 0
+  printf '%s\n' "$out" | tail -3 | sed 's/^/      /' >&2; return 1
+}
 mcp_browser() { # on|off
   local mode=$1 f cur args new
   if have claude; then
@@ -157,7 +164,7 @@ mcp_browser() { # on|off
       else
         claude mcp remove --scope user browser >/dev/null 2>&1 || true
         mkdir -p "$HOME/.cache/playwright-mcp"
-        claude mcp add --scope user browser -- npx "${MCP_ARGS[@]}" >/dev/null 2>&1 && ok "Claude: MCP-Server browser eingetragen" || warn "Claude: MCP-Server browser ließ sich nicht eintragen"
+        claude_mcp_add --scope user browser -- npx "${MCP_ARGS[@]}" && ok "Claude: MCP-Server browser eingetragen" || warn "Claude: MCP-Server browser ließ sich nicht eintragen"
       fi
     elif claude mcp get browser 2>/dev/null | grep -qF "$HOME/.cache/playwright-mcp"; then
       claude mcp remove --scope user browser >/dev/null 2>&1 && ok "Claude: MCP-Server browser entfernt" || true
@@ -196,7 +203,7 @@ mcp_herdr() {
     elif [ -n "$cur" ] && ! printf '%s' "$cur" | grep -qF "$HMCP"; then warn "Claude: eigener MCP-Server herdr vorhanden, nicht verändert"
     else
       claude mcp remove --scope user herdr >/dev/null 2>&1 || true
-      claude mcp add --scope user herdr -e "HERDR_APP_URL=$APP_URL" -e "HERDR_APP_STATE=$STATE" -- bun "$HMCP" >/dev/null 2>&1 && ok "Claude: MCP-Server herdr eingetragen" || warn "Claude: MCP-Server herdr ließ sich nicht eintragen"
+      claude_mcp_add --scope user herdr -e "HERDR_APP_URL=$APP_URL" -e "HERDR_APP_STATE=$STATE" -- bun "$HMCP" && ok "Claude: MCP-Server herdr eingetragen" || warn "Claude: MCP-Server herdr ließ sich nicht eintragen"
     fi
   fi
   f="${CODEX_HOME:-$HOME/.codex}/config.toml"

@@ -53,6 +53,8 @@ check "opencode-Anbieter herdr" bash -c "jq -e --arg k '{file:$S/ai-key}' '.prov
 check "opencode: Schlüssel nicht in der Konfiguration" hasnt "$H/.config/opencode/opencode.json" "sk-test"
 check "Claude-MCP browser" has "$H/.claude.json" "@playwright/mcp@"
 check "Claude-MCP herdr" has "$H/.claude.json" "/opt/herdr-pocket/bin/herdr-mcp.ts"
+# Zur Fehlersuche (CI): was die Einrichtung zu Claude sagte und welche Dateien im Home liegen
+grep -qF herdr-mcp.ts "$H/.claude.json" 2>/dev/null || { grep -i claude "$TMP/l1" | sed 's/^/     l1: /'; ls -la "$H" "$H/.claude" 2>&1 | sed 's/^/     /'; }
 check "Statuszeile" bash -c "jq -r .statusLine.command '$H/.claude/settings.json' | grep -q usage-statusline.sh"
 check "eigener Hook bleibt" has "$H/.claude/settings.json" "eigener-hook"
 check "features.json" bash -c "jq -e '.kinds == [\"claude\",\"codex\",\"opencode\"] and .localModel == \"Qwen Test\" and .browser == true' '$S/features.json' >/dev/null"
