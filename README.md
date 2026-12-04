@@ -59,10 +59,12 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 - Paste, drop or pick images (`Ctrl+V`), shown as `[Bild 1]`, deleted with a single backspace and viewable full-size later
 - Links open in the real Safari when used as an iOS home-screen app
 - Prompt queue while an agent is busy, quick keys (Enter, Esc, `/compact`, ...), a live terminal view
+- A "Stop" button while the agent works (interrupts the current step after a confirmation), copy or share a chat as Markdown
 
 **Review and follow-up**
 - Git in the "Changes" tab: branch, ahead/behind, changed files with a diff on tap, recent commits (unpushed ones marked) and the pull request with its CI checks (`gh`). Buttons to let the agent commit or open a PR, and a direct push after a confirmation (never asks for a password, new branches go to `origin` with `-u`)
 - Commit with your own message (all or selected files), discard changes of a single file, push; hooks of the repository only run for commit and push
+- Review like a pull request: tap any line of a diff to leave a comment, collect comments across files, then "Send review" hands them to the agent as one message with file and line numbers
 - Start a new agent in its own git worktree (`<project>-<branch>` next to the project), so parallel agents do not get in each other's way
 - "Continue on the computer": the exact command to resume the session in a terminal (`claude --resume`, `codex resume`, `opencode --session`)
 - Dev server preview: ports opened by a process inside an agent's project folder (Vite, Next, ...) show up as "Preview" on the card and in the chat and open inside the app under `/preview/<port>/`, behind the same login. Absolute paths and the HMR WebSocket of the dev server reach it through a cookie as long as the app does not know the path itself. Only local ports of processes in an agent folder, never Claude's own ports, the app or Chrome
@@ -80,6 +82,7 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 - Activity log including your answers to approvals, exportable as JSON Lines
 - Settings for voice messages (any OpenAI-compatible transcription API: Groq, OpenAI, LiteLLM, ...) and for the browser integration (status of the Chrome container, DevTools port and MCP server, change the `@playwright/mcp` version, restart the container)
 - Cost over time under Activity > Cost: what all sessions including subagents would have cost at API list prices for 7, 30 or 90 days, per day (tap a bar for that day's projects), per project, the most expensive sessions (open, wake or resume) and per model, compared with the period before
+- Badge on the app icon with the number of agents waiting for you, home-screen shortcuts "Waiting agents" and "New agent"
 - Activity timeline, swipe-back gesture, bottom sheets you can swipe away, dark and light theme
 
 ## Talk, scheduled jobs, sharing
