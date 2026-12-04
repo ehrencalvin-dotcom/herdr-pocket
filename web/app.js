@@ -775,7 +775,7 @@
       '<span class="pill' + (pr.state === "OPEN" ? " working" : pr.state === "MERGED" ? " done" : "") + '">' + esc(T(PR_STATE[pr.state] || pr.state) + (pr.draft ? " · " + T("Entwurf") : "")) + '</span>' +
       (ck.length ? '<span class="checks" title="CI-Checks">' + (cnt("fail") ? '<span class="cf">✗ ' + cnt("fail") + '</span>' : "") + (cnt("run") ? '<span class="cr">● ' + cnt("run") + '</span>' : "") + (cnt("ok") ? '<span class="co">✓ ' + cnt("ok") + '</span>' : "") + '</span>' : "") + (webUrl(pr.url) ? '</a>' : '</div>');
     const btns = [];
-    if (s.files.length) btns.push('<button type="button" class="btn" data-git-commit>Commit lassen</button>');
+    if (s.files.length) btns.push('<button type="button" class="btn" data-git-commit>Commit lassen</button>', '<button type="button" class="btn" data-git-selfcommit>Selbst committen</button>');
     if (canPush) btns.push('<button type="button" class="btn primary" data-git-push>Push' + (s.upstream ? " (" + Number(s.ahead) + ")" : "") + '</button>');
     if (g.gh && !pr && s.branch && !/^(main|master)$/.test(s.branch)) btns.push('<button type="button" class="btn" data-git-pr>PR erstellen lassen</button>');
     if (btns.length) h += '<div class="btnrow gbtns">' + btns.join("") + '</div>';
@@ -787,6 +787,34 @@
     }).join("");
     if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span data-noi18n>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
     return h + '</div>';
+  }
+  // Selbst committen: eigene Nachricht, Dateien wählbar (Vorgabe alle). Ohne paths committet der Server alles Geänderte.
+  let gcBusy = false;
+  function gitCommitSheet(id) {
+    const g = gits[id]; if (!g || !g.repo) return;
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter gcsheet" role="dialog" aria-label="Selbst committen"><div class="grab"></div><h2>Selbst committen</h2>' +
+      '<div class="hint">Direkt im Repository, ohne den Agent. Hooks laufen wie bei einem normalen Commit.</div>' +
+      '<div class="field"><label for="gcMsg">Nachricht</label><textarea id="gcMsg" rows="3" maxlength="2000" placeholder="Was wurde geändert?"></textarea></div>' +
+      '<div class="field" role="group" aria-labelledby="gcFilesL"><label id="gcFilesL">Dateien</label><div class="gcfiles">' +
+        g.status.files.map(f => '<label class="gcf"><input type="checkbox" data-gc-path="' + esc(f.path) + '" checked><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code data-noi18n>' + esc(f.path) + '</code></label>').join("") +
+      '</div></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-gc-send style="flex:1">Committen</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+  }
+  async function gitCommitSend(btn) {
+    const id = state.agent; if (!id || gcBusy) return;
+    const msg = $("#gcMsg").value.trim();
+    if (!msg) { toast("Bitte eine Nachricht für den Commit angeben"); return; }
+    const all = [...document.querySelectorAll("#sheetHost [data-gc-path]")], on = all.filter(b => b.checked);
+    if (!on.length) { toast("Keine Datei gewählt"); return; }
+    const body = { message: msg };
+    if (on.length < all.length) body.paths = on.map(b => b.dataset.gcPath);
+    gcBusy = true; btn.disabled = true; btn.textContent = T("Committe …");
+    try {
+      await API.post("/api/agents/" + enc(id) + "/git/commit", body);
+      closeSheet(); toast("Committet");
+      loadGit(id, true);
+    } catch (e) { toast(e.message || "Commit ging nicht"); if (btn.isConnected) { btn.disabled = false; btn.textContent = T("Committen"); } }
+    finally { gcBusy = false; }
   }
   function gitPrompt(text, label) {
     const id = state.agent; if (!id) return;
@@ -2640,6 +2668,8 @@
       if (gdiff[k]) { delete gdiff[k]; renderMain(); } else loadDiff(state.agent, t.dataset.gfile);
       return;
     }
+    if (t.hasAttribute("data-git-selfcommit")) { gitCommitSheet(state.agent); return; }
+    if (t.hasAttribute("data-gc-send")) { gitCommitSend(t); return; }
     if (t.hasAttribute("data-git-commit")) { gitPrompt(COMMIT_PROMPT, "Auftrag zum Commit gesendet"); return; }
     if (t.hasAttribute("data-git-pr")) { gitPrompt(PR_PROMPT, "Auftrag für den PR gesendet"); return; }
     if (t.hasAttribute("data-git-push")) {

@@ -69,6 +69,7 @@ beforeAll(() => {
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
       if (u.pathname.endsWith("/changes")) return J({ changes: [{ f: "/home/alex/src/idlegame/a.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], add: 1, del: 1 }] });
       if (u.pathname.endsWith("/git")) return J(GIT);
+      if (u.pathname.endsWith("/git/commit")) return body.message === "fail" ? Response.json({ error: "Nichts zu committen" }, { status: 409 }) : J({ ok: true, subject: body.message });
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
       if (u.pathname.endsWith("/resume")) return J({ pane: "w1:p2" });
@@ -3585,4 +3586,56 @@ test("Englisch: Vertrauens-Karte in Liste und Chat mit übersetzten Knöpfen, Or
     expect(card.querySelector("code")!.textContent).toBe("/home/alex/src/neu");
     await w.happyDOM.abort(); w.close();
   } finally { a.dialog = old; a.status = os; LANG = "de"; }
+});
+
+test("Git: Selbst committen mit eigener Nachricht, alle oder gewählte Dateien, Fehler als Toast", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(60);
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(80);
+  const open = () => (d.querySelector("[data-git-selfcommit]") as any).click();
+  open();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Selbst committen");
+  const boxes = () => [...d.querySelectorAll("#sheetHost [data-gc-path]")] as any[];
+  expect(boxes().map(b => b.dataset.gcPath)).toEqual(["src/a.ts", "neu.md"]);
+  expect(boxes().every(b => b.checked)).toBe(true);
+  calls.length = 0;
+  // Ohne Nachricht geht nichts raus
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(40);
+  expect(calls.some(c => c.p.endsWith("/git/commit"))).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Bitte eine Nachricht für den Commit angeben");
+  (d.getElementById("gcMsg") as any).value = "Login fertig";
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(80);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/git/commit")).toEqual({ m: "POST", p: "/api/agents/w1:p2/git/commit", body: { message: "Login fertig" } });
+  expect(calls.some(c => c.m === "GET" && c.p === "/api/agents/w1:p2/git")).toBe(true);
+  expect(d.querySelector("#sheetHost .sheet")).toBeNull();
+  // Nur eine Datei gewählt: paths geht mit
+  open();
+  boxes()[1].checked = false;
+  (d.getElementById("gcMsg") as any).value = "Nur a";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(80);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/git/commit")!.body).toEqual({ message: "Nur a", paths: ["src/a.ts"] });
+  // Keine Datei gewählt: Hinweis statt Anfrage
+  open();
+  boxes().forEach(b => { b.checked = false; });
+  (d.getElementById("gcMsg") as any).value = "x";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(40);
+  expect(calls.some(c => c.p.endsWith("/git/commit"))).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Keine Datei gewählt");
+  // Fehler vom Server: Toast, Sheet bleibt offen
+  boxes().forEach(b => { b.checked = true; });
+  (d.getElementById("gcMsg") as any).value = "fail";
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(80);
+  expect(d.querySelector("#toast")!.textContent).toBe("Nichts zu committen");
+  expect(d.querySelector("#sheetHost .sheet")).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
 });
