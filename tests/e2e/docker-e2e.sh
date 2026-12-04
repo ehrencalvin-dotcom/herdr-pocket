@@ -63,7 +63,8 @@ check "ohne sudo" test ! -e "$T/sudo.log"
 check "App gesund nach höchstens 60 s" wait_health 60
 check "Health nennt den Commit" bash -c "curl -fsS http://127.0.0.1:$PORT/api/health | grep -q '\"commit\":\"$COMMIT\"'"
 in_herdr() { dc exec -T herdr pocket-entry shell -c "$1" 2>/dev/null; }
-herdr_running() { in_herdr 'herdr status server' | grep -qi running; }
+# herdr braucht nach dem Start ein paar Sekunden länger als die App: bis zu 30 s warten statt einmal fragen
+herdr_running() { for _ in $(seq 1 30); do in_herdr 'herdr status server' 2>/dev/null | grep -qi running && return 0; sleep 1; done; return 1; }
 check "herdr läuft" herdr_running
 check "Zeitzone des Hosts in herdr" test "$(in_herdr 'echo $TZ')" = "$(sed -n 's/^TZ=//p' "$D/.env")"
 logcfg() { docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}}' "$(dc ps -q "$1")"; }
