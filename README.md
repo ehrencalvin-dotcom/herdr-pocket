@@ -62,6 +62,9 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 
 **Review and follow-up**
 - Git in the "Changes" tab: branch, ahead/behind, changed files with a diff on tap, recent commits (unpushed ones marked) and the pull request with its CI checks (`gh`). Buttons to let the agent commit or open a PR, and a direct push after a confirmation (never asks for a password, new branches go to `origin` with `-u`)
+- Commit with your own message (all or selected files), discard changes of a single file, push; hooks of the repository only run for commit and push
+- Start a new agent in its own git worktree (`<project>-<branch>` next to the project), so parallel agents do not get in each other's way
+- "Continue on the computer": the exact command to resume the session in a terminal (`claude --resume`, `codex resume`, `opencode --session`)
 - Dev server preview: ports opened by a process inside an agent's project folder (Vite, Next, ...) show up as "Preview" on the card and in the chat and open inside the app under `/preview/<port>/`, behind the same login. Absolute paths and the HMR WebSocket of the dev server reach it through a cookie as long as the app does not know the path itself. Only local ports of processes in an agent folder, never Claude's own ports, the app or Chrome
 - Briefing at the top of the list: what happened since you last tapped "Read" (at most three days), per agent with messages, steps, files, commits and API cost. "Summarize" lets Haiku write two sentences per agent through `claude -p` on your subscription, without saving a session
 - Search across all transcripts, including ended and sleeping sessions (ripgrep, at least 3 characters): a hit opens the running chat, wakes a sleeping agent or resumes an ended session with `claude --resume` in its folder
@@ -69,7 +72,12 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 
 **Everything else**
 - Claude subscription usage (5-hour and weekly limits) in the header, via a tiny status line script
-- Web push notifications when an agent waits for you or is done, with quiet hours
+- Web push notifications when an agent waits for you or is done, with quiet hours; allow or deny a permission prompt right from the notification, mute single agents, optional detail (the command waiting for approval, the start of the last answer)
+- Alerts when the Claude 5-hour or weekly limit passes 80 and 95 percent, and "send later": a message that waits until the limit resets or until a set time
+- Prompt templates (snippets) stored on the server, one tap to insert
+- MCP server `herdr` for the agents themselves (Claude, Codex, opencode): `notify_user` sends you a push, `list_agents` shows what the other agents do; set up by the installer
+- *Settings > System status* checks herdr, the agent tools, disk space, https, sign-in, push, browser and updates and says what to fix
+- Activity log including your answers to approvals, exportable as JSON Lines
 - Settings for voice messages (any OpenAI-compatible transcription API: Groq, OpenAI, LiteLLM, ...) and for the browser integration (status of the Chrome container, DevTools port and MCP server, change the `@playwright/mcp` version, restart the container)
 - Cost over time under Activity > Cost: what all sessions including subagents would have cost at API list prices for 7, 30 or 90 days, per day (tap a bar for that day's projects), per project, the most expensive sessions (open, wake or resume) and per model, compared with the period before
 - Activity timeline, swipe-back gesture, bottom sheets you can swipe away, dark and light theme
@@ -179,9 +187,10 @@ The app checks GitHub every 30 minutes. A new version shows up as a dot on the s
 This app can type into your terminals. Treat it like SSH access to the machine.
 
 - The server **refuses to start** without authentication, unless you explicitly set `HERDR_APP_AUTH=none`.
-- Either the app's own sign-in (`HERDR_APP_AUTH=local`: password plus authenticator app, or a passkey; failed attempts are throttled, the session cookie is `HttpOnly`, `SameSite=Strict` and only its hash is stored), or Cloudflare Access:
+- Either the app's own sign-in (`HERDR_APP_AUTH=local`: password plus authenticator app, or a passkey; failed attempts are throttled, the session cookie is `HttpOnly`, `SameSite=Lax` and only its hash is stored), or Cloudflare Access:
 - The recommended setup is a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) with a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) application in front. The server verifies the Access JWT itself (signature, audience, issuer, email), so a misconfigured tunnel does not open it up.
 - Writes need a matching `Origin` and a custom header (CSRF), the WebSocket checks the origin.
+- The `Host` header must be one the app knows (from `HERDR_APP_ORIGIN`, the bind address, localhost, plus `HERDR_APP_ALLOWED_HOSTS`), which blocks DNS rebinding. Pages carry a strict Content Security Policy. See [SECURITY.md](SECURITY.md) for the threat model and [PRIVACY.md](PRIVACY.md) for what is stored and sent.
 - Bind `HOST` to an address only your proxy or tunnel can reach, and firewall the port (the Docker installer does not set up a firewall).
 - `HERDR_APP_AUTH=none` is only for networks you fully trust (for example a VPN such as Tailscale or WireGuard).
 - Only image files directly inside `HERDR_APP_IMAGE_DIR` are served back, nothing else.
