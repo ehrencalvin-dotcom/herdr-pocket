@@ -107,4 +107,7 @@ test("shareOk: Teilen vom Handy ja, Formular einer fremden Seite nein", () => {
 test("CSP der App: Vorschau-Host als Frame erlaubt, nur wenn gesetzt", () => {
   expect(pageHeaders()["content-security-policy"]).toContain("frame-src 'self';");
   expect(pageHeaders("https://pv.example")["content-security-policy"]).toContain("frame-src 'self' https://pv.example;");
+  // Die App fragt vorher /__herdr/ping am Vorschau-Host ab
+  expect(pageHeaders("https://pv.example")["content-security-policy"]).toContain("connect-src 'self' ws: wss: https://pv.example;");
+  expect(pageHeaders()["content-security-policy"]).toContain("connect-src 'self' ws: wss:;");
 });

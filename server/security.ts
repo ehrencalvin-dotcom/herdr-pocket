@@ -57,7 +57,7 @@ export function pageHeaders(previewOrigin = ""): Record<string, string> {
     "img-src 'self' data: blob:",
     "media-src 'self' blob:",
     "font-src 'self' data:",
-    "connect-src 'self' ws: wss:",
+    "connect-src 'self' ws: wss:" + (previewOrigin ? " " + previewOrigin : ""),
     "worker-src 'self'",
     "frame-src 'self'" + (previewOrigin ? " " + previewOrigin : ""),
     "manifest-src 'self'",
