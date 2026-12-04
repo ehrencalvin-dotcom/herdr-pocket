@@ -51,6 +51,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && promptDelay) await new Promise(r => setTimeout(r, promptDelay));
       if ((u.pathname.endsWith("/file") || u.pathname.endsWith("/image")) && uploadDelay) await new Promise(r => setTimeout(r, uploadDelay));
       if (u.pathname === "/api/update") return J(UPD);
+      if (u.pathname === "/api/app-icon") return J(req.method === "POST" ? { letter: body.letter, v: "neu1" } : { letter: ICON.letter, v: ICON.v });
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
       if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
         { engine: "codex", name: "Codex", hint: "", model: CODEX_MODELS.model, models: CODEX_MODELS.models.map(m => ({ id: m.slug, name: m.name, desc: m.desc, efforts: m.efforts, effort: m.effort })) },
@@ -176,6 +177,7 @@ const SEARCH = { truncated: false, sessions: [
   { sessionId: "s2", cwd: "/home/alex/src/idlegame", project: "idlegame", last: Date.now(), pane: "w1:p2", sleeping: false, hits: [{ role: "claude", at: 2, snippet: "Tunnel läuft" }] },
 ] };
 let withTip = false;
+let ICON = { letter: "W", v: "vorhanden" };
 let withAuth = false;
 let withPanel = false;
 let withSpinner = false;
@@ -4773,4 +4775,34 @@ test("Git ohne Repository: Hinweis nennt den festen Ordner des Agents, nicht den
     expect(t).not.toContain("build-xyz");
     await w.happyDOM.abort(); w.close();
   } finally { G.repo = wasRepo; a2.cwd = was.cwd; a2.home = was.home; }
+});
+
+test("App-Icons: die Seite zeichnet sie, wenn keine passenden gespeichert sind, und schickt sie dem Server", async () => {
+  // Gespeicherte Icons passen: nichts zeichnen, nichts schicken
+  let w = await boot();
+  await new Promise(r => setTimeout(r, 150));
+  expect(calls.some(c => c.p === "/api/app-icon" && c.m === "GET")).toBe(true);
+  expect(calls.some(c => c.p === "/api/app-icon" && c.m === "POST")).toBe(false);
+  await w.happyDOM.abort(); w.close();
+  // Keine passenden Icons: zeichnen (Canvas hier nachgebildet) und schicken
+  ICON = { letter: "M", v: "" };
+  try {
+    calls.length = 0;
+    w = await boot();
+    const drawn: any[] = [];
+    (w as any).HTMLCanvasElement.prototype.getContext = function () {
+      const c = this; return { fillRect() {}, fillText(t: string) { drawn.push({ t, size: c.width }); }, set fillStyle(_v: any) {}, set font(_v: any) {}, set textAlign(_v: any) {}, set textBaseline(_v: any) {} };
+    };
+    (w as any).HTMLCanvasElement.prototype.toDataURL = function () { return "data:image/png;base64,UE5H" + this.width; };
+    // Name speichern löst den Abgleich erneut aus
+    (w.document.querySelector('[data-tab="settings"]') as any).click();
+    await new Promise(r => setTimeout(r, 50));
+    (w.document.getElementById("sName") as any).value = "Meine Agents";
+    (w.document.querySelector("[data-name-save]") as any).click();
+    for (let i = 0; i < 50 && !calls.some(c => c.p === "/api/app-icon" && c.m === "POST"); i++) await new Promise(r => setTimeout(r, 20));
+    const post = calls.find(c => c.p === "/api/app-icon" && c.m === "POST");
+    expect(post?.body).toEqual({ letter: "M", png192: "UE5H192", png512: "UE5H512" });
+    expect(drawn).toEqual([{ t: "M", size: 192 }, { t: "M", size: 512 }]);
+    await w.happyDOM.abort(); w.close();
+  } finally { ICON = { letter: "W", v: "vorhanden" }; }
 });

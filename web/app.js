@@ -160,6 +160,29 @@
     const m = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (m) m.content = n;
   }
   try { const n = localStorage.getItem("herdr-name"); if (n) showName(n); } catch (_) {}
+  // App-Icons fürs iPhone und die installierte App: PNG mit dem Buchstaben des Namens. Der Server zeichnet nicht selbst
+  // (siehe server/appicon.ts); fehlen passende, malt die Seite sie per Canvas (volle Fläche, Plattformen runden selbst,
+  // Buchstabe in der sicheren Mitte für maskierbare Icons) und schickt sie.
+  let iconBusy = false;
+  function drawIcon(letter, size) {
+    const c = document.createElement("canvas"); c.width = c.height = size;
+    const x = c.getContext && c.getContext("2d"); if (!x) return null;
+    x.fillStyle = "#0d7a70"; x.fillRect(0, 0, size, size);
+    x.fillStyle = "#fff"; x.textAlign = "center"; x.textBaseline = "middle";
+    x.font = "700 " + Math.round(size * 0.56) + 'px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+    x.fillText(letter, size / 2, size * 0.53);
+    const u = c.toDataURL("image/png");
+    return typeof u === "string" && u.startsWith("data:image/png;base64,") ? u.slice(22) : null;
+  }
+  function syncAppIcon() {
+    if (iconBusy) return;
+    iconBusy = true;
+    API.get("/api/app-icon").then(r => {
+      if (!r || r.v || !r.letter) return;
+      const p192 = drawIcon(r.letter, 192), p512 = drawIcon(r.letter, 512);
+      if (p192 && p512) return API.post("/api/app-icon", { letter: r.letter, png192: p192, png512: p512 });
+    }).catch(() => {}).finally(() => { iconBusy = false; });
+  }
   let seenDone = store.get("seenDone", {});
   let drafts = store.get("drafts", {});
   // Nachricht im Eingabefeld von der Hintergrund-KI verbessern lassen: Modell je KI gemerkt, Rückgängig je Agent
@@ -3318,7 +3341,7 @@
     if (secClick(t)) return;
     if (t.closest("[data-name-save]")) {
       const n = $("#sName").value;
-      API.put("/api/settings", { ...settings, name: n }).then(s => { settings = s; $("#sName").value = s.name; showName(s.name); toast("Gespeichert"); }).catch(err => toast(err.message));
+      API.put("/api/settings", { ...settings, name: n }).then(s => { settings = s; $("#sName").value = s.name; showName(s.name); syncAppIcon(); toast("Gespeichert"); }).catch(err => toast(err.message));
       return;
     }
     if (t.dataset.lang) {
@@ -3607,7 +3630,7 @@
     if (wsSeen) { if (state.agent) loadFeed(state.agent); loadActivity(); }
     wsSeen = true;
   });
-  API.get("/api/settings").then(s => { settings = s; showName(s.name); const g = $("#trustGroup"); if (g) g.innerHTML = trustSetHTML(); }).catch(() => {});
+  API.get("/api/settings").then(s => { settings = s; showName(s.name); syncAppIcon(); const g = $("#trustGroup"); if (g) g.innerHTML = trustSetHTML(); }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();

@@ -9,6 +9,7 @@ herdr-pocket is self-hosted. It has **no telemetry, no analytics and no account 
 - Login data of the built-in login: password hash (argon2id), TOTP secret, public keys of passkeys, SHA-256 hashes of session tokens
 - API keys you enter (voice, AI, text to speech, Telegram, SMTP), never sent back to the browser
 - Web push subscriptions of your devices
+- The app icons (PNG with the first letter of the app name), drawn by your browser and uploaded once
 
 The app reads the session logs of Claude Code, Codex and opencode on the same server to show the chat. It does not copy them anywhere.
 
