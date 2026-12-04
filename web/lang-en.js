@@ -1,5 +1,9 @@
 // Englische Fassung der Oberflächentexte (Schlüssel: deutscher Text im Code), siehe i18n.js
 window.I18N_EN = {
+"Der App-Ordner hat kein GitHub-Repo als origin": "The app folder has no GitHub repository as origin",
+"Noch kein Release veröffentlicht": "No release published yet",
+"Dieser Stand ist neuer als der letzte Release (": "This version is newer than the latest release (",
+"Commit zu ": "Commit for ",
 "Alle Agents und Shells in diesem Ordner werden beendet.": "All agents and shells in this folder will be stopped.",
 "Alle Projekte": "All projects",
 "In diesem Projekt ist kein Fenster offen.": "No window is open in this project.",
