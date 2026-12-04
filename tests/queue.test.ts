@@ -75,3 +75,21 @@ test("Zeitpunkt: ein wartender Eintrag hält spätere ohne Zeit nicht auf", () =
   expect(q.onStatus("p", "done", 1000)?.text).toBe("sofort");
   expect(q.list("p").map(e => e.text)).toEqual(["später"]);
 });
+
+test("Eintrag mit Ordner geht nur an einen Agent im selben Ordner (Pane-ID neu vergeben)", () => {
+  const f = join(tmpdir(), `q-cwd-${Date.now()}.json`);
+  const q = new PromptQueue(f);
+  q.push("w1:p2", "für A", undefined, "/home/a/src/a");
+  // Anderer Agent unter derselben Pane-ID: nichts zustellen, Eintrag verwerfen und melden
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/b")).toBeNull();
+  expect(q.stale("w1:p2", "/home/a/src/b").map(e => e.text)).toEqual(["für A"]);
+  expect(q.list("w1:p2")).toEqual([]);
+  // Richtiger Ordner: zustellen; Einträge ohne Ordner (alt) gelten weiter
+  q.push("w1:p2", "für A", undefined, "/home/a/src/a");
+  q.push("w1:p2", "alt");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/a")!.text).toBe("für A");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/b")!.text).toBe("alt");
+  // Ordner überlebt Speichern und Laden
+  q.push("w1:p3", "x", Date.now() + 60_000, "/home/a/src/c");
+  expect(new PromptQueue(f).list("w1:p3")[0].cwd).toBe("/home/a/src/c");
+});

@@ -4,7 +4,8 @@ import { writeAtomic } from "./atomic.ts";
 import type { Status } from "./model.ts";
 
 // at: frühester Zeitpunkt (ms), z. B. wenn das Limit zurückgesetzt wird
-export type QueueEntry = { id: string; text: string; at?: number };
+// cwd: Ordner des Agents beim Einreihen; geht nur an einen Agent im selben Ordner (Pane-IDs werden neu vergeben)
+export type QueueEntry = { id: string; text: string; at?: number; cwd?: string };
 
 export class PromptQueue {
   private q: Record<string, QueueEntry[]> = {};
@@ -12,7 +13,7 @@ export class PromptQueue {
     try {
       const raw = JSON.parse(readFileSync(file, "utf8"));
       for (const [k, v] of Object.entries(raw || {})) {
-        if (Array.isArray(v)) this.q[k] = v.filter((e: any) => e && typeof e.text === "string").map((e: any) => ({ id: String(e.id || crypto.randomUUID()), text: e.text, ...(typeof e.at === "number" && e.at > 0 ? { at: e.at } : {}) }));
+        if (Array.isArray(v)) this.q[k] = v.filter((e: any) => e && typeof e.text === "string").map((e: any) => ({ id: String(e.id || crypto.randomUUID()), text: e.text, ...(typeof e.at === "number" && e.at > 0 ? { at: e.at } : {}), ...(typeof e.cwd === "string" && e.cwd ? { cwd: e.cwd } : {}) }));
       }
     } catch { this.q = {}; }
   }
@@ -21,8 +22,8 @@ export class PromptQueue {
     writeAtomic(this.file, JSON.stringify(this.q), 0o600, true);
   }
   list(pane: string): QueueEntry[] { return [...(this.q[pane] || [])]; }
-  push(pane: string, text: string, at?: number): QueueEntry {
-    const e: QueueEntry = { id: crypto.randomUUID(), text, ...(at && at > 0 ? { at } : {}) };
+  push(pane: string, text: string, at?: number, cwd?: string): QueueEntry {
+    const e: QueueEntry = { id: crypto.randomUUID(), text, ...(at && at > 0 ? { at } : {}), ...(cwd ? { cwd } : {}) };
     (this.q[pane] ||= []).push(e);
     this.save();
     return e;
@@ -48,11 +49,19 @@ export class PromptQueue {
       return l.length > 0 && (now - a.since >= quietMs || l.some(e => e.at));
     }).map(a => a.id);
   }
-  onStatus(pane: string, to: Status, now = Date.now()): QueueEntry | null {
+  // Einträge, die einem anderen Ordner gehören als der Agent jetzt unter dieser Pane: herausnehmen (zum Melden)
+  stale(pane: string, cwd?: string): QueueEntry[] {
+    if (!cwd) return [];
+    const l = this.q[pane] || [];
+    const out = l.filter(e => e.cwd && e.cwd !== cwd);
+    if (out.length) { this.q[pane] = l.filter(e => !out.includes(e)); this.save(); }
+    return out;
+  }
+  onStatus(pane: string, to: Status, now = Date.now(), cwd?: string): QueueEntry | null {
     if (to !== "idle" && to !== "done") return null;
     const l = this.q[pane];
     if (!l?.length) return null;
-    const i = l.findIndex(e => !e.at || e.at <= now);
+    const i = l.findIndex(e => (!e.at || e.at <= now) && (!cwd || !e.cwd || e.cwd === cwd));
     if (i < 0) return null;
     const [e] = l.splice(i, 1);
     this.save();

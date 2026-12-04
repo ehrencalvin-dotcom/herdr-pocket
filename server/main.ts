@@ -295,7 +295,7 @@ setInterval(() => { for (const [k, t] of talks) if (Date.now() - t.last > 10 * 6
 // Geteilte Inhalte (Teilen-Menü des Handys): bis zur Wahl des Agents eine Stunde aufgehoben
 const shares = new Map<string, { at: number; title: string; text: string; url: string; files: { path: string; name: string; img: boolean }[] }>();
 // Startauftrag, den ein blockierendes Terminal (z. B. Ordner-Vertrauen) aufhält: geht raus, sobald der Agent frei ist
-actions.onPending = (pane, text) => { queue.push(pane, text); scheduleState(); };
+actions.onPending = (pane, text) => { queue.push(pane, text, undefined, agentOf(pane)?.cwd); scheduleState(); };
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
 // Agents, an die gerade eine Nachricht aus der Warteschlange geht (Statuswechsel und Wiederholung teilen sich das)
 const delivering = new Set<string>();
@@ -500,7 +500,8 @@ poller.addEventListener("status", (e: any) => {
   } catch (err) { console.error("Aktivität:", err); }
   try {
     // Läuft schon eine Zustellung (Wiederholung alle 20 s), nicht eine zweite Nachricht hinterher tippen
-    const next = delivering.has(agent.id) ? null : queue.onStatus(agent.id, to);
+    dropStale(agent);
+    const next = delivering.has(agent.id) ? null : queue.onStatus(agent.id, to, Date.now(), agent.cwd);
     if (next) {
       delivering.add(agent.id);
       actions.sendPrompt(agent.id, next.text).catch(err => {
@@ -513,11 +514,20 @@ poller.addEventListener("status", (e: any) => {
   for (const h of hooks.onStatus) { try { h(agent, from, to, settings); } catch (err) { console.error(err); } }
 });
 
+// Nachrichten für einen Agent, dessen Pane inzwischen ein anderer Agent (anderer Ordner) hat: nicht zustellen, melden
+function dropStale(a: { id: string; project: string; cwd: string }) {
+  for (const e of queue.stale(a.id, a.cwd)) {
+    const entry = activity.add({ s: "end", pane: a.id, project: a.project, w: "Nachricht nicht zugestellt, der Agent dafür läuft nicht mehr", d: e.text.slice(0, 200) });
+    broadcast({ type: "activity", entry });
+  }
+}
+
 // Zustellung beim Statuswechsel gescheitert und der Agent bleibt fertig: alle 20 s erneut versuchen
 setInterval(() => {
   for (const id of queue.due(poller.snapshot.agents)) {
     if (delivering.has(id)) continue;
-    const a = agentOf(id), next = a && queue.onStatus(id, a.status);
+    const a = agentOf(id); if (a) dropStale(a);
+    const next = a && queue.onStatus(id, a.status, Date.now(), a.cwd);
     if (!next) continue;
     delivering.add(id);
     actions.sendPrompt(id, next.text).catch(() => queue.restore(id, next)).finally(() => { delivering.delete(id); scheduleState(); });
@@ -699,9 +709,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     // Später zustellen (fester Zeitpunkt oder nach dem Zurücksetzen des Limits): immer über die Warteschlange
     let at: number | undefined;
     try { at = sendAt(b, usageView(readJson("usage.json", null))); } catch (e: any) { return fail(400, e.message); }
-    if (at) { queue.push(a.id, text, at); scheduleState(); return json({ queued: true, at }); }
+    if (at) { queue.push(a.id, text, at, a.cwd); scheduleState(); return json({ queued: true, at }); }
     if (a.status === "working" && !b.now) {
-      queue.push(a.id, text); scheduleState();
+      queue.push(a.id, text, undefined, a.cwd); scheduleState();
       if (b.runline) { markRunSent(a, text); broadcast({ type: "feed", pane: a.id }); }
       return json({ queued: true });
     }
@@ -874,7 +884,7 @@ async function route(req: Request, url: URL): Promise<Response> {
               for (const task of tasksToForward(b.event, e.tasks)) {
                 const cur = agentOf(a.id);
                 try {
-                  if (cur && cur.status === "working") { queue.push(a.id, task); scheduleState(); }
+                  if (cur && cur.status === "working") { queue.push(a.id, task, undefined, cur.cwd); scheduleState(); }
                   else await actions.sendPrompt(a.id, task);
                   send({ t: "handoff", v: task });
                 } catch (err: any) { send({ t: "error", v: "Auftrag nicht übergeben: " + (err?.message || err) }); }
