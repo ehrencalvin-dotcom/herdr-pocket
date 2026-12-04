@@ -13,7 +13,7 @@ import { join, extname, normalize } from "path";
 import { Poller } from "./poller.ts";
 import { Actions, ActionError } from "./actions.ts";
 import { PromptQueue } from "./queue.ts";
-import { Activity, LABEL } from "./activity.ts";
+import { Activity, LABEL, answerLabel, toJsonl } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
 import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback, codexUsage } from "./agentlogs.ts";
 import { codexModels } from "./codexmodels.ts";
@@ -732,8 +732,11 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && (r = m(/^\/api\/panes\/([^/]+)\/line$/))) { await actions.sendShellLine(r[1], String((await body()).text || "")); return json({ ok: true }); }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/answer$/))) {
     const b = await body();
-    if (typeof b.text === "string") { await actions.answerText(r[1], String(b.hash || ""), b.text); setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500); return json({ ok: true }); }
+    const who = agentOf(r[1]);
+    const log = () => { if (who) activity.add({ s: "answer", pane: who.id, project: who.project, w: LABEL.answer, d: answerLabel(b.option, typeof b.text === "string" ? b.text : undefined) }); };
+    if (typeof b.text === "string") { await actions.answerText(r[1], String(b.hash || ""), b.text); log(); setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500); return json({ ok: true }); }
     await actions.answer(r[1], String(b.hash || ""), b.option === "esc" || b.option === "submit" ? b.option : Number(b.option));
+    log();
     setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500);
     return json({ ok: true });
   }
@@ -1310,6 +1313,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     writeJson("snippets.json", snippets); return json({ snippets });
   }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
+  if (req.method === "GET" && p === "/api/activity/export") return new Response(toJsonl(activity.recent(500)), { headers: { "content-type": "application/x-ndjson; charset=utf-8", "content-disposition": "attachment; filename=herdr-aktivitaet.jsonl", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
   if (req.method === "GET" && p === "/api/settings") return json(settings);
   if (req.method === "PUT" && (r = m(/^\/api\/agents\/([^/]+)\/pin$/))) {
     const a = poller.snapshot.agents.find(x => x.id === r![1]);
