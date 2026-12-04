@@ -333,6 +333,7 @@ fi
 
 # ---------- install-legacy.sh: App-Ordner der Units ----------
 eval "$(sed -n '/^# app-dir-start/,/^# app-dir-end/p' "$REPO/install-legacy.sh")"
+export -f migrate_workdir
 UT="$T/unit"
 printf '%s\n' '[Unit]' 'After=herdr.service' '[Service]' 'WorkingDirectory=%h/src/x' 'Environment="A=1"' 'Environment="B=2"' \
   "ExecStartPre=/bin/sh -c 'test -f /x'" 'ExecStart=/bin/true' '[Install]' 'WantedBy=default.target' > "$UT"
@@ -345,5 +346,18 @@ check "migrate_workdir: neue Zeile" grep -qxF "WorkingDirectory=$HOME/herdr-pock
 check "migrate_workdir: nur diese Zeile geändert" test -z "$(diff <(grep -v '^WorkingDirectory=' "$UT.vorher") <(grep -v '^WorkingDirectory=' "$UT"))"
 check "migrate_workdir: Zeilenzahl gleich" test "$(wc -l < "$UT")" = "$(wc -l < "$UT.vorher")"
 check "app_dir_for_unit nach Umstellung" test "$(app_dir_for_unit "$UT")" = "$HOME/herdr-pocket"
+
+check "migrate_workdir: ohne WorkingDirectory-Zeile Fehler, Datei unverändert" bash -c '
+  printf "[Service]\nExecStart=/bin/true\n" > "$1/nowd"; cp "$1/nowd" "$1/nowd.vorher"
+  ! migrate_workdir "$1/nowd" /x >/dev/null && cmp -s "$1/nowd" "$1/nowd.vorher"' _ "$T"
+# Worktree-Sperre
+G="$T/git"; mkdir -p "$G"
+git init -q -b main "$G/plain" && git -C "$G/plain" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m i
+git clone -q "$G/plain" "$G/main" && git -C "$G/main" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m j
+check "app_dir_problem: normaler Klon ok" test -z "$(app_dir_problem "$G/main")"
+check "app_dir_problem: Ordner ohne Git ok" test -z "$(app_dir_problem "$G/gibt-es-nicht")"
+git -C "$G/main" worktree add -q -b zweig "$G/linked"
+check "app_dir_problem: Hauptordner mit Worktree abgelehnt" test -n "$(app_dir_problem "$G/main")"
+check "app_dir_problem: verknüpfter Worktree abgelehnt" test -n "$(app_dir_problem "$G/linked")"
 
 exit $FAIL

@@ -347,10 +347,18 @@ migrate_workdir() { # migrate_workdir unit-datei neuer-ordner : nur die Zeile Wo
   local f=$1 new=$2 old tmp
   old=$(grep -m1 '^WorkingDirectory=' "$f") || return 1
   tmp=$(mktemp "$f.XXXXXX") || return 1
-  awk -v n="WorkingDirectory=$new" 'BEGIN{d=0} /^WorkingDirectory=/ && !d {print n; d=1; next} {print}' "$f" > "$tmp" \
-    && cat "$tmp" > "$f"
+  if awk -v n="WorkingDirectory=$new" 'BEGIN{d=0} /^WorkingDirectory=/ && !d {print n; d=1; next} {print}' "$f" > "$tmp"; then
+    cat "$tmp" > "$f" || { rm -f "$tmp"; return 1; }
+  else rm -f "$tmp"; return 1; fi
   rm -f "$tmp"
   printf '%s\n' "$old"
+}
+app_dir_problem() { # app_dir_problem ordner : Hinweis, wenn der Ordner ein Git-Worktree ist oder weitere Worktrees hat, sonst nichts
+  local d=$1
+  [ -e "$d/.git" ] || return 0
+  if [ -f "$d/.git" ] || [ "$(git -C "$d" worktree list 2>/dev/null | wc -l)" -gt 1 ]; then
+    printf '%s\n' "$d ist ein Git-Worktree oder hat weitere Worktrees. Bitte HERDR_POCKET_APP_DIR auf einen eigenen Ordner setzen (Vorgabe ~/herdr-pocket, nicht als Arbeitsordner nutzen) und install-legacy.sh erneut ausführen."
+  fi
 }
 # app-dir-end
 
@@ -359,11 +367,9 @@ step "App"
 # Immer ein eigener Klon, nie der Ordner, aus dem das Skript gestartet wurde ($SRC): so kann PR testen
 # den App-Ordner umstellen, ohne ein Arbeitsverzeichnis des Betreibers anzufassen.
 APP="${HERDR_POCKET_APP_DIR:-$HOME/herdr-pocket}"
-REPO="${HERDR_POCKET_REPO_URL:-$REPO}"
+REPO="${HERDR_POCKET_REPO_URL:-$REPO}"   # Testhaken: die e2e-Tests klonen aus einem lokalen Repo statt von GitHub
 if [ -e "$APP/.git" ]; then
-  if [ -f "$APP/.git" ] || [ "$(git -C "$APP" worktree list 2>/dev/null | wc -l)" -gt 1 ]; then
-    die "$APP ist ein Git-Worktree oder hat weitere Worktrees. Bitte HERDR_POCKET_APP_DIR auf einen eigenen Ordner setzen (Vorgabe ~/herdr-pocket, nicht als Arbeitsordner nutzen) und install-legacy.sh erneut ausführen."
-  fi
+  APP_PROBLEM=$(app_dir_problem "$APP"); [ -z "$APP_PROBLEM" ] || die "$APP_PROBLEM"
   git -C "$APP" fetch -q --tags origin
   [ "$(git -C "$APP" rev-parse --abbrev-ref HEAD)" = main ] || git -C "$APP" checkout -q main
   git -C "$APP" merge -q --ff-only origin/main || warn "App-Ordner $APP ließ sich nicht auf origin/main vorspulen (lokale Änderungen?)"
@@ -700,7 +706,25 @@ if [ -n "${AI_KEY_NEW:-}" ]; then
   printf '%s' "$AI_KEY_NEW" | write_if_changed "$STATE/ai-key" 600 && ok "Schlüssel der Hintergrund-KI gespeichert" || true
 fi
 
+# Bestehende Unit zeigt auf einen anderen Ordner: erst nur WorkingDirectory umstellen und prüfen
+health_wait() { for _ in $(seq 1 20); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+MIGRATE_FAILED=
 OLD_APP=$(app_dir_for_unit "$UNIT_DIR/$UNIT")
+if [ -n "$OLD_APP" ] && [ "$OLD_APP" != "$APP" ]; then
+  OLD_LINE=$(migrate_workdir "$UNIT_DIR/$UNIT" "$APP") || die "WorkingDirectory in $UNIT_DIR/$UNIT ließ sich nicht umstellen"
+  systemctl --user daemon-reload; systemctl --user restart "$UNIT"
+  if health_wait; then ok "Unit auf eigenen App-Ordner $APP umgestellt (vorher $OLD_APP)"
+  else
+    # alte Zeile genau so zurückschreiben, wie sie war
+    f="$UNIT_DIR/$UNIT"; tmp=$(mktemp "$f.XXXXXX")
+    awk -v o="$OLD_LINE" 'BEGIN{d=0} /^WorkingDirectory=/ && !d {print o; d=1; next} {print}' "$f" > "$tmp" && cat "$tmp" > "$f"; rm -f "$tmp"
+    systemctl --user daemon-reload; systemctl --user restart "$UNIT"
+    if health_wait; then warn "App antwortete nach der Umstellung auf $APP nicht, Unit zeigt wieder auf $OLD_APP (läuft dort). Protokoll: journalctl --user -u $UNIT -n 50"
+    else warn "App antwortet weder mit $APP noch mit $OLD_APP, Unit zeigt wieder auf $OLD_APP. Protokoll: journalctl --user -u $UNIT -n 50"; fi
+    MIGRATE_FAILED=1
+  fi
+fi
+if [ -z "$MIGRATE_FAILED" ]; then
 {
   echo "[Unit]"
   echo "Description=herdr-pocket (Web-App für herdr)"
@@ -721,14 +745,8 @@ OLD_APP=$(app_dir_for_unit "$UNIT_DIR/$UNIT")
 } | write_if_changed "$UNIT_DIR/$UNIT" 644 && { systemctl --user daemon-reload; ok "$UNIT geschrieben"; } || ok "$UNIT unverändert"
 systemctl --user enable "$UNIT" >/dev/null 2>&1
 systemctl --user restart "$UNIT"
-for i in $(seq 1 20); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && break; sleep 1; done
-if curl -fsS -m 3 "http://$HOST:$PORT/api/health" >/dev/null 2>&1; then ok "App antwortet auf http://$HOST:$PORT/api/health"
-else
-  if [ -n "$OLD_APP" ] && [ "$OLD_APP" != "$APP" ]; then
-    # Umstellung auf den eigenen App-Ordner fehlgeschlagen: alten Ordner wieder eintragen
-    migrate_workdir "$UNIT_DIR/$UNIT" "$OLD_APP" >/dev/null && systemctl --user daemon-reload && systemctl --user restart "$UNIT"
-    warn "App antwortet nach der Umstellung auf $APP nicht, Unit zeigt wieder auf $OLD_APP. Protokoll: journalctl --user -u $UNIT -n 50"
-  else warn "App antwortet nicht. Protokoll: journalctl --user -u $UNIT -n 50"; fi
+if health_wait; then ok "App antwortet auf http://$HOST:$PORT/api/health"
+else warn "App antwortet nicht. Protokoll: journalctl --user -u $UNIT -n 50"; fi
 fi
 
 # ---------- Zusammenfassung ----------
