@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync } from "fs";
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { parseStatus, parseLog, parsePr, gitInfo, fileDiff, push, commit, discard, GitError, type Exec } from "../server/git.ts";
@@ -239,4 +239,21 @@ test("fileDiff behält Inhaltszeilen, die wie Kopfzeilen aussehen (gelöschter S
     expect(d.lines[0].startsWith("@@")).toBe(true);
     expect(d.lines.filter(l => l.startsWith("--- a/") || l.startsWith("+++ b/"))).toEqual([]);
   } finally { rmSync(d2, { recursive: true, force: true }); }
+});
+
+test("Dateiname mit Pathspec-Magie betrifft beim Verwerfen und Commit nur sich selbst", async () => {
+  const d3 = mkdtempSync(join(tmpdir(), "herdr-git-magic-"));
+  try {
+    const g = (...a: string[]) => realExec(["git", "-C", d3, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+    await g("init", "-q", "-b", "main");
+    writeFileSync(join(d3, ":(glob)**"), "a\n"); writeFileSync(join(d3, "b.txt"), "b\n");
+    await g("add", "-A"); await g("commit", "-q", "-m", "Start");
+    writeFileSync(join(d3, ":(glob)**"), "a2\n"); writeFileSync(join(d3, "b.txt"), "b2\n"); writeFileSync(join(d3, "geheim.env"), "X=1\n");
+    await discard(realExec, d3, ":(glob)**");
+    expect(readFileSync(join(d3, "b.txt"), "utf8")).toBe("b2\n");
+    writeFileSync(join(d3, ":(glob)**"), "a3\n");
+    await commit(realExec, d3, "nur die eine", [":(glob)**"]);
+    const files = (await g("show", "--name-only", "--format=", "HEAD")).out.trim().split("\n");
+    expect(files).toEqual([":(glob)**"]);
+  } finally { rmSync(d3, { recursive: true, force: true }); }
 });

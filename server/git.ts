@@ -78,7 +78,8 @@ export function parsePr(out: string): PullRequest | null {
 // Abfragen der App (status, log, diff) laufen ständig in Ordnern der Agents, auch in fremden Repositories: deren
 // .git/config darf dabei keine Programme starten (fsmonitor, Hooks; beim Diff zusätzlich --no-ext-diff und --no-textconv).
 // Nur push behält die Hooks des Repositories (pre-push ist gewollt, push löst man selbst aus).
-export const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+// --literal-pathspecs: Dateinamen wie ":(glob)**" sind Namen, keine Muster (sonst träfe Verwerfen oder Commit das ganze Repo)
+export const SAFE = ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
 // PR-Abfrage braucht Netz und dauert: je Ordner und Branch eine Minute zwischengespeichert
 const prCache = new Map<string, { at: number; pr: PullRequest | null; gh: boolean }>();
@@ -173,7 +174,7 @@ export async function commit(exec: Exec, cwd: string, message: string, paths?: s
   const a = await exec(add, { timeoutMs: 30_000 });
   if (a.code !== 0) throw new GitError(500, "git add ging nicht: " + a.err.trim().slice(0, 200));
   // Mit Auswahl nur diese Pfade (--only), auch wenn der Agent schon anderes vorgemerkt hat; das bleibt vorgemerkt
-  const r = await exec(["git", "-C", info.root, "commit", "-q", "-m", msg, ...(sel.length ? ["--only", "--", ...sel] : [])], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" } });
+  const r = await exec(["git", "-C", info.root, "--literal-pathspecs", "commit", "-q", "-m", msg, ...(sel.length ? ["--only", "--", ...sel] : [])], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" } });
   for (const k of prCache.keys()) if (k.startsWith(info.root + "\0")) prCache.delete(k);
   if (r.code !== 0) throw new GitError(502, "Commit fehlgeschlagen: " + (r.err || r.out).trim().split("\n").slice(-3).join(" ").slice(0, 300));
   return msg.split("\n")[0];
