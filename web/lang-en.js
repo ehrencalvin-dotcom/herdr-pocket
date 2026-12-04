@@ -1,5 +1,14 @@
 // Englische Fassung der Oberflächentexte (Schlüssel: deutscher Text im Code), siehe i18n.js
 window.I18N_EN = {
+"Neue Version verfügbar": "New version available",
+"Entwicklungsstand {sha}": "Development build {sha}",
+"Kanal: Entwicklung": "Channel: development",
+"Kanal": "Channel",
+"Releases: nur veröffentlichte Versionen. Entwicklung: jeder getestete Stand, für Testinstallationen.": "Releases: published versions only. Development: every tested build, for test installs.",
+"Releases": "Releases",
+"Entwicklung": "Development",
+"Version {v}": "Version {v}",
+"Auf GitHub ansehen": "View on GitHub",
 "Releases gibt es nur auf main, dieser Ordner folgt ": "Releases only exist on main, this folder follows ",
 "Der App-Ordner hat kein GitHub-Repo als origin": "The app folder has no GitHub repository as origin",
 "Noch kein Release veröffentlicht": "No release published yet",
