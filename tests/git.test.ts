@@ -224,3 +224,19 @@ test("commit mit Auswahl: schon vorgemerkte fremde Dateien bleiben draußen, alt
     expect(st.repo && st.status.files.map(f => f.path).sort()).toEqual(["b", "other"]);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+
+test("fileDiff behält Inhaltszeilen, die wie Kopfzeilen aussehen (gelöschter SQL-Kommentar, ++ am Anfang)", async () => {
+  const d2 = mkdtempSync(join(tmpdir(), "herdr-git-sql-"));
+  try {
+    const g = (...a: string[]) => realExec(["git", "-C", d2, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+    await g("init", "-q", "-b", "main");
+    writeFileSync(join(d2, "q.sql"), "select 1;\n-- alt\nselect 2;\n");
+    await g("add", "q.sql"); await g("commit", "-q", "-m", "Start");
+    writeFileSync(join(d2, "q.sql"), "select 1;\n++ neu\nselect 2;\n");
+    const d = await fileDiff(realExec, d2, "q.sql");
+    expect(d.lines).toContain("--- alt");
+    expect(d.lines).toContain("+++ neu");
+    expect(d.lines[0].startsWith("@@")).toBe(true);
+    expect(d.lines.filter(l => l.startsWith("--- a/") || l.startsWith("+++ b/"))).toEqual([]);
+  } finally { rmSync(d2, { recursive: true, force: true }); }
+});

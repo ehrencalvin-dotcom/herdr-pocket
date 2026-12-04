@@ -121,7 +121,16 @@ export async function fileDiff(exec: Exec, cwd: string, path: string): Promise<{
   // --no-index meldet 1, wenn es Unterschiede gibt
   if (r.code > 1) throw new GitError(500, "git diff ging nicht: " + r.err.trim().slice(0, 200));
   const binary = /^Binary files /m.test(r.out);
-  const body = r.out.split("\n").filter(l => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode|similarity|rename (from|to))/.test(l));
+  // Kopfblöcke (von "diff --git" bis zum ersten "@@") weglassen, Inhalt der Hunks nie filtern: eine gelöschte Zeile
+  // "-- Kommentar" steht dort als "--- Kommentar" und gehört dazu
+  const body: string[] = [];
+  let head = false;
+  for (const l of r.out.split("\n")) {
+    if (l.startsWith("diff --git ") || (!body.length && l.startsWith("diff "))) { head = true; continue; }
+    if (l.startsWith("@@")) head = false;
+    if (head && !/^Binary files /.test(l)) continue;
+    body.push(l);
+  }
   while (body.length && body[body.length - 1] === "") body.pop();
   return { path, lines: body.slice(0, MAX_DIFF), more: Math.max(0, body.length - MAX_DIFF), binary };
 }
