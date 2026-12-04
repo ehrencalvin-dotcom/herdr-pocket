@@ -196,7 +196,9 @@ check "fremde App auf dem Port gilt nicht als gesund" out "App antwortet nicht"
 
 # Zweiter Lauf, während einer läuft: bricht mit klarer Meldung ab, ohne etwas anzufassen
 if command -v flock >/dev/null; then
-  exec 8>"$S/install.lock"; flock 8
+  mkdir -p "$D"; exec 8>"$D/install.lock"; flock 8
+  inst --uninstall --yes; c=$?
+  check "Doppellauf: Deinstallieren wartet auch" test $c != 0
   inst --yes; c=$?
   check "Doppellauf: Abbruch" test $c != 0
   check "Doppellauf: Meldung" out "Es läuft schon eine Installation"

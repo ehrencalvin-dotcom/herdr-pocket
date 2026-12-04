@@ -188,4 +188,16 @@ reset; ${CTL_SHELL:-sh} "$CTL" --once >/dev/null 2>&1
 check "alive wird geschrieben" test -f "$T/ctl/alive"
 check "ohne Auftrag kein docker" nolog
 
+# Läuft gerade install.sh (Sperre in POCKET_DIR), führt ctl nichts aus und sagt warum
+if command -v flock >/dev/null; then
+  reset; exec 7>"$T/pocket/install.lock"; flock 7
+  req '{"id":"a1b2c3d9","cmd":"update-app","tag":"sha-2222222"}'
+  check "Sperre: update-app abgelehnt" has '"id":"a1b2c3d9","ok":false'
+  check "Sperre: Meldung" has 'Installation'
+  check "Sperre: nichts ausgeführt" nolog
+  exec 7>&-
+  reset; req '{"id":"a1b2c3da","cmd":"restart-app"}'
+  check "Sperre frei: wieder ausgeführt" has '"id":"a1b2c3da","ok":true'
+fi
+
 exit $FAIL

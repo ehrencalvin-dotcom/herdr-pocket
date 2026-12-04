@@ -40,6 +40,15 @@ handle() {
   id=$(printf '%s' "$body" | cut -d'"' -f4)
   cmd=$(printf '%s' "$body" | cut -d'"' -f8)
   tag=$(printf '%s' "$body" | sed -n 's/.*"tag":"\([^"]*\)".*/\1/p')
+  # Dieselbe Sperre wie install.sh: läuft gerade eine Installation, nichts anfassen (beide schreiben .env und starten neu)
+  if command -v flock >/dev/null 2>&1 && exec 9>>"$POCKET_DIR/install.lock"; then
+    if ! flock -n 9; then exec 9>&-; result "$id" false "Gerade läuft eine Installation oder ein Update, bitte später erneut versuchen"; return 0; fi
+  fi
+  run_cmd
+  exec 9>&- 2>/dev/null
+}
+
+run_cmd() {
   case "$cmd" in
     restart-app)
       # Die App wartet auf das Ergebnis und ist nach dem Neustart weg: Ergebnis vorher schreiben
