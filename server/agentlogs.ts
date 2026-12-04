@@ -329,8 +329,9 @@ export function codexProcs(): ProcInfo[] {
   return out;
 }
 // Kopf einer Verlaufsdatei: Ordner und Beginn
-const heads = new Map<string, { cwd: string; at: number }>();
-function rolloutHead(f: string): { cwd: string; at: number } | null {
+// exec: Sitzung von "codex exec" (geplante Aufträge, Verbessern), läuft nie in einem Fenster
+const heads = new Map<string, { cwd: string; at: number; exec: boolean }>();
+function rolloutHead(f: string): { cwd: string; at: number; exec: boolean } | null {
   const h = heads.get(f); if (h) return h;
   try {
     const fd = openSync(f, "r"); const buf = Buffer.alloc(16384); const n = readSync(fd, buf, 0, buf.length, 0); closeSync(fd);
@@ -338,7 +339,8 @@ function rolloutHead(f: string): { cwd: string; at: number } | null {
     const cwd = t.match(/"cwd":"((?:[^"\\]|\\.)*)"/)?.[1];
     const at = Date.parse(t.match(/"timestamp":"([^"]+)"/)?.[1] || "");
     if (!cwd || !at) return null;
-    const r = { cwd: JSON.parse('"' + cwd + '"'), at }; heads.set(f, r); return r;
+    const exec = /"originator":"codex_exec"|"source":"exec"/.test(t.split("\n")[0]);
+    const r = { cwd: JSON.parse('"' + cwd + '"'), at, exec }; heads.set(f, r); return r;
   } catch { return null; }
 }
 // Codex benennt jede Unterhaltung (session_index.jsonl) und setzt den Namen als Fenstertitel ("Name | Ordner").
@@ -366,7 +368,7 @@ export function guessCodexSession(procStart: number, cwd: string, taken: Set<str
       const sid = f.match(/^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/)?.[1];
       if (!sid || taken.has(sid)) continue;
       const h = rolloutHead(join(dir, f));
-      if (!h || h.cwd !== cwd || h.at < procStart - 5000) continue;
+      if (!h || h.exec || h.cwd !== cwd || h.at < procStart - 5000) continue;
       cands.push(sid);
       if (!best || h.at > best.at) best = { sid, at: h.at };
     }
@@ -378,6 +380,14 @@ export function guessCodexSession(procStart: number, cwd: string, taken: Set<str
     if (hit.length === 1) return hit[0];
   }
   return best?.sid ?? null;
+}
+// Von herdr gemeldete Sitzung prüfen: Der gemeinsame Codex-Hintergrunddienst meldet neue Sitzungen an das Fenster, das ihn
+// gestartet hat, auch Sitzungen geplanter Aufträge (codex exec) und solche aus anderen Ordnern. Die gehören nicht zum Fenster.
+// Noch unbekannte Sitzungen (Datei fehlt) bleiben stehen.
+export function codexSessionFits(sid: string, cwd: string, home = codexHome()): boolean {
+  const p = codexPath(sid, home); if (!p) return true;
+  const h = rolloutHead(p); if (!h) return true;
+  return !h.exec && (!cwd || h.cwd === cwd);
 }
 // Für den Poller: höchstens alle 5 s je Fenster nachsehen
 const guessAt = new Map<string, { at: number; sid: string | null }>();
