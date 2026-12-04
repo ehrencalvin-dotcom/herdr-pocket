@@ -743,6 +743,9 @@ if [ -z "$MIGRATE_FAILED" ]; then
   echo "[Install]"
   echo "WantedBy=default.target"
 } | write_if_changed "$UNIT_DIR/$UNIT" 644 && { systemctl --user daemon-reload; ok "$UNIT geschrieben"; } || ok "$UNIT unverändert"
+# Wächter für PR-Tests: ExecStartPre-Drop-in für die Unit und Timer, Skript außerhalb des App-Ordners
+if bash "$APP/bin/pr-guard-setup.sh" "$UNIT" "$STATE" "$(command -v bun)" >/dev/null 2>&1; then ok "Wächter für PR-Tests eingerichtet"
+else warn "Wächter für PR-Tests ließ sich nicht einrichten (PR testen bleibt gesperrt): bash $APP/bin/pr-guard-setup.sh $UNIT $STATE $(command -v bun)"; fi
 systemctl --user enable "$UNIT" >/dev/null 2>&1
 systemctl --user restart "$UNIT"
 if health_wait; then ok "App antwortet auf http://$HOST:$PORT/api/health"
