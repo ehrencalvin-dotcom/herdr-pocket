@@ -7,6 +7,12 @@ import type { Status } from "./model.ts";
 // cwd: Ordner des Agents beim Einreihen; geht nur an einen Agent im selben Ordner (Pane-IDs werden neu vergeben)
 export type QueueEntry = { id: string; text: string; at?: number; cwd?: string };
 
+// Derselbe Agent: gleicher Ordner oder einer liegt im anderen (gerade läuft ein Befehl in einem Unterordner)
+function sameDir(a: string, b: string): boolean {
+  const x = a.replace(/\/+$/, ""), y = b.replace(/\/+$/, "");
+  return x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
+}
+
 export class PromptQueue {
   private q: Record<string, QueueEntry[]> = {};
   constructor(private file: string) {
@@ -53,7 +59,7 @@ export class PromptQueue {
   stale(pane: string, cwd?: string): QueueEntry[] {
     if (!cwd) return [];
     const l = this.q[pane] || [];
-    const out = l.filter(e => e.cwd && e.cwd !== cwd);
+    const out = l.filter(e => e.cwd && !sameDir(e.cwd, cwd));
     if (out.length) { this.q[pane] = l.filter(e => !out.includes(e)); this.save(); }
     return out;
   }
@@ -61,7 +67,7 @@ export class PromptQueue {
     if (to !== "idle" && to !== "done") return null;
     const l = this.q[pane];
     if (!l?.length) return null;
-    const i = l.findIndex(e => (!e.at || e.at <= now) && (!cwd || !e.cwd || e.cwd === cwd));
+    const i = l.findIndex(e => (!e.at || e.at <= now) && (!cwd || !e.cwd || sameDir(e.cwd, cwd)));
     if (i < 0) return null;
     const [e] = l.splice(i, 1);
     this.save();
