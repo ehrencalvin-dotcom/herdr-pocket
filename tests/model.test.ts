@@ -76,3 +76,27 @@ test("Selbst nach Fragen sehen: hochgescrolltes Werkzeug oder Codex ohne Sitzung
   expect(lookForQuestion({ status: "blocked", kind: "codex", sessionId: null } as any, false)).toBe(false);
   expect(lookForQuestion({ status: "working", kind: "codex", sessionId: null } as any, true)).toBe(false);
 });
+
+test("home ist der feste Ordner der Pane, cwd wandert mit dem Vordergrundprozess", () => {
+  const p = { ...(panes as any[])[0], cwd: "/home/a/src/app", foreground_cwd: "/tmp/build" };
+  const s = buildSnapshot([p], workspaces as any[], undefined, 1000);
+  expect(s.agents[0].home).toBe("/home/a/src/app");
+  expect(s.agents[0].cwd).toBe("/tmp/build");
+  const q = { ...(panes as any[])[0], cwd: undefined, foreground_cwd: "/home/a/src/b" };
+  expect(buildSnapshot([q], workspaces as any[], undefined, 1000).agents[0].home).toBe("/home/a/src/b");
+});
+
+test("Statusereignis sieht schon den neuen Stand (Zähler wartender Agents stimmt)", async () => {
+  let st = ["working", "working"];
+  const base = (panes as any[])[0];
+  const fake = async (m: string) => m === "pane.list"
+    ? { panes: st.map((s, i) => ({ ...base, pane_id: "w1:p" + i, agent_status: s })) }
+    : { workspaces };
+  const p = new Poller(fake as any);
+  const seen: number[] = [];
+  p.addEventListener("status", () => seen.push(p.snapshot.agents.filter(a => a.status === "blocked").length));
+  await p.tick();
+  st = ["blocked", "blocked"];
+  await p.tick();
+  expect(seen).toEqual([2, 2]);
+});

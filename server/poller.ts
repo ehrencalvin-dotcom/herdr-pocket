@@ -53,15 +53,17 @@ export class Poller extends EventTarget {
       } catch {
         next = { ...this.snapshot, ok: false, error: "herdr nicht erreichbar" };
       }
-      if (next.ok && this.lastOk) {
-        const before = new Map(this.lastOk.agents.map(a => [a.id, a.status]));
+      // Erst den neuen Stand setzen, dann melden: Zuhörer (Zähler wartender Agents, agentOf) sehen ihn schon
+      const prevOk = this.lastOk;
+      if (next.ok) this.lastOk = next;
+      this.snapshot = next;
+      if (next.ok && prevOk) {
+        const before = new Map(prevOk.agents.map(a => [a.id, a.status]));
         for (const a of next.agents) {
           const from = before.get(a.id);
           if (from && from !== a.status) this.emitStatus(a, from, a.status);
         }
       }
-      if (next.ok) this.lastOk = next;
-      this.snapshot = next;
       const key = JSON.stringify(next, (k, v) => (k === "since" ? undefined : v));
       if (key !== this.last) {
         this.last = key;
