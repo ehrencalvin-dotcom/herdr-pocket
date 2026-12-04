@@ -52,6 +52,7 @@ export type PrItem = { number: number; title: string; author: string; sha: strin
 export type Rollback = { number: number; title: string; reason: string; log: string; at: number; codeReset: boolean };
 
 const GUARD_FILE = "bin/pr-guard.sh";
+const SHA_RE = /^[0-9a-f]{7,64}$/;
 const MAX_BACKUP = 200 * 1024 * 1024;
 const LIVE_UPLOADS = ".pr-guard-live-uploads";   // dasselbe Merkzeichen wie in bin/pr-guard.sh
 export const GUARD_MISSING = "Der Wächter ist nicht eingerichtet. install-legacy.sh erneut ausführen.";
@@ -209,18 +210,21 @@ export async function switchPr(exec: Exec, o: SwitchOpts): Promise<PrMarker> {
   if (sha !== o.expectSha) throw new UpdateError(409, PR_CHANGED);
   if (!(await hasGuard(exec, o.root, n, sha))) throw new UpdateError(409, "Dieser PR ist zu alt zum Testen, erst auf main rebasen");
   const prodSha = prev?.prodSha || head;
+  if (!SHA_RE.test(prodSha)) throw new UpdateError(500, "Production-Stand im Marker ist ungültig");
   // Wächter aus dem Production-Stand, nie aus einem PR (auch nicht beim Wechsel von einem PR auf den nächsten)
   const guard = await safe(exec)(["git", "-C", o.root, "show", prodSha + ":" + GUARD_FILE], { timeoutMs: 10_000 });
   if (guard.code !== 0 || !guard.out) throw new UpdateError(500, "Der Wächter ließ sich nicht bereitstellen");
 
-  const backup = prev?.backup || backupPath(o.stateDir);
+  const backup = backupPath(o.stateDir);
   const back = async () => {
     await safe(exec)(["git", "-C", o.root, "checkout", "-q", "-f", ...(branch === "main" ? ["main"] : ["--detach", head])], { timeoutMs: 30_000 });
     await safe(exec)([o.bun, "install", "--frozen-lockfile"], { cwd: o.root, timeoutMs: 300_000 });
     if (prev) writeMarker(o.stateDir, prev);
     else { clearMarker(o.stateDir); rmSync(backup, { recursive: true, force: true }); }
   };
-  const m: PrMarker = { number: n, title: o.title ?? "", sha, prodSha, switchedAt: Date.now(), healthy: false, attempts: 0, backup, appDir: o.root, unit: o.unit };
+  // Erst mit healthy: true (der Wächter greift dann nicht ein): bun install und Probestart dauern bis zu 5 Minuten, ein
+  // Rückfall mitten im Wechsel wäre falsch. Scharf (healthy: false, frische Frist) erst nach dem Probestart.
+  const m: PrMarker = { number: n, title: o.title ?? "", sha, prodSha, switchedAt: Date.now(), healthy: true, attempts: 0, backup, appDir: o.root, unit: o.unit };
   try {
     if (!prev) makeBackup(o.stateDir, backup, o.maxBackup ?? MAX_BACKUP);
     writeMarker(o.stateDir, m);
@@ -236,19 +240,22 @@ export async function switchPr(exec: Exec, o: SwitchOpts): Promise<PrMarker> {
   const bad = await (o.smoke ?? smokeTest)(o.root, o.bun);
   if (bad) { await back(); throw new UpdateError(500, bad + ". Alter Stand bleibt."); }
   // Frist des Wächters (3 Minuten ohne Gesundmeldung) erst ab jetzt, nicht ab Beginn von bun install und Probestart
-  m.switchedAt = Date.now();
-  writeMarker(o.stateDir, m);
-  return m;
+  const armed: PrMarker = { ...m, healthy: false, switchedAt: Date.now() };
+  writeMarker(o.stateDir, armed);
+  return armed;
 }
 
 // Zurück zu Production von Hand (Spec Abschnitt 8). Ohne Marker (Zustand unbekannt) nur git checkout main.
-export async function leavePr(exec: Exec, o: { root: string; stateDir: string; bun: string; restore: boolean }): Promise<void> {
+// Setzt nur den Code zurück. Daten zurückspielen, Marker und Sicherung löschen macht der zurückgegebene Abschluss
+// (synchron), den der Server unmittelbar vor process.exit aufruft: sonst schriebe der noch laufende Server
+// Daten aus der Testphase in den wiederhergestellten Ordner.
+export async function leavePr(exec: Exec, o: { root: string; stateDir: string; bun: string; restore: boolean }): Promise<() => void> {
   const g = (args: string[], t?: number) => git(exec, o.root, args, t);
   const lock = await worktreeLock(exec, o.root);
   if (lock) throw new UpdateError(409, lock);
   const m = readMarker(o.stateDir);
-  if (!m) { await g(["checkout", "-q", "main"]); return; }
-  if (!/^[0-9a-f]{7,64}$/.test(m.prodSha)) throw new UpdateError(500, "Production-Stand im Marker ist ungültig");
+  if (!m) { await g(["checkout", "-q", "main"]); return () => {}; }
+  if (!SHA_RE.test(m.prodSha)) throw new UpdateError(500, "Production-Stand im Marker ist ungültig");
   const co = await safe(exec)(["git", "-C", o.root, "checkout", "-q", "main"], { timeoutMs: 30_000 });
   if (co.code !== 0) await g(["checkout", "-q", "-f", "main"]);
   await g(["reset", "-q", "--hard", m.prodSha]);
@@ -256,9 +263,11 @@ export async function leavePr(exec: Exec, o: { root: string; stateDir: string; b
   if (inst.code !== 0) throw new UpdateError(500, "bun install ging nicht: " + (inst.err || inst.out).trim().slice(-300));
   // Nur die eigene Sicherung (fester Ort), nie einen anderen Pfad aus dem Marker
   const backup = backupPath(o.stateDir);
-  if (o.restore && existsSync(backup)) restoreBackup(o.stateDir, backup);
-  clearMarker(o.stateDir);
-  rmSync(backup, { recursive: true, force: true });
+  return () => {
+    if (o.restore && existsSync(backup)) restoreBackup(o.stateDir, backup);
+    clearMarker(o.stateDir);
+    rmSync(backup, { recursive: true, force: true });
+  };
 }
 
 // Gesund melden (Spec Abschnitt 6): der Server selbst nach einer Minute Laufzeit

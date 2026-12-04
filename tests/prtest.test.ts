@@ -59,7 +59,7 @@ test("worktreeLock: weitere Worktrees oder selbst verknüpft sperren", async () 
 });
 
 // ---------- Task 4: Berechtigung, PR-Liste, Wechsel und Rückkehr ----------
-import { existsSync, mkdirSync, readFileSync as rf, statSync } from "fs";
+import { existsSync, mkdirSync, readFileSync as rf, statSync, readdirSync } from "fs";
 import { canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback } from "../server/prtest.ts";
 import { CHECK_STATE } from "../server/git.ts";
 
@@ -209,6 +209,51 @@ test("switchPr: Abbruch ohne Änderung", async () => {
   await same();
 });
 
+test("switchPr: Marker bleibt während bun install und Probestart unscharf", async () => {
+  const x = await setupPr();
+  let during: PrMarker | null = null;
+  const before = Date.now();
+  const m = await switchPr(exec, opts(x, { smoke: async () => { during = readMarker(x.state); await Bun.sleep(20); return null; } }));
+  expect(during).toMatchObject({ sha: x.pr7, healthy: true });
+  expect(readMarker(x.state)).toMatchObject({ healthy: false, attempts: 0 });
+  expect(m.switchedAt).toBeGreaterThanOrEqual(before + 20);
+  // vom PR zum PR: der gesunde Marker wird während des Wechsels nicht unscharf
+  markHealthy(x.state);
+  let during2: PrMarker | null = null;
+  await switchPr(exec, opts(x, { number: 8, expectSha: x.pr8, smoke: async () => { during2 = readMarker(x.state); return null; } }));
+  expect(during2).toMatchObject({ sha: x.pr8, healthy: true });
+  expect(readMarker(x.state)).toMatchObject({ sha: x.pr8, healthy: false });
+});
+
+test("switchPr: ungültiger prodSha im Marker bricht ab", async () => {
+  const x = await setupPr();
+  await switchPr(exec, opts(x));
+  const m = readMarker(x.state)!;
+  writeMarker(x.state, { ...m, prodSha: "--output=/tmp/x" });
+  await expect(switchPr(exec, opts(x, { number: 8, expectSha: x.pr8 }))).rejects.toThrow("ungültig");
+  expect(await sh(x.app, "git", "rev-parse", "HEAD")).toBe(x.pr7);
+});
+
+test("leavePr: Zurückspielen erst im Abschluss, spätere Schreibvorgänge zählen nicht", async () => {
+  const x = await setupPr();
+  await switchPr(exec, opts(x));
+  writeFileSync(join(x.state, "settings.json"), '{"name":"im Test"}\n');
+  const finish = await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true });
+  // Code schon zurück, Daten noch unverändert, Marker noch da
+  expect(await sh(x.app, "git", "rev-parse", "HEAD")).toBe(x.prod);
+  expect(rf(join(x.state, "settings.json"), "utf8")).toContain("im Test");
+  expect(readMarker(x.state)).not.toBeNull();
+  // der Server schreibt noch etwas, bevor er sich beendet
+  writeFileSync(join(x.state, "activity.json"), "[1]\n");
+  const backup = join(x.d, "herdr-app.pr-backup");
+  const tree = (d: string): string[] => readdirSync(d, { recursive: true } as any).map(String).sort();
+  const want = tree(backup).map(f => [f, statSync(join(backup, f)).isFile() ? rf(join(backup, f), "utf8") : ""]);
+  finish();
+  expect(tree(x.state).map(f => [f, statSync(join(x.state, f)).isFile() ? rf(join(x.state, f), "utf8") : ""])).toEqual(want);
+  expect(existsSync(join(x.state, "activity.json"))).toBe(false);
+  expect(existsSync(backup)).toBe(false);
+});
+
 test("switchPr: zweiter PR behält prodSha und Sicherung", async () => {
   const x = await setupPr();
   const m1 = await switchPr(exec, opts(x));
@@ -237,7 +282,7 @@ test("leavePr: zurück auf main, mit und ohne Zurückspielen", async () => {
   const m = await switchPr(exec, opts(x));
   writeFileSync(join(x.state, "settings.json"), '{"name":"im Test"}\n');
   writeFileSync(join(x.state, "uploads", "neu.png"), "neu");
-  await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: false });
+  (await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: false }))();
   expect(await sh(x.app, "git", "rev-parse", "HEAD")).toBe(x.prod);
   expect(await sh(x.app, "git", "branch", "--show-current")).toBe("main");
   expect(readMarker(x.state)).toBeNull();
@@ -248,7 +293,7 @@ test("leavePr: zurück auf main, mit und ohne Zurückspielen", async () => {
   await switchPr(exec, opts(x));
   writeFileSync(join(x.state, "jobs.json"), "[]\n");
   writeFileSync(join(x.state, "settings.json"), '{"name":"zweiter Test"}\n');
-  await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true });
+  (await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true }))();
   expect(await sh(x.app, "git", "rev-parse", "HEAD")).toBe(x.prod);
   expect(rf(join(x.state, "settings.json"), "utf8")).toContain("im Test");
   expect(existsSync(join(x.state, "jobs.json"))).toBe(false);
@@ -258,12 +303,12 @@ test("leavePr: zurück auf main, mit und ohne Zurückspielen", async () => {
   // Sicherung ohne uploads/: laufende uploads/ bleiben
   await switchPr(exec, opts(x, { maxBackup: 5 }));
   writeFileSync(join(x.state, "uploads", "spaet.png"), "s");
-  await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true });
+  (await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true }))();
   expect(existsSync(join(x.state, "uploads", "spaet.png"))).toBe(true);
 
   // ohne Marker (unbekannter Zweig): nur zurück auf main
   await sh(x.app, "git", "checkout", "-q", "-b", "fremd");
-  await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true });
+  (await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true }))();
   expect(await sh(x.app, "git", "branch", "--show-current")).toBe("main");
   expect(rf(join(x.state, "settings.json"), "utf8")).toContain("im Test");
 });

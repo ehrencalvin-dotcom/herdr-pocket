@@ -188,7 +188,8 @@ async function prAllowed(fresh = false): Promise<boolean> {
   if (!fresh && prPerm && Date.now() - prPerm.at < 60 * 60_000) return prPerm.ok;
   const o = await exec(["git", "-C", APP_ROOT, "remote", "get-url", "origin"], { timeoutMs: 10_000 });
   const ok = o.code === 0 && (githubRepo(o.out.trim()) || "").toLowerCase() === POCKET_REPO.toLowerCase() && await canTestPrs(exec, POCKET_REPO);
-  prPerm = { at: Date.now(), ok };
+  // Nur Zusagen merken: nach einem Fehler (gh kurz nicht erreichbar, gerade angemeldet) beim nächsten Mal neu fragen
+  prPerm = ok ? { at: Date.now(), ok } : null;
   return ok;
 }
 // Einrichtungsassistent: Konten von Claude, Codex und GitHub anmelden (die CLIs laufen wie die Agents unter TOOL_ENV)
@@ -1130,9 +1131,10 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (!readMarker(STATE_DIR) && !(await prAllowed(true))) return fail(403, "Keine Berechtigung, PRs zu testen");
       updateBusy = true; broadcast({ type: "update", data: updateView() });
       try {
-        await leavePr(exec, { root: APP_ROOT, stateDir: STATE_DIR, bun: process.execPath, restore: b.restore === true });
+        const finish = await leavePr(exec, { root: APP_ROOT, stateDir: STATE_DIR, bun: process.execPath, restore: b.restore === true });
         activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Zurück zu Production", d: b.restore === true ? "Daten von vor dem Test zurückgespielt" : "" });
-        setTimeout(() => process.exit(75), 800);
+        // Daten erst unmittelbar vor dem Beenden zurückspielen, synchron, ohne await dazwischen
+        setTimeout(() => { try { finish(); } catch (e) { console.error("Zurückspielen:", e); } process.exit(75); }, 800);
         return json({ ok: true, restarting: true });
       } catch (e: any) {
         updateBusy = false; broadcast({ type: "update", data: updateView() });
@@ -1714,7 +1716,7 @@ const pushHub = new PushHub();
 if (!DOCKER) {
   const rb = takeRollback(STATE_DIR);
   if (rb) {
-    const msg = "PR #" + rb.number + " ließ sich nicht starten, zurück auf Production. Grund: " + rb.reason + (rb.codeReset ? "" : " Code nicht zurückgesetzt, bitte von Hand.");
+    const msg = "PR #" + rb.number + " ließ sich nicht starten, zurück auf Production. Grund: " + rb.reason + (rb.codeReset || rb.reason.includes("Code nicht zurückgesetzt") ? "" : " Code nicht zurückgesetzt, bitte von Hand.");
     updateFailed = msg;
     activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Rückfall auf Production", d: msg + (rb.log ? "\n\n" + rb.log.slice(-3000) : "") });
     void pushHub.notifyAll({ title: tr("Rückfall auf Production", L()), body: tr(msg, L()).slice(0, 180), pane: "" }).catch(() => {});
