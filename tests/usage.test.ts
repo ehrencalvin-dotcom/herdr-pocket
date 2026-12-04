@@ -30,3 +30,17 @@ test("limitAlerts: je Fenster und Schwelle (80, 95 Prozent) genau eine Meldung b
   expect(r.alerts.map(a => a.threshold)).toEqual([80]);
   expect(r.sent.every(k => k.includes("2000"))).toBe(true);
 });
+
+test("sendAt: fester Zeitpunkt, nach dem Zurücksetzen eines Fensters, sonst sofort", () => {
+  const { sendAt } = require("../server/usage.ts");
+  const now = 1_000_000;
+  const u = { at: now, five: { pct: 100, resetsAt: now + 3_600_000 }, week: { pct: 40, resetsAt: now + 86_400_000 } };
+  expect(sendAt({}, u, now)).toBeUndefined();
+  expect(sendAt({ afterReset: "five" }, u, now)).toBe(now + 3_600_000 + 60_000);
+  expect(sendAt({ afterReset: "week" }, u, now)).toBe(now + 86_400_000 + 60_000);
+  expect(sendAt({ at: now + 5000 }, u, now)).toBe(now + 5000);
+  expect(() => sendAt({ at: now - 1 }, u, now)).toThrow("Zeitpunkt");
+  expect(() => sendAt({ at: now + 40 * 86_400_000 }, u, now)).toThrow("Zeitpunkt");
+  expect(() => sendAt({ afterReset: "five" }, null, now)).toThrow("Limit");
+  expect(() => sendAt({ afterReset: "five" }, { ...u, five: { pct: 10, resetsAt: now - 5 } }, now)).toThrow("Limit");
+});

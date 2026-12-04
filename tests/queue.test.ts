@@ -54,3 +54,24 @@ test("due: wartende Nachrichten bei Agents, die schon eine Weile fertig sind (Zu
   ] as any[];
   expect(q.due(agents, now)).toEqual(["p1"]);
 });
+
+test("Zeitpunkt: Eintrag wartet bis 'at', auch wenn der Agent vorher fertig wird, und überlebt einen Neustart", () => {
+  const f = file();
+  const q = new PromptQueue(f);
+  const T = 1_000_000;
+  const e = q.push("p", "nach dem Limit weiter", T);
+  expect(e.at).toBe(T);
+  expect(q.onStatus("p", "done", T - 1)).toBeNull();
+  expect(q.due([{ id: "p", status: "idle", since: 0 }], T - 1)).toEqual([]);
+  expect(new PromptQueue(f).list("p")[0].at).toBe(T);
+  expect(q.due([{ id: "p", status: "idle", since: 0 }], T)).toEqual(["p"]);
+  expect(q.onStatus("p", "idle", T)?.text).toBe("nach dem Limit weiter");
+});
+
+test("Zeitpunkt: ein wartender Eintrag hält spätere ohne Zeit nicht auf", () => {
+  const q = new PromptQueue(file());
+  q.push("p", "später", 5000);
+  q.push("p", "sofort");
+  expect(q.onStatus("p", "done", 1000)?.text).toBe("sofort");
+  expect(q.list("p").map(e => e.text)).toEqual(["später"]);
+});

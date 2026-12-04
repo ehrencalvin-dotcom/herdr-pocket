@@ -3,7 +3,8 @@ import { readFileSync } from "fs";
 import { writeAtomic } from "./atomic.ts";
 import type { Status } from "./model.ts";
 
-export type QueueEntry = { id: string; text: string };
+// at: frühester Zeitpunkt (ms), z. B. wenn das Limit zurückgesetzt wird
+export type QueueEntry = { id: string; text: string; at?: number };
 
 export class PromptQueue {
   private q: Record<string, QueueEntry[]> = {};
@@ -11,7 +12,7 @@ export class PromptQueue {
     try {
       const raw = JSON.parse(readFileSync(file, "utf8"));
       for (const [k, v] of Object.entries(raw || {})) {
-        if (Array.isArray(v)) this.q[k] = v.filter((e: any) => e && typeof e.text === "string").map((e: any) => ({ id: String(e.id || crypto.randomUUID()), text: e.text }));
+        if (Array.isArray(v)) this.q[k] = v.filter((e: any) => e && typeof e.text === "string").map((e: any) => ({ id: String(e.id || crypto.randomUUID()), text: e.text, ...(typeof e.at === "number" && e.at > 0 ? { at: e.at } : {}) }));
       }
     } catch { this.q = {}; }
   }
@@ -20,8 +21,8 @@ export class PromptQueue {
     writeAtomic(this.file, JSON.stringify(this.q), 0o600, true);
   }
   list(pane: string): QueueEntry[] { return [...(this.q[pane] || [])]; }
-  push(pane: string, text: string): QueueEntry {
-    const e = { id: crypto.randomUUID(), text };
+  push(pane: string, text: string, at?: number): QueueEntry {
+    const e: QueueEntry = { id: crypto.randomUUID(), text, ...(at && at > 0 ? { at } : {}) };
     (this.q[pane] ||= []).push(e);
     this.save();
     return e;
@@ -40,13 +41,20 @@ export class PromptQueue {
   // Agents, deren Nachricht beim Statuswechsel nicht zugestellt werden konnte (z. B. Menü offen) und die seitdem
   // mindestens quietMs untätig sind: für einen neuen Versuch (main.ts)
   due(agents: { id: string; status: Status; since: number }[], now = Date.now(), quietMs = 20_000): string[] {
-    return agents.filter(a => (a.status === "idle" || a.status === "done") && this.q[a.id]?.length && now - a.since >= quietMs).map(a => a.id);
+    // Zeitversetzte Einträge: ab ihrem Zeitpunkt gilt der Agent sofort als fällig, er ist ja schon untätig
+    return agents.filter(a => {
+      if (a.status !== "idle" && a.status !== "done") return false;
+      const l = (this.q[a.id] || []).filter(e => !e.at || e.at <= now);
+      return l.length > 0 && (now - a.since >= quietMs || l.some(e => e.at));
+    }).map(a => a.id);
   }
-  onStatus(pane: string, to: Status): QueueEntry | null {
+  onStatus(pane: string, to: Status, now = Date.now()): QueueEntry | null {
     if (to !== "idle" && to !== "done") return null;
     const l = this.q[pane];
     if (!l?.length) return null;
-    const e = l.shift()!;
+    const i = l.findIndex(e => !e.at || e.at <= now);
+    if (i < 0) return null;
+    const [e] = l.splice(i, 1);
     this.save();
     return e;
   }

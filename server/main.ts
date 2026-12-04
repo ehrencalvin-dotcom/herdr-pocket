@@ -1,6 +1,6 @@
 // herdr App: HTTP-API, WebSocket und statische Dateien.
 import { DialogWatch } from "./dialogwatch.ts";
-import { usageView, limitAlerts } from "./usage.ts";
+import { usageView, limitAlerts, sendAt } from "./usage.ts";
 import { cleanSnippets } from "./snippets.ts";
 import { diagnose } from "./doctor.ts";
 import { ensureAgentToken, agentAuthOk, NotifyLimit } from "./agentapi.ts";
@@ -690,6 +690,10 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
     const text = String(b.text || "").trim(); if (!text) return fail(400, "Leere Nachricht");
+    // Später zustellen (fester Zeitpunkt oder nach dem Zurücksetzen des Limits): immer über die Warteschlange
+    let at: number | undefined;
+    try { at = sendAt(b, usageView(readJson("usage.json", null))); } catch (e: any) { return fail(400, e.message); }
+    if (at) { queue.push(a.id, text, at); scheduleState(); return json({ queued: true, at }); }
     if (a.status === "working" && !b.now) {
       queue.push(a.id, text); scheduleState();
       if (b.runline) { markRunSent(a, text); broadcast({ type: "feed", pane: a.id }); }

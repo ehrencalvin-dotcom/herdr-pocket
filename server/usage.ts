@@ -36,3 +36,17 @@ export function limitAlerts(u: Usage | null, sent: string[]): { alerts: LimitAle
   }
   return { alerts, sent: keep };
 }
+
+// Wann eine Nachricht zugestellt werden soll: fester Zeitpunkt (höchstens 30 Tage voraus) oder eine Minute nach dem
+// Zurücksetzen des 5-Stunden-Fensters bzw. des Wochenlimits. undefined: sofort bzw. sobald der Agent frei ist.
+export function sendAt(b: { at?: unknown; afterReset?: unknown }, u: Usage | null, now = Date.now()): number | undefined {
+  if (b.afterReset === "five" || b.afterReset === "week") {
+    const w = u?.[b.afterReset];
+    if (!w || !w.resetsAt || w.resetsAt <= now) throw new Error("Kein bekannter Zeitpunkt für das Zurücksetzen des Limits");
+    return w.resetsAt + 60_000;
+  }
+  if (b.at === undefined || b.at === null || b.at === "") return undefined;
+  const t = Number(b.at);
+  if (!Number.isFinite(t) || t <= now || t > now + 30 * 86_400_000) throw new Error("Zeitpunkt ungültig (in der Zukunft, höchstens 30 Tage)");
+  return t;
+}
