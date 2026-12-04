@@ -338,9 +338,16 @@ export class Actions {
     const extra = !o.shell && (kind === "codex" || kind === "opencode") ? this.engineCfg(kind, o, true) : [];
     return this.wrap((async () => {
       let ws = o.ws;
+      let newSpace = o.newSpace;
+      // Ohne Vorgabe (die App kennt nur Projekte): der Space mit dem Projektnamen, sonst ein neuer mit diesem Namen
+      if (!ws && !newSpace) {
+        const label = o.cwd.split("/").filter(Boolean).pop() || "Agent";
+        ws = this.snapshot().spaces.find(s => s.label === label)?.id;
+        if (!ws) newSpace = label;
+      }
       let tabId: string | undefined;
-      if (o.newSpace) {
-        const w = await this.callFn("workspace.create", { cwd: o.cwd, label: o.newSpace, focus: false });
+      if (newSpace) {
+        const w = await this.callFn("workspace.create", { cwd: o.cwd, label: newSpace, focus: false });
         ws = w.workspace.workspace_id;
         tabId = w.tab?.tab_id;
       } else {
@@ -373,7 +380,7 @@ export class Actions {
   async endAgent(pane: string, keepShell: boolean) {
     const a = this.agent(pane);
     await this.wrap(this.exitAgent(pane));
-    if (!keepShell) await this.wrap(this.callFn("pane.close", { pane_id: pane }));
+    if (!keepShell) { await this.wrap(this.callFn("pane.close", { pane_id: pane })); await this.closeIfEmpty(a.ws); }
     return { cwd: a.cwd, sessionId: a.sessionId, kind: a.kind || "claude", pane: keepShell ? pane : null, ws: a.ws };
   }
 
@@ -451,6 +458,28 @@ export class Actions {
     return this.wrap(this.startIn(pane, "", args, kind));
   }
   claudeHere(pane: string, cfg: Cfg) { return this.agentHere(pane, "claude", cfg); }
-  closePane(pane: string) { return this.wrap(this.callFn("pane.close", { pane_id: pane })); }
+  // Spaces sieht man in der App nicht: wird einer durch das Schließen leer, geht er mit
+  async closePane(pane: string) {
+    const snap = this.snapshot();
+    const ws = (snap.agents.find(x => x.id === pane) || snap.shells.find(x => x.id === pane))?.ws;
+    await this.wrap(this.callFn("pane.close", { pane_id: pane }));
+    if (ws) await this.closeIfEmpty(ws);
+  }
+  private async closeIfEmpty(ws: string) {
+    try {
+      const r = await this.callFn("pane.list", {});
+      if (!(r.panes || []).some((p: any) => p.workspace_id === ws)) await this.callFn("workspace.close", { workspace_id: ws });
+    } catch {}
+  }
+  // Projekt beenden: alle Fenster in diesem Ordner (Agents, auch wenn sie gerade einen Befehl in einem Unterordner
+  // ausführen, und Shells), danach dadurch leer gewordene Spaces. Gibt die Zahl der geschlossenen Fenster zurück.
+  async closeProject(dir: string): Promise<number> {
+    const inDir = (x: { cwd: string; home?: string }) => x.home === dir || x.cwd === dir || x.cwd.startsWith(dir + "/");
+    const snap = this.snapshot();
+    const panes = [...snap.agents.filter(inDir), ...snap.shells.filter(inDir)];
+    for (const p of panes) await this.wrap(this.callFn("pane.close", { pane_id: p.id }));
+    for (const ws of new Set(panes.map(p => p.ws))) await this.closeIfEmpty(ws);
+    return panes.length;
+  }
   closeSpace(ws: string) { return this.wrap(this.callFn("workspace.close", { workspace_id: ws })); }
 }
