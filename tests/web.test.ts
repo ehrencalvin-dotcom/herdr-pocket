@@ -4868,3 +4868,21 @@ test("Update: Kanal Releases zeigt Version und Notizen, Entwicklung die Commits"
     await w.happyDOM.abort(); w.close();
   } finally { UPD = was; }
 });
+
+// Am Handy zoomt die App nicht: Viewport fest, Safari-Gesten (Pinch) gesperrt; App und Anmeldeseite
+test("Kein Zoom am Handy: Viewport fest und Pinch-Geste von Safari gesperrt", async () => {
+  const { readFileSync } = await import("fs");
+  for (const f of ["web/index.html", "web/login.html"]) {
+    const vp = /<meta name="viewport" content="([^"]+)"/.exec(readFileSync(f, "utf8"))![1];
+    expect(vp).toContain("maximum-scale=1");
+    expect(vp).toContain("user-scalable=no");
+  }
+  expect(readFileSync("web/login.js", "utf8")).toContain("gesturestart");
+  const w = await boot();
+  for (const type of ["gesturestart", "gesturechange"]) {
+    const e = new w.Event(type, { cancelable: true, bubbles: true });
+    w.document.body.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+  }
+  await w.happyDOM.abort(); w.close();
+});
