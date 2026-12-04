@@ -3803,3 +3803,61 @@ test("Einstellungen: Push-Details schalten notify.detail, Vorgabe an, ganzes Obj
   expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")!.body.notify.detail).toBe(true);
   await w.happyDOM.abort(); w.close();
 });
+
+// Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
+function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
+  const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];
+  const self: any = { addEventListener: (t: string, f: any) => { h[t] = f; }, navigator: { language: lang }, skipWaiting() {}, clients: { claim() {}, matchAll: async () => [], openWindow: async (u: string) => { opened.push(u); } },
+    registration: { showNotification: async (title: string, opts: any) => { shown.push({ title, ...opts }); } } };
+  const f = (url: string, init: any) => { fetched.push({ url, ...init, body: init && init.body ? JSON.parse(init.body) : undefined }); return fetchImpl(url, init); };
+  new Function("self", "fetch", "Response", "URL", src)(self, f, Response, URL);
+  const wait = async (ev: any) => { let p: any; await h[ev.type]({ ...ev.e, waitUntil: (x: any) => { p = x; } }); await p; };
+  return { h, shown, opened, fetched,
+    push: (d: any) => wait({ type: "push", e: { data: { json: () => d } } }),
+    click: (data: any, action = "") => { let closed = false; return wait({ type: "notificationclick", e: { action, notification: { data, close: () => { closed = true; } } } }).then(() => closed); } };
+}
+
+test("Service Worker: Freigabe mit Erlauben und Ablehnen direkt aus der Mitteilung", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  const ok = () => Promise.resolve({ ok: true, status: 200 });
+  // Freigabefrage: Knöpfe in der Sprache des Geräts, Hash im data
+  let s = loadSw(src, "de-DE", ok);
+  await s.push({ title: "idlegame wartet auf dich", body: "rm -rf build", pane: "w1:p1", hash: "abc123", actions: true });
+  expect(s.shown[0].actions).toEqual([{ action: "approve", title: "Erlauben" }, { action: "deny", title: "Ablehnen" }]);
+  expect(s.shown[0].data).toEqual({ pane: "w1:p1", hash: "abc123" });
+  expect(s.shown[0].body).toBe("rm -rf build");
+  // Ohne actions keine Knöpfe
+  await s.push({ title: "x ist fertig", body: "", pane: "w1:p2" });
+  expect(s.shown[1].actions).toBeUndefined();
+  // Erlauben: answer mit Option 1, kurze Bestätigung, App nicht öffnen
+  expect(await s.click({ pane: "w1:p1", hash: "abc123" }, "approve")).toBe(true);
+  expect(s.fetched[0].url).toBe("/api/agents/w1%3Ap1/answer");
+  expect(s.fetched[0].method).toBe("POST");
+  expect(s.fetched[0].credentials).toBe("same-origin");
+  expect(s.fetched[0].headers).toEqual({ "content-type": "application/json", "X-Herdr-App": "1" });
+  expect(s.fetched[0].body).toEqual({ hash: "abc123", option: 1 });
+  expect(s.shown[2].title).toBe("Erlaubt");
+  expect(s.opened.length).toBe(0);
+  // Ablehnen: Option esc
+  await s.click({ pane: "w1:p1", hash: "abc123" }, "deny");
+  expect(s.fetched[1].body).toEqual({ hash: "abc123", option: "esc" });
+  expect(s.shown[3].title).toBe("Abgelehnt");
+  // Ohne action: App öffnen wie bisher, kein answer
+  await s.click({ pane: "w1:p1", hash: "abc123" });
+  expect(s.fetched.length).toBe(2);
+  expect(s.opened).toEqual(["/#agent-w1-p1"]);
+  // Fehler (Server lehnt ab oder offline): Hinweis und App öffnen
+  s = loadSw(src, "de-DE", () => Promise.resolve({ ok: false, status: 409 }));
+  await s.click({ pane: "w1:p1", hash: "abc123" }, "approve");
+  expect(s.shown[0].title).toBe("Ging nicht, bitte in der App antworten");
+  expect(s.opened).toEqual(["/#agent-w1-p1"]);
+  s = loadSw(src, "de-DE", () => Promise.reject(new TypeError("offline")));
+  await s.click({ pane: "w1:p1", hash: "abc123" }, "deny");
+  expect(s.shown[0].title).toBe("Ging nicht, bitte in der App antworten");
+  // Englisch
+  s = loadSw(src, "en-US", ok);
+  await s.push({ title: "t", body: "b", pane: "w1:p1", hash: "h", actions: true });
+  expect(s.shown[0].actions).toEqual([{ action: "approve", title: "Allow" }, { action: "deny", title: "Deny" }]);
+  await s.click({ pane: "w1:p1", hash: "h" }, "approve");
+  expect(s.shown[1].title).toBe("Allowed");
+});

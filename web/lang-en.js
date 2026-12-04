@@ -482,6 +482,7 @@ window.I18N_EN = {
 "Gilt für dieses Gerät": "Applies to this device",
 "Gilt für neu gestartete Sitzungen": "Applies to newly started sessions",
 "Ging nicht": "Failed",
+"Ging nicht, bitte in der App antworten": "Did not work, please answer in the app",
 "GitHub CLI fehlt": "GitHub CLI is missing",
 "GitHub anmelden": "Sign in to GitHub",
 "GitHub hat die Meldung nicht angenommen:": "GitHub did not accept the report:",
