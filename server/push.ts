@@ -47,7 +47,7 @@ export class PushHub {
 
 const PUSH_TEXT: Record<string, string> = { blocked: "wartet auf dich", done: "ist fertig", working: "arbeitet" };
 // Projekt und Status, nie Sitzungstitel. Bei einer Freigabe auf Wunsch (Einstellung notify.detail) der Befehl, gekürzt,
-// und dann Knöpfe Erlauben/Ablehnen; ohne sichtbaren Befehl keine Knöpfe, damit niemand blind freigibt.
+// und dann Knöpfe Erlauben/Ablehnen; ohne sichtbaren oder bei gekürztem Befehl keine Knöpfe, damit niemand blind freigibt.
 // reply: letzte Antwort des Agents, bei "fertig" als Text der Mitteilung (nur mit notify.detail)
 export function pushPayload(a: { id: string; project: string }, to: Status, lang: Lang = "de", d?: Dialog | null, detail = false, reply = ""): Payload {
   const p: Payload = { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id, status: to };
@@ -55,7 +55,8 @@ export function pushPayload(a: { id: string; project: string }, to: Status, lang
   if (to === "blocked" && d && detail) {
     const text = (d.detail || d.question || "").replace(/\s+/g, " ").trim();
     if (text) p.body = text.length > 160 ? text.slice(0, 159) + "…" : text;
-    if (d.kind === "permission" && text) { p.hash = d.hash; p.actions = true; }
+    // Knöpfe nur, wenn der ganze Befehl in der Mitteilung steht: sonst könnte das Gefährliche hinter dem "…" stehen
+    if (d.kind === "permission" && text && text.length <= 160) { p.hash = d.hash; p.actions = true; }
   }
   return p;
 }
