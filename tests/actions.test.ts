@@ -17,7 +17,7 @@ function fake(screen: () => string, extra: Record<string, (p: any) => any> = {})
 }
 const snap = (status: string): Snapshot => ({
   ok: true, spaces: [], shells: [],
-  agents: [{ id: "w1:p1", ws: "w1", tab: "w1:t1", project: "x", cwd: "/home/alex/src/x", title: "t", status: status as any, sessionId: "sid-1", since: 0 }],
+  agents: [{ id: "w1:p1", ws: "w1", tab: "w1:t1", project: "x", cwd: "/home/alex/src/x", title: "t", status: status as any, sessionId: "sid-1", since: 0, kind: "claude" }],
 });
 
 test("answer mit passendem Hash sendet die Option", async () => {
@@ -537,21 +537,32 @@ test("resume und restart bei opencode: gültiges Modell bleibt, veraltetes fäll
   expect(r.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["--session", "sid-1", "-m", "litellm/qwen"]);
 });
 
-// Vor jedem Start von Claude (neu, hier im Fenster, fortsetzen) die Ersteinrichtung vorbelegen, bei Codex nicht
-test("Vor dem Start von Claude läuft die Vorbelegung, bei Codex nicht", async () => {
-  const { fn } = startFake();
-  const a = new Actions(fn as any, () => snap("idle"), 0);
-  let n = 0;
-  a.beforeClaude = () => { n++; };
-  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
-  expect(n).toBe(1);
-  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "codex" } as any);
-  expect(n).toBe(1);
-  await a.claudeHere("w1:p1", { mode: "auto" });
-  expect(n).toBe(2);
-  // Fehler in der Vorbelegung verhindern den Start nicht
-  a.beforeClaude = () => { throw new Error("kaputt"); };
-  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
+test("restartAgent: hängender Codex wird hart beendet (Prozesse nach Art gesucht)", async () => {
+  let alive = true;
+  const { fn } = fake(() => idle, { "pane.get": () => ({ pane: { agent: alive ? "codex" : null } }) });
+  const kills: string[] = [];
+  const a = new Actions(fn as any, () => codexSnap("working"), 0, (_p, sig, kind) => { kills.push(sig + ":" + kind); alive = false; return 1; });
+  await a.restartAgent("w1:p1", {}, true);
+  expect(kills).toEqual(["SIGTERM:codex"]);
+});
+
+test("sendPrompt an Codex: zwei gleichzeitige Nachrichten vermischen sich nicht", async () => {
+  const { calls, fn } = fake(() => idle, { "pane.send_input": async () => { await Bun.sleep(20); return {}; } });
+  const a = new Actions(fn as any, () => codexSnap("idle"), 0);
+  await Promise.all([a.sendPrompt("w1:p1", "A"), a.sendPrompt("w1:p1", "B")]);
+  expect(calls.filter(c => c.m === "pane.send_input" || c.m === "pane.send_keys").map(c => c.p.text ?? c.p.keys[0])).toEqual(["A", "enter", "B", "enter"]);
+});
+
+test("startAgent ohne Space, wenn es in herdr keinen gibt: legt einen mit dem Projektnamen an statt zu scheitern", async () => {
+  const { calls, fn } = fake(() => idle, {
+    "workspace.create": () => ({ workspace: { workspace_id: "w7" }, tab: { tab_id: "w7:t1" } }),
+    "tab.create": () => { throw new Error("herdr: no active workspace"); },
+    "pane.list": () => ({ panes: [{ pane_id: "w7:p1", tab_id: "w7:t1" }] }),
+  });
+  const pane = await new Actions(fn as any, () => snap("idle")).startAgent({ cwd: "/home/alex/src/x", shell: true } as any);
+  expect(pane).toBe("w7:p1");
+  expect(calls.find(c => c.m === "workspace.create")!.p).toMatchObject({ cwd: "/home/alex/src/x", label: "x" });
+  expect(calls.some(c => c.m === "tab.create")).toBe(false);
 });
 
 // Die App kennt nur Projekte und Agents. Spaces legt sie im Hintergrund an: einer je Projekt, mit dem Projektnamen.
@@ -609,4 +620,21 @@ test("Fenster schließen: ist der Space danach leer, wird er mit geschlossen", a
   calls.length = 0; open = ["w1:p5", "w1:p6"];
   await a.closePane("w1:p5");
   expect(calls.some(c => c.m === "workspace.close")).toBe(false);
+});
+
+// Vor jedem Start von Claude (neu, hier im Fenster, fortsetzen) die Ersteinrichtung vorbelegen, bei Codex nicht
+test("Vor dem Start von Claude läuft die Vorbelegung, bei Codex nicht", async () => {
+  const { fn } = startFake();
+  const a = new Actions(fn as any, () => snap("idle"), 0);
+  let n = 0;
+  a.beforeClaude = () => { n++; };
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
+  expect(n).toBe(1);
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "codex" } as any);
+  expect(n).toBe(1);
+  await a.claudeHere("w1:p1", { mode: "auto" });
+  expect(n).toBe(2);
+  // Fehler in der Vorbelegung verhindern den Start nicht
+  a.beforeClaude = () => { throw new Error("kaputt"); };
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
 });

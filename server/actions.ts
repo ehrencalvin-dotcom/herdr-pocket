@@ -1,26 +1,44 @@
 // Steuerbefehle an herdr. Alles, was in einen Agent oder eine Shell schreibt, läuft hier durch.
+import { basename } from "path";
 import { parseTip } from "./tip.ts";
-import { call as herdrCall, HerdrError } from "./herdr.ts";
+import { call as herdrCall, HerdrError, DEFAULT_SOCKET } from "./herdr.ts";
 import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, markOpencodeCursor, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
 import { readFileSync, readdirSync } from "fs";
 import { catalogOf, engineArgs, pick, ENGINE_NAME, CLAUDE_MODELS, CLAUDE_EFFORTS, type Catalog, type Engine } from "./models.ts";
 
 type CallFn = (method: string, params: object, opts?: object) => Promise<any>;
-export type KillFn = (pane: string, signal: "SIGTERM" | "SIGKILL") => number;
+export type KillFn = (pane: string, signal: "SIGTERM" | "SIGKILL", kind?: string) => number;
 
-// Claude-Prozesse einer Pane finden: herdr gibt jedem Kind HERDR_PANE_ID mit. Nur die oberste Claude-Instanz
-// (Elternprozess ist kein claude), Kinder wie Subagents oder MCP-Server enden mit ihr.
-export function killPaneClaude(pane: string, signal: "SIGTERM" | "SIGKILL"): number {
+// Prozesse des Agents einer Pane finden: herdr gibt jedem Kind HERDR_PANE_ID mit. Agent ist der oberste Prozess, dessen
+// Programmname (comm oder ein Pfad in der Kommandozeile) zur Art passt (claude, codex als Node-Skript oder Binary,
+// opencode), dazu alle seine Nachfahren (Subagents, MCP-Server, das native Codex-Binary). Shell und andere Jobs bleiben.
+// socket: nur Prozesse dieses herdr (eine zweite Installation unter derselben UID hat dieselben kurzen Pane-IDs);
+// Prozesse ohne HERDR_SOCKET_PATH (ältere herdr) zählen mit.
+export function paneAgentPids(pane: string, kind = "claude", proc = "/proc", socket?: string): number[] {
   const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
-  let n = 0;
-  for (const d of readdirSync("/proc")) {
-    if (!/^\d+$/.test(d) || read(`/proc/${d}/comm`).trim() !== "claude") continue;
-    if (!read(`/proc/${d}/environ`).split("\0").includes("HERDR_PANE_ID=" + pane)) continue;
-    const ppid = read(`/proc/${d}/stat`).replace(/^.*\) /, "").split(" ")[1];
-    if (ppid && read(`/proc/${ppid}/comm`).trim() === "claude") continue;
-    try { process.kill(+d, signal); n++; } catch {}
+  const all = new Map<number, { ppid: number; hit: boolean }>();
+  const isKind = (comm: string, argv: string[]) => comm === kind || comm === "." + kind || argv.slice(0, 2).some(a => a.split("/").pop() === kind);
+  for (const d of readdirSync(proc)) {
+    if (!/^\d+$/.test(d)) continue;
+    const env = read(`${proc}/${d}/environ`).split("\0");
+    if (!env.includes("HERDR_PANE_ID=" + pane)) continue;
+    const sock = env.find(e => e.startsWith("HERDR_SOCKET_PATH="));
+    if (socket && sock && sock !== "HERDR_SOCKET_PATH=" + socket) continue;
+    const ppid = +(read(`${proc}/${d}/stat`).replace(/^.*\) /, "").split(" ")[1] || 0);
+    all.set(+d, { ppid, hit: isKind(read(`${proc}/${d}/comm`).trim(), read(`${proc}/${d}/cmdline`).split("\0").filter(Boolean)) });
   }
+  const roots = [...all].filter(([, p]) => p.hit && !all.get(p.ppid)?.hit).map(([pid]) => pid);
+  const out = new Set(roots);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [pid, p] of all) if (!out.has(pid) && out.has(p.ppid)) { out.add(pid); grew = true; }
+  }
+  return [...out];
+}
+export function killPaneAgent(pane: string, signal: "SIGTERM" | "SIGKILL", kind = "claude"): number {
+  let n = 0;
+  for (const pid of paneAgentPids(pane, kind, "/proc", DEFAULT_SOCKET)) { try { process.kill(pid, signal); n++; } catch {} }
   return n;
 }
 export type Mode = "default" | "acceptEdits" | "plan" | "auto";
@@ -50,7 +68,7 @@ export function footerMode(screen: string): Mode | null {
 }
 
 export class Actions {
-  constructor(private callFn: CallFn = herdrCall, private snapshot: () => Snapshot, private waitMs = 400, private killFn: KillFn = killPaneClaude) {}
+  constructor(private callFn: CallFn = herdrCall, private snapshot: () => Snapshot, private waitMs = 400, private killFn: KillFn = killPaneAgent) {}
   // Modellkataloge der eingerichteten Agents (models.ts), setzt main.ts
   catalogs: () => Catalog[] = () => [];
 
@@ -102,7 +120,7 @@ export class Actions {
   }
 
   // Startauftrag, der wegen eines blockierenden Terminals nicht raus konnte: main.ts reiht ihn in die Warteschlange
-  onPending: ((pane: string, text: string) => void) | null = null;
+  onPending: ((pane: string, text: string, cwd?: string) => void) | null = null;
 
   // Was im Terminal gerade das Eingabefeld verdeckt, als Hinweis für dich. null = frei
   async blocker(pane: string): Promise<string | null> {
@@ -117,9 +135,19 @@ export class Actions {
   // Zuletzt gesendete Nachricht je Agent: verwirft ein Hook sie (cache-tax), kennt Claude Code den Text nicht mehr
   lastSent = new Map<string, { text: string; at: number }>();
 
+  // Je Pane nur ein Senden zur Zeit: sonst tippt Codex/opencode "A", "B", Enter, Enter und bekommt "AB" als eine Nachricht
+  private sending = new Map<string, Promise<unknown>>();
   // force: ohne Prüfung auf blockierende Anzeigen (Beenden mit /exit muss immer gehen)
   async sendPrompt(pane: string, text: string, force = false) {
     if (!text.trim()) throw new ActionError(400, "Leere Nachricht");
+    const prev = this.sending.get(pane) ?? Promise.resolve();
+    const job = prev.catch(() => {}).then(() => this.sendNow(pane, text, force));
+    const tail = job.catch(() => {});
+    this.sending.set(pane, tail);
+    void tail.then(() => { if (this.sending.get(pane) === tail) this.sending.delete(pane); });
+    return job;
+  }
+  private async sendNow(pane: string, text: string, force: boolean) {
     const b = force ? null : await this.blocker(pane).catch(() => null);
     if (b) throw new ActionError(409, b);
     this.lastSent.set(pane, { text, at: Date.now() });
@@ -342,14 +370,15 @@ export class Actions {
     const extra = !o.shell && (kind === "codex" || kind === "opencode") ? this.engineCfg(kind, o, true) : [];
     return this.wrap((async () => {
       let ws = o.ws;
+      let tabId: string | undefined;
+      // Ohne Vorgabe (die App kennt nur Projekte): der Space mit dem Projektnamen, sonst ein neuer mit diesem Namen.
+      // Gilt auch, wenn in herdr gerade gar kein Space offen ist.
       let newSpace = o.newSpace;
-      // Ohne Vorgabe (die App kennt nur Projekte): der Space mit dem Projektnamen, sonst ein neuer mit diesem Namen
       if (!ws && !newSpace) {
-        const label = o.cwd.split("/").filter(Boolean).pop() || "Agent";
-        ws = this.snapshot().spaces.find(s => s.label === label)?.id;
+        const label = basename(o.cwd.replace(/\/+$/, "")) || "herdr";
+        ws = (this.snapshot().spaces || []).find(s => s.label === label)?.id;
         if (!ws) newSpace = label;
       }
-      let tabId: string | undefined;
       if (newSpace) {
         const w = await this.callFn("workspace.create", { cwd: o.cwd, label: newSpace, focus: false });
         ws = w.workspace.workspace_id;
@@ -373,7 +402,7 @@ export class Actions {
         try { await this.sendPrompt(pane, o.prompt); }
         catch (e) {
           // Terminal blockt (z. B. Ordner-Vertrauen): Auftrag geht raus, sobald der Agent frei ist
-          if (e instanceof ActionError && e.status === 409 && this.onPending) this.onPending(pane, o.prompt);
+          if (e instanceof ActionError && e.status === 409 && this.onPending) this.onPending(pane, o.prompt, o.cwd);
           else throw e;
         }
       }
@@ -426,7 +455,7 @@ export class Actions {
       const mode = footerMode(await this.screen(pane).catch(() => "")) || (MODES.includes(cfg.mode as Mode) ? cfg.mode as Mode : undefined);
       const model = [...MODELS].find(m => cfg.model && (cfg.model === m || cfg.model.includes("-" + m)));
       const effort = cfg.effort && EFFORTS.has(cfg.effort) ? cfg.effort : undefined;
-      await this.stopHard(pane, a.status === "idle" || a.status === "done");
+      await this.stopHard(pane, a.status === "idle" || a.status === "done", kind);
       const args = kind === "claude" ? this.args({ mode, model, effort }) : this.engineCfg(kind, cfg, false);
       await this.startIn(pane, a.cwd, fresh ? args : [...Actions.resumeArgs(kind, a.sessionId!), ...args], kind);
       return pane;
@@ -440,14 +469,14 @@ export class Actions {
     }
     return false;
   }
-  private async stopHard(pane: string, calm: boolean) {
+  private async stopHard(pane: string, calm: boolean, kind = "claude") {
     if (calm) { try { await this.exitAgent(pane); return; } catch {} }
     await this.callFn("pane.send_keys", { pane_id: pane, keys: ["ctrl+c"] }).catch(() => {});
     await this.sleep(this.waitMs ? 300 : 0);
     await this.callFn("pane.send_keys", { pane_id: pane, keys: ["ctrl+c"] }).catch(() => {});
     if (await this.gone(pane, 12)) return;
-    if (this.killFn(pane, "SIGTERM") && await this.gone(pane, 12)) return;
-    this.killFn(pane, "SIGKILL");
+    if (this.killFn(pane, "SIGTERM", kind) && await this.gone(pane, 12)) return;
+    this.killFn(pane, "SIGKILL", kind);
     if (!await this.gone(pane, 12)) throw new ActionError(504, "Agent ließ sich nicht beenden");
   }
 

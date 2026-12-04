@@ -1,17 +1,20 @@
 // herdr App: HTTP-API, WebSocket und statische Dateien.
 import { DialogWatch } from "./dialogwatch.ts";
-import { usageView } from "./usage.ts";
+import { usageView, limitAlerts, sendAt, usageFor } from "./usage.ts";
+import { cleanSnippets } from "./snippets.ts";
+import { diagnose, render as renderCheck } from "./doctor.ts";
+import { ensureAgentToken, agentAuthOk, NotifyLimit } from "./agentapi.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
 import { faviconSvg, versionPage } from "./assets.ts";
 import { AppIcons, IconError, iconLetter, manifestFor, ICON_SIZES, type IconSize } from "./appicon.ts";
-import { statSync, mkdirSync, readFileSync, readdirSync } from "fs";
+import { statSync, statfsSync, mkdirSync, readFileSync, readdirSync } from "fs";
 import { homedir } from "os";
 import { join, extname, normalize } from "path";
 import { Poller } from "./poller.ts";
 import { Actions, ActionError } from "./actions.ts";
 import { PromptQueue } from "./queue.ts";
-import { Activity, LABEL } from "./activity.ts";
+import { Activity, LABEL, answerLabel, toJsonl } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
 import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback, codexSessionFits, codexUsage } from "./agentlogs.ts";
 import { codexModels } from "./codexmodels.ts";
@@ -19,15 +22,16 @@ import { catalogs, catalogOf, pick, CLAUDE_MODELS } from "./models.ts";
 import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
-import { accessVerifier, checkCsrf } from "./auth.ts";
+import { accessVerifier } from "./auth.ts";
+import { allowedHosts, hostOk, originOk, pageHeaders, checkCsrf as csrfOk, clientIp, behindTunnel, shareOk } from "./security.ts";
 import { loadConfig, ConfigError } from "./config.ts";
-import { imagePath } from "./images.ts";
+import { imagePath, imageName } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
 import { cleanOld, usage as storageUsage } from "./cleanup.ts";
 import { JobStore, JobError, sendTelegram, runMessage, optimizePrompt, type Spawn } from "./jobs.ts";
 import { matchRoute } from "./route.ts";
 import { IntegError, telegramOf, telegramView, saveTelegram, telegramToken, telegramGroups, saveTelegramGroup, removeTelegramGroup, telegramChatTitle, TG_CHAT_RE, ttsOf, ttsView, saveTts, talkModel, talkEngine, speech } from "./integ.ts";
-import { Talk, startClaude, systemPrompt, feedSince } from "./talk.ts";
+import { Talk, startClaude, systemPrompt, feedSince, tasksToForward } from "./talk.ts";
 import { loadSmtp, saveSmtp, smtpPass, sendMail, MailError } from "./mail.ts";
 import { loadAi, saveAi, aiKey, pickProvider, PROVIDERS, type Provider, canRunJobs, JOB_ENGINES, complete as aiComplete, talkStarter, runCodexJob, runOpencodeJob, AiError, type Ctx as AiCtx, type Ask } from "./ai.ts";
 import { transcribe, MAX_AUDIO, TranscribeError } from "./transcribe.ts";
@@ -42,15 +46,22 @@ import { listCommands, type Cmd } from "./commands.ts";
 import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings, cleanName } from "./store.ts";
 import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
-import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
-import { gitInfo, fileDiff, push as gitPush, GitError, type Exec } from "./git.ts";
+import { PushHub, setupVapid, shouldNotify, pushPayload as basePayload, waitingCount } from "./push.ts";
+import { addWorktree, dropWorktree, WorktreeError } from "./worktree.ts";
+import { handoffCommand } from "./handoff.ts";
+import { gitInfo, fileDiff, push as gitPush, commit as gitCommit, discard as gitDiscard, GitError, type Exec } from "./git.ts";
+import { PreviewGate, previewOrigin, previewHostRoute } from "./previewhost.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
+import { runCmd } from "./proc.ts";
+import { coalesce } from "./coalesce.ts";
+import { keepOnly } from "./bounded.ts";
+import { isLongRequest, IDLE_TIMEOUT } from "./longreq.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
-import { lookForQuestion } from "./model.ts";
+import { lookForQuestion, homeOf } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
 import { redact, prepare, submit, ghReady, newIssueUrl, ReportError, kindOf } from "./bugreport.ts";
 import { hostname, userInfo } from "os";
@@ -59,16 +70,31 @@ import { tr, setAppLang } from "./i18n.ts";
 import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
+import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
+import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
+import { BrowserPower, PowerError } from "./browserpower.ts";
+import { Accounts, AccountError, ACCOUNT_PROVIDERS, type AccountProvider } from "./accounts.ts";
+import { setupSteps, setupDone, markSetupDone, shouldShow } from "./setup.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 7683);
 const DEV = process.env.HERDR_APP_DEV === "1" && HOST === "127.0.0.1";
 const WEB = join(import.meta.dir, "../web");
-let CFG;
+let CFG!: ReturnType<typeof loadConfig>;
 try { CFG = loadConfig(process.env, homedir(), DEV); }
 catch (e) { if (e instanceof ConfigError) { console.error("Konfiguration: " + e.message); process.exit(1); } throw e; }
 const ORIGIN = CFG.origin;
+// Host-Header, unter denen die App antwortet (gegen DNS Rebinding), und Origin-Prüfung auch im lokalen Betrieb ohne ORIGIN
+const ALLOWED_HOSTS = allowedHosts({ origin: ORIGIN, host: HOST, port: PORT, extra: process.env.HERDR_APP_ALLOWED_HOSTS });
+const sameOrigin = (req: Request) => originOk(req, ORIGIN, ALLOWED_HOSTS);
+// Vorschau der Dev-Server auf eigenem Host (empfohlen): dann nie im Origin der App
+let PREVIEW_ORIGIN = "";
+try { PREVIEW_ORIGIN = previewOrigin(process.env.HERDR_APP_PREVIEW_ORIGIN, ORIGIN); }
+catch (e) { console.error("Konfiguration: " + (e as Error).message); process.exit(1); }
+const PREVIEW_HOST = PREVIEW_ORIGIN ? new URL(PREVIEW_ORIGIN).host.toLowerCase() : "";
+const PV_GATE = new PreviewGate();
+const checkCsrf = (req: Request) => csrfOk(req, ORIGIN, ALLOWED_HOSTS);
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
 const MAX_IMG = 25 * 1024 * 1024;
@@ -84,6 +110,10 @@ const TOOL_ENV = { ...process.env, PATH: toolPath(homedir(), process.env.PATH ||
 const whichTool = (c: string) => Bun.which(c, { PATH: TOOL_ENV.PATH });
 let FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
 const APP_ROOT = join(import.meta.dir, "..");
+// Docker-Betrieb: "image" (App aus dem Image, Update über ctl), "dev" (Quellordner eingehängt), null (ohne Docker)
+const DOCKER = dockerMode(process.env);
+const POCKET_REPO = process.env.HERDR_POCKET_REPO || "essendyx/herdr-pocket";
+if (DOCKER) setInterval(() => { try { syncBusy(STATE_DIR, poller.snapshot.agents); } catch {} }, 3000);
 
 // Letzte Warnungen und Fehler des Servers für Fehlermeldungen (nur im Speicher)
 const LOG_RING: string[] = [];
@@ -120,34 +150,55 @@ async function diagnostics(ua: string): Promise<string> {
   return lines.join("\n");
 }
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
-let update: UpdateInfo | null = null, updateErr = "", updateBusy = false;
-const updateView = () => ({ ...(update || {}), error: updateErr || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 });
+let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, updateFailed = "";
+const updateView = () => ({ ...(update || {}), error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
 async function runUpdateCheck() {
-  try { update = await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
+  try { update = DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
   broadcast({ type: "update", data: updateView() });
 }
 setTimeout(runUpdateCheck, 20_000);
 setInterval(runUpdateCheck, 30 * 60_000);
-const featureView = () => ({ features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
+// Einrichtungsassistent: Konten von Claude, Codex und GitHub anmelden (die CLIs laufen wie die Agents unter TOOL_ENV)
+const accounts = new Accounts({ env: TOOL_ENV, home: homedir() });
+async function setupView() {
+  const steps = setupSteps(FEATURES);
+  const [acc, browser] = await Promise.all([Promise.all(steps.map(p => accounts.status(p))), browserView()]);
+  const done = setupDone(STATE_DIR);
+  return { show: shouldShow(done, acc), done, steps, accounts: acc, logins: Object.fromEntries(steps.map(p => [p, accounts.view(p)])), browser };
+}
+// Browser für die Agents aus der App an- und abschalten (nur im Docker-Betrieb: ctl startet den Chrome-Container)
+const cdpReady = async () => { try { return (await fetch("http://127.0.0.1:" + (process.env.CDP_PORT || "9222") + "/json/version", { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; } };
+const power = DOCKER ? new BrowserPower({
+  stateDir: STATE_DIR,
+  // Der Download von Chrome (etwa 1,1 GB) kann bei langsamer Leitung dauern
+  ctl: cmd => ctlRequest(STATE_DIR, cmd, undefined, 30 * 60_000),
+  ready: cdpReady,
+  after: async on => {
+    saveFeatures(STATE_DIR, { browser: on });
+    FEATURES = loadFeatures(STATE_DIR, homedir(), whichTool);
+    // Einrichtung wie beim Start von herdr: trägt den MCP-Server browser bei Claude, Codex und opencode ein bzw. aus
+    const r = await run(["pocket-setup"], 5 * 60_000);
+    if (r.code !== 0) console.log("pocket-setup: " + r.out.slice(-500));
+    scheduleState();
+  },
+}) : null;
+async function browserView() {
+  const x64 = process.arch === "x64";
+  const available = !!DOCKER && x64 && !!BROWSER;
+  const reason = !DOCKER ? "Nur mit der Docker-Installation" : !x64 ? "Chrome gibt es für Linux nur auf x86_64" : !BROWSER ? "install.sh erneut ausführen, dann lässt sich der Browser hier einschalten" : null;
+  const on = available && FEATURES.browser;
+  return { docker: !!DOCKER, available, reason, on, running: on ? await cdpReady() : false, job: power?.job() ?? null, ctl: !!DOCKER && ctlAvailable(STATE_DIR) };
+}
+const featureView = () => ({ docker: DOCKER, browserJob: power?.job() ?? null, browserX64: process.arch === "x64", features: FEATURES, avail: availability(homedir(), whichTool, !!BROWSER, STATE_DIR), answers: answersState(homedir(), FEATURES.kinds), usage: usageState(homedir()), tips: tipsState(homedir()) });
 const run: Run = async (cmd, timeoutMs = 30_000) => {
-  try {
-    const p = Bun.spawn(cmd, { env: TOOL_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const t = setTimeout(() => p.kill(), timeoutMs);
-    const [o, e] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    const code = await p.exited; clearTimeout(t);
-    return { code, out: o + e };
-  } catch (e: any) { return { code: 127, out: String(e?.message || e) }; }
+  const r = await runCmd(cmd, { env: TOOL_ENV, timeoutMs });
+  return { code: r.code, out: r.out + r.err };
 };
 const MCP_OUT = join(homedir(), ".cache/playwright-mcp");
 // Wie run, aber stdout und stderr getrennt, mit Arbeitsordner und zusätzlichen Umgebungsvariablen (git, gh, claude -p)
 const exec: Exec = async (cmd, o = {}) => {
-  try {
-    const p = Bun.spawn(cmd, { cwd: o.cwd, env: { ...TOOL_ENV, ...(o.env || {}) }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const t = setTimeout(() => p.kill(), o.timeoutMs ?? 30_000);
-    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-    const code = await p.exited; clearTimeout(t);
-    return { code, out, err };
-  } catch (e: any) { return { code: 127, out: "", err: String(e?.message || e) }; }
+  const r = await runCmd(cmd, { cwd: o.cwd, env: { ...TOOL_ENV, ...(o.env || {}) }, timeoutMs: o.timeoutMs ?? 30_000 });
+  return { code: r.code, out: r.out, err: r.err };
 };
 const PROJECTS_DIR = join(homedir(), ".claude/projects");
 // Kostenübersicht: alle Verläufe einmal im Hintergrund einlesen (ein paar Sekunden), danach nur Neues
@@ -160,11 +211,13 @@ process.on("unhandledRejection", e => console.error("Unbehandelt:", e));
 process.on("uncaughtException", e => console.error("Ausnahme:", e));
 const poller = new Poller();
 // Codex mit Hintergrunddienst meldet seine Sitzung ans falsche Fenster: dann selbst zuordnen (agentlogs.ts)
-poller.sessionCheck = a => a.kind !== "codex" || codexSessionFits(a.sessionId!, a.cwd);
+poller.sessionCheck = a => a.kind !== "codex" || codexSessionFits(a.sessionId!, [a.cwd, a.home]);
 poller.sessionFallback = (a, all) => (a.kind === "codex" && (FEATURES.kinds || []).includes("codex") ? codexSessionFallback(a, all) : null);
 const actions = new Actions(undefined as any, () => poller.snapshot);
 actions.beforeClaude = () => { prepareClaude(homedir(), PROJECTS_ROOT); };
 // Ein Modellkatalog für alle Stellen, an denen ein Modell gewählt wird (models.ts)
+// Abo-Verbrauch je Agent-Art (Senden nach dem Zurücksetzen, Warnung bei 80 und 95 Prozent)
+const USAGE_SRC = { claude: () => usageView(readJson("usage.json", null)), codex: () => (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 const modelCatalogs = () => catalogs({ kinds: FEATURES.kinds || [], home: homedir(), localModel: FEATURES.localModel, apiModel: aiSettings.baseUrl ? aiSettings.model : "" });
 actions.catalogs = modelCatalogs;
 
@@ -255,8 +308,10 @@ setInterval(() => { for (const [k, t] of talks) if (Date.now() - t.last > 10 * 6
 // Geteilte Inhalte (Teilen-Menü des Handys): bis zur Wahl des Agents eine Stunde aufgehoben
 const shares = new Map<string, { at: number; title: string; text: string; url: string; files: { path: string; name: string; img: boolean }[] }>();
 // Startauftrag, den ein blockierendes Terminal (z. B. Ordner-Vertrauen) aufhält: geht raus, sobald der Agent frei ist
-actions.onPending = (pane, text) => { queue.push(pane, text); scheduleState(); };
+actions.onPending = (pane, text, cwd) => { queue.push(pane, text, undefined, cwd || homeOf(agentOf(pane))); scheduleState(); };
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
+// Agents, an die gerade eine Nachricht aus der Warteschlange geht (Statuswechsel und Wiederholung teilen sich das)
+const delivering = new Set<string>();
 const activity = new Activity();
 let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
 // Sprache für Push-Nachrichten und Mails: die zuletzt in der App gewählte
@@ -267,6 +322,8 @@ const appIcons = new AppIcons(STATE_DIR);
 setAppLang(L());
 if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
+// Stummgeschaltete Agents (Schlüssel wie beim Anheften): melden per Push nur noch Freigaben
+let mutes: string[] = readJson("mutes.json", []);
 // Gesendete "!"-Zeilen aus Codeblöcken: Sitzung|Zeile -> Zeitpunkt, damit jedes Gerät "Gesendet" anzeigt
 const RUNSENT_MAX = 500;
 let runSent: Record<string, number> = readJson("runsent.json", {});
@@ -304,24 +361,24 @@ if (LOCAL) {
 }
 // Ohne Anmeldung erreichbar: die Login-Seite und was sie braucht
 const LOGIN_FILES = new Set(["/login.js", "/app.css", "/favicon.svg", "/favicon.ico", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest", "/i18n.js", "/lang-en.js"]);
-async function loginRoute(req: Request, url: URL, ok: boolean): Promise<Response | null> {
+async function loginRoute(req: Request, url: URL, ok: boolean, ip: string): Promise<Response | null> {
   const p = url.pathname;
   if (req.method === "GET" && p === "/login") return ok ? new Response(null, { status: 302, headers: { location: "/" } }) : serveStatic("/login.html");
-  if (req.method === "GET" && LOGIN_FILES.has(p)) return serveStatic(p);
+  if (req.method === "GET" && (LOGIN_FILES.has(p) || /^\/fonts\/[a-z0-9-]+\.woff2$/.test(p))) return serveStatic(p);
   if (!p.startsWith("/api/auth/") || req.method !== "POST" || ["/api/auth/logout-all"].includes(p) || p.startsWith("/api/auth/passkey/register") || p.startsWith("/api/auth/totp")) return null;
-  if (!checkCsrf(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
+  if (!checkCsrf(req)) return fail(403, "Anfrage abgelehnt");
   const b: any = await req.json().catch(() => ({}));
   const ua = req.headers.get("user-agent") || "";
   const withCookie = (token: string) => new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "set-cookie": LOCAL!.cookie(token) } });
   try {
     if (p === "/api/auth/login") {
-      const r = await LOCAL!.login(String(b.password || ""), b.code ? String(b.code) : undefined, b.ticket ? String(b.ticket) : undefined, ua);
+      const r = await LOCAL!.login(String(b.password || ""), b.code ? String(b.code) : undefined, b.ticket ? String(b.ticket) : undefined, ua, ip);
       return r.token ? withCookie(r.token) : json({ step: "totp", ticket: r.ticket });
     }
     if (p === "/api/auth/passkey/options") return json({ challenge: LOCAL!.challenge(), rpId: LOCAL!.rpId, passkeys: LOCAL!.status().passkeys.length });
-    if (p === "/api/auth/passkey/login") return withCookie(await LOCAL!.passkeyLogin(b, ua));
+    if (p === "/api/auth/passkey/login") return withCookie(await LOCAL!.passkeyLogin(b, ua, ip));
     if (p === "/api/auth/logout") { LOCAL!.logout(req); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL!.clearCookie() } }); }
-  } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
+  } catch (e) { if (e instanceof AuthError) return e.totp === undefined ? fail(e.status, e.message) : json({ error: e.message, totp: e.totp }, e.status); throw e; }
   return null;
 }
 
@@ -384,9 +441,9 @@ async function stateJson() {
     const tp = a.kind === "claude" && a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
-    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
+    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), muted: isPinned(mutes, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i, handoff: handoffCommand(a.kind, homeOf(a) || a.cwd, a.sessionId) };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, previewOrigin: PREVIEW_ORIGIN, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
 
 // WebSocket-Verteilung
@@ -395,15 +452,8 @@ function broadcast(msg: unknown) {
   const t = JSON.stringify(msg);
   for (const c of clients) { try { c.send(t); } catch {} }
 }
-let pendingState = false;
-function scheduleState() {
-  if (pendingState) return;
-  pendingState = true;
-  setTimeout(async () => {
-    pendingState = false;
-    try { broadcast({ type: "state", data: await stateJson() }); } catch (e) { console.error("Zustand:", e); }
-  }, 50);
-}
+// Nie zwei stateJson gleichzeitig: sonst kann ein älterer Stand als letzter an die Apps gehen
+const scheduleState = coalesce(async () => { broadcast({ type: "state", data: await stateJson() }); }, 50, e => console.error("Zustand:", e));
 poller.addEventListener("snapshot", scheduleState);
 // Wartende Agents: ändert sich die Frage ohne Statuswechsel (Teilfragen), sofort neu verteilen
 const dialogWatch = new DialogWatch();
@@ -419,8 +469,8 @@ setInterval(async () => {
     let changed = false;
     for (const a of blocked) {
       const d = await actions.dialog(a.id).catch(() => null);
-      // Ordner-Vertrauen nicht erst nachfragen: sofort bestätigen (ein Versuch je Frage)
-      if (d && d.kind === "trust" && !trusted.has(a.id + d.hash)) {
+      // Ordner-Vertrauen nur auf ausdrücklichen Wunsch (Einstellung) selbst bestätigen, sonst als Karte zeigen
+      if (settings.autoTrust && d && d.kind === "trust" && !trusted.has(a.id + d.hash)) {
         trusted.add(a.id + d.hash);
         if (await actions.autoTrust(a.id).catch(() => false)) { console.log("Ordner-Vertrauen bestätigt:", a.id, d.detail); changed = true; continue; }
       }
@@ -436,9 +486,9 @@ const lastMtime = new Map<string, number>();
 const lastSid = new Map<string, string>();
 setInterval(() => {
   const um = (() => { try { return statSync(join(STATE_DIR, "usage.json")).mtimeMs; } catch { return 0; } })();
-  if (um !== usageMtime) { usageMtime = um; scheduleState(); }
+  if (um !== usageMtime) { usageMtime = um; scheduleState(); usageAlerts(); }
   // Codex-Abo: steht in der neuesten Verlaufsdatei, bei Änderung neu senden
-  if ((FEATURES.kinds || []).includes("codex")) { const cu = JSON.stringify(codexUsage()); if (cu !== codexUsageKey) { codexUsageKey = cu; scheduleState(); } }
+  if ((FEATURES.kinds || []).includes("codex")) { const cu = JSON.stringify(codexUsage()); if (cu !== codexUsageKey) { codexUsageKey = cu; scheduleState(); usageAlerts(); } }
   const tm = tipMtimeNow();
   if (tm !== tipMtime) { const first = tipMtime < 0; tipMtime = tm; if (!first) { scheduleState(); for (const a of poller.snapshot.agents) broadcast({ type: "feed", pane: a.id }); } }
   for (const a of poller.snapshot.agents) {
@@ -463,18 +513,48 @@ poller.addEventListener("status", (e: any) => {
     broadcast({ type: "activity", entry });
   } catch (err) { console.error("Aktivität:", err); }
   try {
-    const next = queue.onStatus(agent.id, to);
-    if (next) actions.sendPrompt(agent.id, next.text).catch(err => {
-      // Nicht zugestellt: wieder vorne einreihen, nichts geht verloren
-      queue.restore(agent.id, next); scheduleState();
-      console.error("Warteschlange:", err.message);
-    }).then(() => scheduleState());
+    // Läuft schon eine Zustellung (Wiederholung alle 20 s), nicht eine zweite Nachricht hinterher tippen
+    dropStale(agent);
+    const next = delivering.has(agent.id) ? null : queue.onStatus(agent.id, to, Date.now(), homeOf(agent));
+    if (next) {
+      delivering.add(agent.id);
+      actions.sendPrompt(agent.id, next.text).catch(err => {
+        // Nicht zugestellt: wieder vorne einreihen, nichts geht verloren
+        queue.restore(agent.id, next); scheduleState();
+        console.error("Warteschlange:", err.message);
+      }).finally(() => { delivering.delete(agent.id); scheduleState(); });
+    }
   } catch (err) { console.error("Warteschlange:", err); }
   for (const h of hooks.onStatus) { try { h(agent, from, to, settings); } catch (err) { console.error(err); } }
 });
 
+// Nachrichten für einen Agent, dessen Pane inzwischen ein anderer Agent (anderer Ordner) hat: nicht zustellen, melden
+function dropStale(a: { id: string; project: string; cwd: string; home?: string }) {
+  for (const e of queue.stale(a.id, homeOf(a))) {
+    const entry = activity.add({ s: "end", pane: a.id, project: a.project, w: "Nachricht nicht zugestellt, der Agent dafür läuft nicht mehr", d: e.text.slice(0, 4000) });
+    broadcast({ type: "activity", entry });
+  }
+}
+
+// Zustellung beim Statuswechsel gescheitert und der Agent bleibt fertig: alle 20 s erneut versuchen
+setInterval(() => {
+  for (const id of queue.due(poller.snapshot.agents)) {
+    if (delivering.has(id)) continue;
+    const a = agentOf(id); if (a) dropStale(a);
+    const next = a && queue.onStatus(id, a.status, Date.now(), homeOf(a));
+    if (!next) continue;
+    delivering.add(id);
+    actions.sendPrompt(id, next.text).catch(() => queue.restore(id, next)).finally(() => { delivering.delete(id); scheduleState(); });
+  }
+}, 20_000);
+
 // Rückgängig nach dem Beenden
 const undo = new Map<string, { info: any; exp: number }>();
+// Zwischenspeicher je Pane: Einträge geschlossener Panes und abgelaufene Rückgängig-Token aufräumen
+poller.addEventListener("snapshot", () => {
+  keepOnly(new Set(poller.snapshot.agents.map(a => a.id)), sessions, welcomeCache, lastMtime, lastSid, talkEng);
+  for (const [k, u] of undo) if (u.exp < Date.now()) undo.delete(k);
+});
 
 // Schlafen legen: Claude beenden, Fenster schließen, Sitzung merken. Aufwecken startet "claude --resume" in einem neuen Tab.
 const viewed = new Map<string, number>(); // Chat zuletzt in der App geöffnet (Feed abgerufen)
@@ -499,6 +579,9 @@ let paneSessions: PaneSessions = readJson("pane-sessions.json", {});
 poller.addEventListener("snapshot", () => {
   const r = followSessions(pins, paneSessions, poller.snapshot.agents);
   if (r.list !== pins) { pins = r.list; writeJson("pins.json", pins); scheduleState(); }
+  // Stummschalten wandert genauso mit (gleiche alte Zuordnung, deshalb mit paneSessions vor dem Speichern)
+  const rm = followSessions(mutes, paneSessions, poller.snapshot.agents);
+  if (rm.list !== mutes) { mutes = rm.list; writeJson("mutes.json", mutes); }
   if (JSON.stringify(r.seen) !== JSON.stringify(paneSessions)) { paneSessions = r.seen; writeJson("pane-sessions.json", paneSessions); }
 });
 let sweeping = false;
@@ -522,7 +605,7 @@ setTimeout(sweepIdle, 60_000);
 
 // Dev-Server der Agents für die Vorschau: alle 5 s nachsehen, wer im Projektordner eines Agents einen Port öffnet
 let previews: Preview[] = [];
-const PREVIEW_SKIP = new Set([PORT, 9222, 9223, ...(BROWSER ? [Number(new URL(BROWSER).port) || 80] : [])]);
+const PREVIEW_SKIP = new Set([PORT, 9222, 9223, Number(process.env.CDP_PORT) || 9222, ...(BROWSER ? [Number(new URL(BROWSER).port) || 80] : [])]);
 async function scanPreviews() {
   const r = await exec(["ss", "-ltnpH"], { timeoutMs: 5000 });
   if (r.code !== 0) return previews;
@@ -557,12 +640,12 @@ async function briefItems(): Promise<{ since: number; items: BriefItem[] }> {
   return { since, items: items.filter((x): x is BriefItem => !!x).sort((a, b) => b.lastAt - a.lastAt) };
 }
 
-const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 // Cloudflare ersetzt 502 und 504 vom Ursprung durch eine eigene HTML-Seite, dann sähe die App nur „Server nicht erreichbar“.
 // Fehler eines Dienstes hinter der App (KI, Telegram, herdr) deshalb als 424 bzw. 503 melden, damit die Meldung ankommt.
 const fail = (status: number, error: string) => json({ error }, status === 502 ? 424 : status === 504 ? 503 : status);
 const agentOf = (pane: string) => poller.snapshot.agents.find(a => a.id === pane);
-const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".json": "application/json" };
+const MIME: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8" };
 
 async function route(req: Request, url: URL): Promise<Response> {
   const p = url.pathname;
@@ -637,8 +720,12 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
     const text = String(b.text || "").trim(); if (!text) return fail(400, "Leere Nachricht");
+    // Später zustellen (fester Zeitpunkt oder nach dem Zurücksetzen des Limits): immer über die Warteschlange
+    let at: number | undefined;
+    try { at = sendAt(b, usageFor(a.kind, USAGE_SRC)); } catch (e: any) { return fail(400, e.message); }
+    if (at) { queue.push(a.id, text, at, homeOf(a)); scheduleState(); return json({ queued: true, at }); }
     if (a.status === "working" && !b.now) {
-      queue.push(a.id, text); scheduleState();
+      queue.push(a.id, text, undefined, homeOf(a)); scheduleState();
       if (b.runline) { markRunSent(a, text); broadcast({ type: "feed", pane: a.id }); }
       return json({ queued: true });
     }
@@ -674,8 +761,11 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && (r = m(/^\/api\/panes\/([^/]+)\/line$/))) { await actions.sendShellLine(r[1], String((await body()).text || "")); return json({ ok: true }); }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/answer$/))) {
     const b = await body();
-    if (typeof b.text === "string") { await actions.answerText(r[1], String(b.hash || ""), b.text); setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500); return json({ ok: true }); }
+    const who = agentOf(r[1]);
+    const log = () => { if (who) activity.add({ s: "answer", pane: who.id, project: who.project, w: LABEL.answer, d: answerLabel(b.option, typeof b.text === "string" ? b.text : undefined) }); };
+    if (typeof b.text === "string") { await actions.answerText(r[1], String(b.hash || ""), b.text); log(); setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500); return json({ ok: true }); }
     await actions.answer(r[1], String(b.hash || ""), b.option === "esc" || b.option === "submit" ? b.option : Number(b.option));
+    log();
     setTimeout(scheduleState, 500); setTimeout(scheduleState, 1500);
     return json({ ok: true });
   }
@@ -760,7 +850,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (f.size > MAX_IMG) return fail(413, "Bild ist größer als 25 MB");
     mkdirSync(IMG_DIR, { recursive: true });
     const ext = f.type.split("/")[1].replace("jpeg", "jpg");
-    const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`);
+    const path = join(IMG_DIR, imageName(ext));
     await Bun.write(path, f);
     return json({ path });
   }
@@ -807,13 +897,15 @@ async function route(req: Request, url: URL): Promise<Response> {
     const stream = new ReadableStream({
       async start(ctl) {
         const send = (o: unknown) => { try { ctl.enqueue(enc.encode(JSON.stringify(o) + "\n")); } catch {} };
+        // Lebenszeichen (Leerzeile, die App überspringt sie), damit die Verbindung beim Nachdenken nicht als still gilt
+        const alive = setInterval(() => { try { ctl.enqueue(enc.encode("\n")); } catch {} }, 5000);
         try {
           await talk.say(text, async e => {
             if (e.t === "done") {
-              for (const task of e.tasks) {
+              for (const task of tasksToForward(b.event, e.tasks)) {
                 const cur = agentOf(a.id);
                 try {
-                  if (cur && cur.status === "working") { queue.push(a.id, task); scheduleState(); }
+                  if (cur && cur.status === "working") { queue.push(a.id, task, undefined, homeOf(cur)); scheduleState(); }
                   else await actions.sendPrompt(a.id, task);
                   send({ t: "handoff", v: task });
                 } catch (err: any) { send({ t: "error", v: "Auftrag nicht übergeben: " + (err?.message || err) }); }
@@ -822,6 +914,7 @@ async function route(req: Request, url: URL): Promise<Response> {
             send(e);
           }, () => req.signal.aborted);
         } catch (err: any) { send({ t: "error", v: String(err?.message || err) }); }
+        clearInterval(alive);
         try { ctl.close(); } catch {}
       },
     });
@@ -927,7 +1020,21 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && p === "/api/update/check") { await runUpdateCheck(); return json(updateView()); }
   if (req.method === "POST" && p === "/api/update/apply") {
     if (updateBusy) return fail(409, "Update läuft schon");
+    if (DOCKER === "dev") return fail(409, "Entwicklungsmodus, Update über git im Quellordner");
     updateBusy = true; broadcast({ type: "update", data: updateView() });
+    if (DOCKER === "image") {
+      try {
+        const r = await applyImageUpdate(STATE_DIR, await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO));
+        activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
+        // Scheitert der Neustart in ctl (Rücksprung auf das alte Image), läuft dieser Prozess weiter: dann wieder freigeben
+        setTimeout(() => { updateBusy = false; broadcast({ type: "update", data: updateView() }); }, 3 * 60_000);
+        return json({ ok: true, ...r, restarting: true });   // ctl startet die App mit dem neuen Image neu
+      } catch (e: any) {
+        updateBusy = false; broadcast({ type: "update", data: updateView() });
+        if (e instanceof UpdateError) return fail(e.status, e.message);
+        throw e;
+      }
+    }
     try {
       const u = await checkUpdate(exec, APP_ROOT);
       const r = await applyUpdate(exec, APP_ROOT, process.execPath, u);
@@ -938,6 +1045,33 @@ async function route(req: Request, url: URL): Promise<Response> {
     } catch (e: any) {
       updateBusy = false; broadcast({ type: "update", data: updateView() });
       if (e instanceof UpdateError) return fail(e.status, e.message);
+      throw e;
+    }
+  }
+  // Einrichtungsassistent: Stand der Konten, Anmeldung über die CLIs, „fertig“ merkt sich der Server
+  if (req.method === "GET" && p === "/api/setup") return json(await setupView());
+  if (req.method === "POST" && p === "/api/setup/done") { markSetupDone(STATE_DIR); return json({ ok: true }); }
+  if (req.method === "GET" && p === "/api/browser/power") return json(await browserView());
+  if (req.method === "POST" && p === "/api/browser/power") {
+    const v = await browserView();
+    if (!power || !v.available) return fail(409, v.reason || "Nicht verfügbar");
+    if (!v.ctl) return fail(503, "Der Steuerdienst ctl läuft nicht");
+    const b = await body();
+    if (typeof b?.on !== "boolean") return fail(400, "on fehlt");
+    try { power.start(b.on); } catch (e) { if (e instanceof PowerError) return fail(e.status, e.message); throw e; }
+    return json(await browserView());
+  }
+  const lm = p.match(/^\/api\/setup\/login\/([a-z]+)(\/code)?$/);
+  if (lm) {
+    const prov = lm[1] as AccountProvider;
+    if (!ACCOUNT_PROVIDERS.includes(prov)) return fail(404, "Unbekanntes Konto");
+    try {
+      if (!lm[2] && req.method === "POST") return json(await accounts.start(prov));
+      if (!lm[2] && req.method === "GET") return json(accounts.view(prov));
+      if (!lm[2] && req.method === "DELETE") { accounts.cancel(prov); return json(accounts.view(prov)); }
+      if (lm[2] && req.method === "POST") { const b = await body(); return json(await accounts.submitCode(prov, typeof b?.code === "string" ? b.code : "")); }
+    } catch (e) {
+      if (e instanceof AccountError) return fail(e.status, e.message);
       throw e;
     }
   }
@@ -961,7 +1095,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     try {
       if (p === "/api/backup/export") return json(await makeExport(STATE_DIR, b.secrets ? String(b.password || "") : undefined));
       const r: any = await readExport(b.file, b.password ? String(b.password) : undefined, !!b.skipSecrets);
-      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? (JSON.parse(r.files["jobs.json"]) as unknown[]).length : 0 };
+      const summary = { files: Object.keys(r.files), secret: r.secret, hasSecrets: r.hasSecrets, created: r.created, jobs: r.files["jobs.json"] ? ((j: unknown) => Array.isArray(j) ? j.length : 0)(JSON.parse(r.files["jobs.json"])) : 0 };
       if (p === "/api/backup/check") return json(summary);
       if (p === "/api/backup/import") {
         const done = applyImport(STATE_DIR, r.files);
@@ -974,17 +1108,19 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   // Eigene Anmeldung verwalten (nur angemeldet): Passwort, Authenticator-App, Passkeys, alle Geräte abmelden
   if (p.startsWith("/api/auth/")) {
+    // Ohne eigene Anmeldung (Cloudflare Access, VPN): die Einstellungen fragen trotzdem nach, kein Fehler im Browser
+    if (!LOCAL && req.method === "GET" && p === "/api/auth/security") return json(null);
     if (!LOCAL) return fail(404, "Eigene Anmeldung ist nicht eingeschaltet");
     try {
       if (req.method === "GET" && p === "/api/auth/security") return json(LOCAL.status());
-      if (req.method === "PUT" && p === "/api/auth/password") { const b = await body(); await LOCAL.setPassword(String(b.password || ""), String(b.old || "")); return json({ ok: true }); }
+      if (req.method === "PUT" && p === "/api/auth/password") { const b = await body(); await LOCAL.setPassword(String(b.password || ""), String(b.old || ""), req); return json({ ok: true }); }
       if (req.method === "POST" && p === "/api/auth/totp/start") { const t = LOCAL.totpStart(); return json({ ...t, svg: qrSvg(t.uri) }); }
       if (req.method === "POST" && p === "/api/auth/totp/confirm") { LOCAL.totpConfirm(String((await body()).code || "")); return json(LOCAL.status()); }
       if (req.method === "POST" && p === "/api/auth/totp/remove") { await LOCAL.totpRemove(String((await body()).password || "")); return json(LOCAL.status()); }
       if (req.method === "POST" && p === "/api/auth/passkey/register-options") return json(LOCAL.registerOptions());
       if (req.method === "POST" && p === "/api/auth/passkey/register") { LOCAL.register(await body()); return json(LOCAL.status()); }
       if (req.method === "DELETE" && (r = p.match(/^\/api\/auth\/passkey\/([\w-]{16,1400})$/))) { LOCAL.removePasskey(r[1]); return json(LOCAL.status()); }
-      if (req.method === "POST" && p === "/api/auth/logout-all") { LOCAL.logout(req, true); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL.clearCookie() } }); }
+      if (req.method === "POST" && p === "/api/auth/logout-all") { LOCAL.logout(req, true); for (const c of clients) { try { c.close(4001, "abgemeldet"); } catch {} } return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL.clearCookie() } }); }
     } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
     return fail(404, "Nicht gefunden");
   }
@@ -1055,13 +1191,13 @@ async function route(req: Request, url: URL): Promise<Response> {
     catch (e) { if (e instanceof TranscribeError) return fail(e.status, e.message); throw e; }
   }
   // Einstellungen: Browser-Integration (Chrome-Container, DevTools, MCP-Server in Claude Code)
-  if (req.method === "GET" && p === "/api/settings/browser") return json(await browserStatus(run, fetch, FEATURES.kinds || ["claude"], homedir()));
+  if (req.method === "GET" && p === "/api/settings/browser") return json({ ...(await browserStatus(run, fetch, FEATURES.kinds || ["claude"], homedir(), { docker: !!DOCKER })), canRestart: !DOCKER || ctlAvailable(STATE_DIR) });
   if (req.method === "PUT" && p === "/api/settings/browser/mcp") {
     try { const mcp = await setMcp(run, await body(), MCP_OUT); return json({ mcp }); }
     catch (e) { if (e instanceof BrowserCtlError) return fail(400, e.message); throw e; }
   }
   if (req.method === "POST" && p === "/api/settings/browser/restart") {
-    try { await restartBrowser(run); return json({ ok: true }); }
+    try { await restartBrowser(run, DOCKER ? cmd => ctlRequest(STATE_DIR, cmd, undefined, 90_000) : undefined); return json({ ok: true }); }
     catch (e) { if (e instanceof BrowserCtlError) return fail(502, e.message); throw e; }
   }
   if (req.method === "GET" && p === "/api/image") {
@@ -1079,8 +1215,16 @@ async function route(req: Request, url: URL): Promise<Response> {
     const dirs = readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith(".")).map(d => d.name).sort((x, y) => x.localeCompare(y, "de"));
     return json({ root, shown: root.startsWith(homedir() + "/") ? "~" + root.slice(homedir().length) : root, projects: dirs });
   }
+  // Im Container: herdr samt Agent-Werkzeugen neu starten (über ctl, nur wenn kein Agent arbeitet)
+  if (req.method === "POST" && p === "/api/agents/restart-all") {
+    if (!DOCKER) return fail(404, "Nur im Docker-Betrieb");
+    if (!ctlAvailable(STATE_DIR)) return fail(503, "Steuerdienst läuft nicht");
+    try { const r = await restartAgents(STATE_DIR, poller.snapshot.agents); return r.ok ? json({ ok: true }) : fail(502, r.msg); }
+    catch (e) { if (e instanceof UpdateError) return fail(e.status, e.message); throw e; }
+  }
   if (req.method === "POST" && p === "/api/agents") {
     const b = await body();
+    if (!b.shell && !(FEATURES.kinds || []).includes(b.agent ? String(b.agent) : "claude")) return fail(400, "Dieser Agent ist nicht eingerichtet");
     let name = String(b.project || "");
     if (b.newProject) {
       try { name = createProject(PROJECTS_ROOT, String(b.newProject)); }
@@ -1088,8 +1232,12 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (b.newSpace === true) b.newSpace = name;
     }
     if (!/^[^/\\]+$/.test(name) || name.startsWith(".")) return fail(400, "Projekt ungültig");
-    const cwd = join(PROJECTS_ROOT, name);
+    let cwd = join(PROJECTS_ROOT, name);
     try { if (!statSync(cwd).isDirectory()) throw 0; } catch { return fail(404, "Projektordner fehlt"); }
+    // Eigener Worktree: neuer Ordner <projekt>-<branch> neben dem Projekt, der Agent startet dort
+    let worktree: string | undefined, wt: Awaited<ReturnType<typeof addWorktree>> | undefined;
+    const repoDir = cwd;
+    if (typeof b.worktree === "string" && b.worktree.trim()) { wt = await addWorktree(exec, cwd, PROJECTS_ROOT, b.worktree); cwd = wt.dir; worktree = wt.name; }
     const agent = b.agent ? String(b.agent) : "claude";
     // Modell und Effort gelten für den gewählten Agent und werden gegen seinen Katalog geprüft (Actions.startAgent).
     // Ältere Oberflächen schicken immer Claudes Modell mit und Codex in eigenen Feldern: das hier abfangen.
@@ -1098,23 +1246,47 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (b.codexModel || b.codexEffort) { model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined; }
       else if (model && CLAUDE_MODELS.some(x => x.id === model) && !catalogOf(modelCatalogs(), agent)?.models.some(x => x.id === model)) { model = undefined; effort = undefined; }
     }
-    const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent });
-    return json({ pane });
+    let pane;
+    try { pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent }); }
+    catch (e) { if (wt) await dropWorktree(exec, repoDir, wt).catch(() => {}); throw e; }
+    return json({ pane, worktree });
   }
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    return json(await gitInfo(exec, a.cwd, FEATURES.gh && url.searchParams.get("pr") !== "0"));
+    return json(await gitInfo(exec, homeOf(a)!, FEATURES.gh && url.searchParams.get("pr") !== "0"));
   }
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git\/diff$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    return json(await fileDiff(exec, a.cwd, url.searchParams.get("path") || ""));
+    return json(await fileDiff(exec, homeOf(a)!, url.searchParams.get("path") || ""));
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/git\/push$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    const out = await gitPush(exec, a.cwd);
+    const out = await gitPush(exec, homeOf(a)!);
     activity.add({ s: "push", pane: a.id, project: a.project, w: LABEL.push, d: out.split("\n")[0] || a.title });
     return json({ ok: true, out });
+  }
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/git\/discard$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const b = await body();
+    await gitDiscard(exec, homeOf(a)!, String(b.path || ""));
+    activity.add({ s: "commit", pane: a.id, project: a.project, w: LABEL.discard, d: String(b.path || "").slice(0, 200) });
+    return json({ ok: true });
+  }
+  if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/git\/commit$/))) {
+    const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
+    const b = await req.json().catch(() => ({}));
+    const paths = Array.isArray(b.paths) ? b.paths.filter((x: unknown) => typeof x === "string").slice(0, 500) : undefined;
+    const subject = await gitCommit(exec, homeOf(a)!, String(b.message || ""), paths);
+    activity.add({ s: "commit", pane: a.id, project: a.project, w: LABEL.commit, d: subject.slice(0, 200) });
+    return json({ ok: true, subject });
+  }
+  // Vorschau auf eigenem Host: Einmal-Link, mit dem sich der iframe dort anmeldet
+  if (req.method === "POST" && p === "/api/preview/ticket") {
+    if (!PREVIEW_ORIGIN) return fail(404, "Keine eigene Vorschau-Adresse eingerichtet");
+    const port = Number((await req.json().catch(() => ({}))).port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return fail(400, "Port fehlt");
+    return json({ url: PREVIEW_ORIGIN + "/__herdr/auth?t=" + encodeURIComponent(PV_GATE.ticket()) + "&to=" + encodeURIComponent("/preview/" + port + "/") });
   }
   // Vorschau schließen: Cookie für absolute Pfade des Dev-Servers löschen
   if (req.method === "DELETE" && p === "/api/preview") return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": previewCookie(null, ORIGIN.startsWith("https:")) } });
@@ -1171,7 +1343,26 @@ async function route(req: Request, url: URL): Promise<Response> {
     const r2 = costIndex.report(days);
     return json({ ...r2, bySession: r2.bySession.map(s => ({ ...s, pane: poller.snapshot.agents.find(a => a.sessionId === s.sessionId)?.id ?? null, sleeping: sleeping.some(x => x.sessionId === s.sessionId) })) });
   }
+  if (req.method === "GET" && p === "/api/doctor") {
+    const kinds = FEATURES.kinds || ["claude"];
+    let disk: { free: number; total: number } | null = null;
+    try { const st = statfsSync(homedir()); disk = { free: st.bavail * st.bsize, total: st.blocks * st.bsize }; } catch {}
+    const tools: Record<string, boolean> = {};
+    for (const t of ["claude", "codex", "opencode", "git", "gh", "rg"]) tools[t] = !!whichTool(t);
+    return json({ checks: diagnose({
+      herdr: poller.snapshot.ok, kinds, tools, diskFreeBytes: disk?.free ?? null, diskTotalBytes: disk?.total ?? null,
+      origin: ORIGIN, auth: CFG.auth.kind, pushSubs: pushHub.count(),
+      browser: { configured: !!BROWSER, on: !!FEATURES.browser, running: !!BROWSER && !!FEATURES.browser ? await cdpReady() : false },
+      usageStatusline: usageState(homedir()) === "an", update: update ? { behind: update.behind } : null, commit: process.env.HERDR_POCKET_COMMIT || "",
+    }).map(c => renderCheck(c, x => tr(x, L()), L())) });
+  }
+  if (req.method === "GET" && p === "/api/snippets") return json({ snippets: cleanSnippets(readJson("snippets.json", [])) });
+  if (req.method === "PUT" && p === "/api/snippets") {
+    const snippets = cleanSnippets((await body()).snippets);
+    writeJson("snippets.json", snippets); return json({ snippets });
+  }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
+  if (req.method === "GET" && p === "/api/activity/export") return new Response(toJsonl(activity.recent(500)), { headers: { "content-type": "application/x-ndjson; charset=utf-8", "content-disposition": "attachment; filename=herdr-aktivitaet.jsonl", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
   if (req.method === "GET" && p === "/api/settings") return json(settings);
   // App-Icons: welcher Buchstabe gilt und ob passende Icons gespeichert sind; die Seite zeichnet sie sonst und schickt sie
   if (req.method === "GET" && p === "/api/app-icon") { const letter = iconLetter(appName()); return json({ letter, v: appIcons.version(letter) }); }
@@ -1190,6 +1381,14 @@ async function route(req: Request, url: URL): Promise<Response> {
     pins = setPin(pins, pinKey(a), !!b.pinned);
     writeJson("pins.json", pins); scheduleState();
     return json({ pinned: !!b.pinned });
+  }
+  if (req.method === "PUT" && (r = m(/^\/api\/agents\/([^/]+)\/mute$/))) {
+    const a = poller.snapshot.agents.find(x => x.id === r![1]);
+    if (!a) return fail(404, "Agent nicht gefunden");
+    const b = await body();
+    mutes = setPin(mutes, pinKey(a), !!b.muted);
+    writeJson("mutes.json", mutes); scheduleState();
+    return json({ muted: !!b.muted });
   }
   // Anheften über die Claude-Sitzung, auch für schlafende Agents (die haben keine Pane)
   if (req.method === "PUT" && (r = m(/^\/api\/sessions\/([\w-]+)\/pin$/))) {
@@ -1214,7 +1413,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr") };
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
     setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }
@@ -1238,23 +1437,51 @@ async function serveStatic(p: string): Promise<Response> {
   if (!rel.startsWith("/") || !(await f.exists())) return new Response("Nicht gefunden", { status: 404 });
   if (rel.endsWith(".html")) {
     const html = versionPage(await f.text(), WEB);
-    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...pageHeaders(PREVIEW_ORIGIN) } });
   }
-  return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": "no-cache" } });
+  return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": rel.startsWith("/fonts/") ? "public, max-age=31536000, immutable" : "no-cache", "x-content-type-options": "nosniff" } });
 }
 
 export const server = Bun.serve({
   hostname: HOST,
   port: PORT,
+  idleTimeout: IDLE_TIMEOUT,
   async fetch(req, srv) {
     const url = new URL(req.url);
-    if (url.pathname === "/api/health") return json({ ok: true, herdr: poller.snapshot.ok });
+    if (isLongRequest(url.pathname)) srv.timeout(req, 0);
+    if (url.pathname === "/api/health") return json({ ok: true, herdr: poller.snapshot.ok, commit: process.env.HERDR_POCKET_COMMIT || undefined });
     if (url.pathname === "/api/health/browser") {
       if (!BROWSER) return fail(404, "Browser nicht eingerichtet");
       const up = await browserHealth(BROWSER);
       return json({ ok: up }, up ? 200 : 503);
     }
-    if (LOCAL) { const r = await loginRoute(req, url, LOCAL.check(req)); if (r) return r; }
+    // Schnittstelle für die Agents (MCP-Server herdr): eigener Token statt Browser-Anmeldung, nur von diesem Rechner
+    if (url.pathname.startsWith("/api/agent/")) {
+      if (!hostOk(req, ALLOWED_HOSTS) || !agentAuthOk(req, AGENT_TOKEN, srv.requestIP(req)?.address, [HOST])) return fail(401, "Nicht angemeldet");
+      return agentRoute(req, url);
+    }
+    // Eigener Vorschau-Host: nur Dev-Server, nie Seiten oder API der App
+    if (PREVIEW_HOST && (req.headers.get("host") || "").toLowerCase() === PREVIEW_HOST) {
+      srv.timeout(req, 0);
+      return (await previewHostRoute(req, url, {
+        gate: PV_GATE, origin: PREVIEW_ORIGIN, appOrigin: ORIGIN, secure: PREVIEW_ORIGIN.startsWith("https:"),
+        find: previewOf,
+        proxy: (r, t, path, via) => proxyPreview(r, t, path, via, PREVIEW_ORIGIN.startsWith("https:")),
+        upgrade: (r, t, path) => {
+          const protocols = protocolsOf(r);
+          const ok = srv.upgrade(r, { data: { browser: upstreamOf(t).replace(/^http/, "ws") + path, origin: upstreamOf(t), protocols }, headers: protocols.length ? { "Sec-WebSocket-Protocol": protocols[0] } : undefined });
+          return ok ? undefined : fail(400, "WebSocket erwartet");
+        },
+      })) as any;
+    }
+    // Fremder Host-Header: DNS Rebinding oder falsch eingerichteter Proxy (HERDR_APP_ALLOWED_HOSTS ergänzt die Liste)
+    if (!hostOk(req, ALLOWED_HOSTS)) return fail(421, "Unbekannter Host. Zusätzliche Adressen in HERDR_APP_ALLOWED_HOSTS eintragen");
+    if (LOCAL) {
+      // Adresse für die Bremse: kommt die Verbindung von diesem Rechner (Tunnel), zählt die von Cloudflare gemeldete
+      const sock = srv.requestIP(req)?.address;
+      const ip = clientIp(req, sock, behindTunnel(sock, process.env.HERDR_APP_TRUST_CF_IP));
+      const r = await loginRoute(req, url, LOCAL.check(req), ip); if (r) return r;
+    }
     if (verify && !(await verify(req))) {
       // Eigene Anmeldung: Seitenaufrufe zur Login-Seite umleiten, API und WebSocket bekommen 401
       if (LOCAL && req.method === "GET" && !isUpgrade(req) && !url.pathname.startsWith("/api/")) return new Response(null, { status: 302, headers: { location: "/login" } });
@@ -1264,7 +1491,7 @@ export const server = Bun.serve({
     if (subPath(url.pathname) !== null) {
       if (!BROWSER) return fail(404, "Nicht gefunden");
       const write = req.method !== "GET" && req.method !== "HEAD";
-      if ((write || isUpgrade(req)) && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      if ((write || isUpgrade(req)) && !sameOrigin(req)) return fail(403, "Anfrage abgelehnt");
       if (isUpgrade(req)) {
         const protocols = protocolsOf(req);
         const ok = srv.upgrade(req, { data: { browser: targetUrl(BROWSER, url, true), protocols }, headers: protocols.length ? { "Sec-WebSocket-Protocol": protocols[0] } : undefined });
@@ -1273,16 +1500,18 @@ export const server = Bun.serve({
       return proxyHttp(req, url, BROWSER);
     }
     // Vorschau eines Dev-Servers: /preview/<port>/..., absolute Pfade des Dev-Servers über das Cookie
-    const pv = previewPath(url.pathname);
-    const cport = pv ? null : cookiePort(req);
+    // Mit eigenem Vorschau-Host gibt es unter der App keine Vorschau
+    const pv = PREVIEW_ORIGIN ? null : previewPath(url.pathname);
+    const cport = pv || PREVIEW_ORIGIN ? null : cookiePort(req);
     // WebSockets der Dev-Server (Vite-HMR verbindet sich auf "/"): alles außer /ws und /browser
     const toDev = !!cport && (isUpgrade(req) ? url.pathname !== "/ws" && subPath(url.pathname) === null : !(await isAppPath(url.pathname)));
     if (pv || toDev) {
+      if (toDev) srv.timeout(req, 0);
       const target = await previewOf(pv ? pv.port : cport!);
       if (!target) return pv ? fail(404, "Kein Dev-Server auf diesem Port") : fail(404, "Nicht gefunden");
       if (pv && pv.rest === null) return new Response(null, { status: 308, headers: { location: url.pathname + "/" + url.search } });
       const write = req.method !== "GET" && req.method !== "HEAD";
-      if ((write || isUpgrade(req)) && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      if ((write || isUpgrade(req)) && !sameOrigin(req)) return fail(403, "Anfrage abgelehnt");
       const path = (pv ? pv.rest! : url.pathname) + url.search;
       if (isUpgrade(req)) {
         const protocols = protocolsOf(req);
@@ -1293,17 +1522,18 @@ export const server = Bun.serve({
     }
     // Teilen-Ziel der installierten App: das Handy schickt ein Formular ohne X-Herdr-App. Nur ablegen, gesendet wird erst nach Wahl des Agents.
     if (req.method === "POST" && url.pathname === "/share") {
-      const o = req.headers.get("origin");
-      if (ORIGIN && o && o !== "null" && o !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      if (!shareOk(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
       const form = await req.formData().catch(() => null);
       if (!form) return new Response(null, { status: 303, headers: { location: "/" } });
       const files: { path: string; name: string; img: boolean }[] = [];
-      for (const f of form.getAll("files")) {
-        if (!(f instanceof Blob) || !f.size || f.size > MAX_UPLOAD) continue;
+      // Höchstens 20 Dateien je Teilen, zusammen höchstens 4 Uploads
+      let total = 0;
+      for (const f of form.getAll("files").slice(0, 20)) {
+        if (!(f instanceof Blob) || !f.size || f.size > MAX_UPLOAD || (total += f.size) > 4 * MAX_UPLOAD) continue;
         const name = (f as any).name || "datei";
         if (/^image\/(png|jpeg|gif|webp|heic|heif)$/.test(f.type) && f.size <= MAX_IMG) {
           mkdirSync(IMG_DIR, { recursive: true });
-          const path = join(IMG_DIR, `herdr-app-${new Date().toISOString().replace(/[:.]/g, "-")}-${files.length}.${f.type.split("/")[1].replace("jpeg", "jpg")}`);
+          const path = join(IMG_DIR, imageName(f.type.split("/")[1].replace("jpeg", "jpg")));
           await Bun.write(path, f); files.push({ path, name, img: true });
         } else files.push({ path: await saveUpload(UPLOAD_DIR, f as any), name, img: false });
       }
@@ -1312,14 +1542,14 @@ export const server = Bun.serve({
       shares.set(id, { at: Date.now(), title: String(form.get("title") || ""), text: String(form.get("text") || ""), url: String(form.get("url") || ""), files });
       return new Response(null, { status: 303, headers: { location: "/?share=" + id } });
     }
-    if (!checkCsrf(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
-    if (url.pathname === "/ws" && ORIGIN && req.headers.get("origin") !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+    if (!checkCsrf(req)) return fail(403, "Anfrage abgelehnt");
+    if (url.pathname === "/ws" && !sameOrigin(req)) return fail(403, "Anfrage abgelehnt");
     if (url.pathname === "/ws") return srv.upgrade(req) ? undefined as any : fail(400, "WebSocket erwartet");
     if (!url.pathname.startsWith("/api/")) return serveStatic(url.pathname);
     try {
       return await route(req, url);
     } catch (e: any) {
-      if (e instanceof ActionError || e instanceof GitError) return fail(e.status, e.message);
+      if (e instanceof ActionError || e instanceof GitError || e instanceof WorktreeError) return fail(e.status, e.message);
       console.error(e);
       return fail(500, "Interner Fehler");
     }
@@ -1335,12 +1565,72 @@ export const server = Bun.serve({
   },
 });
 
+// Abo fast aufgebraucht (80 und 95 Prozent): einmal je Fenster eine Push-Nachricht, gemerkt in usage-alerts.json
+// Je Abo (Claude, Codex) eigene Liste der gemeldeten Schwellen
+function usageAlerts() {
+  if (!settings.notify.blocked) return;
+  for (const kind of ["claude", "codex"] as const) {
+    const file = kind === "claude" ? "usage-alerts.json" : "usage-alerts-codex.json";
+    const r = limitAlerts(usageFor(kind, USAGE_SRC), readJson<string[]>(file, []));
+    writeJson(file, r.sent);
+    for (const al of r.alerts) {
+      const at = new Date(al.resetsAt).toLocaleTimeString(L() === "en" ? "en-GB" : "de-DE", { hour: "2-digit", minute: "2-digit", weekday: al.win === "week" ? "short" : undefined });
+      pushHub.notifyAll({ title: `${tr(kind === "claude" ? "Claude-Abo fast aufgebraucht" : "Codex-Abo fast aufgebraucht", L())}: ${al.pct} %`, body: `${tr(al.win === "five" ? "5-Stunden-Fenster" : "Wochenlimit", L())}, ${tr("wird zurückgesetzt um", L())} ${at}`, pane: "" }).catch(e => console.error("Push:", e));
+    }
+  }
+}
+
+// Agents schicken dem Nutzer selbst eine Mitteilung oder fragen, was die anderen Agents tun
+const AGENT_TOKEN = ensureAgentToken(STATE_DIR);
+const agentNotifyLimit = new NotifyLimit(10, 60_000);
+async function agentRoute(req: Request, url: URL): Promise<Response> {
+  if (req.method === "GET" && url.pathname === "/api/agent/agents")
+    return json({ agents: poller.snapshot.agents.map(a => ({ id: a.id, project: a.project, status: a.status, kind: a.kind || "claude", cwd: a.cwd })) });
+  if (req.method === "POST" && url.pathname === "/api/agent/notify") {
+    const b: any = await req.json().catch(() => ({}));
+    const message = String(b.message || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    if (!message) return fail(400, "message fehlt");
+    if (!agentNotifyLimit.take()) return fail(429, "Zu viele Mitteilungen, bitte später");
+    const cwd = String(b.cwd || "");
+    const a = cwd ? poller.snapshot.agents.find(x => x.cwd === cwd) : undefined;
+    const title = String(b.title || "").replace(/\s+/g, " ").trim().slice(0, 80) || (a ? a.project : settings.name || "herdr");
+    await pushHub.notifyAll({ title, body: message, pane: a?.id || "" });
+    activity.add({ s: "notify", pane: a?.id || "", project: a?.project || "", w: LABEL.notify, d: message });
+    return json({ ok: true, devices: pushHub.count() });
+  }
+  return fail(404, "Nicht gefunden");
+}
+
 // Web Push
 const vapidKey = setupVapid(/^https:/.test(ORIGIN) ? ORIGIN : "mailto:herdr-app@localhost");
 const pushHub = new PushHub();
+// Gescheitertes Update mit Rücksprung (ctl hat diese App mit dem vorigen Image neu gestartet): einmal melden
+{
+  const seen = readJson<string[]>("ctl-seen.json", []);
+  const f = DOCKER === "image" ? ctlFailure(STATE_DIR, seen) : null;
+  if (f) {
+    updateFailed = f.msg;
+    writeJson("ctl-seen.json", [f.id, ...seen].slice(0, 20));
+    activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Update fehlgeschlagen", d: f.msg });
+    void pushHub.notifyAll({ title: tr("Update fehlgeschlagen", L()), body: tr(f.msg, L()), pane: "" }).catch(() => {});
+  }
+}
 hooks.onStatus.push((a, _from, to, s) => {
-  if (!shouldNotify(to, s, new Date())) return;
-  pushHub.notifyAll(pushPayload(a, to, L())).catch(e => console.error("Push:", e));
+  if (!shouldNotify(to, s, new Date(), isPinned(mutes, a))) return;
+  const waiting = waitingCount(poller.snapshot.agents, a.id, to);
+  const pushPayload = (...x: Parameters<typeof basePayload>) => ({ ...basePayload(...x), waiting });
+  if (to === "done" && settings.notify.detail === true) {
+    // Fertig: letzte Antwort des Agents als Text, damit man ohne Öffnen sieht, was rausgekommen ist
+    void session(a).then(i => { const t = [...(i?.feed || [])].reverse().find(f => f.t === "text") as { v: string } | undefined; return pushHub.notifyAll(pushPayload(a, to, L(), null, true, t?.v || "")); }).catch(e => console.error("Push:", e));
+    return;
+  }
+  if (to !== "blocked") { pushHub.notifyAll(pushPayload(a, to, L())).catch(e => console.error("Push:", e)); return; }
+  // Freigabe: den Dialog kurz abwarten (erscheint oft erst nach dem Statuswechsel), damit Befehl und Knöpfe mitkommen
+  void (async () => {
+    let d: Awaited<ReturnType<typeof actions.dialog>> | null = null;
+    for (let i = 0; i < 4 && !d; i++) { d = await actions.dialog(a.id).catch(() => null); if (!d) await Bun.sleep(400); }
+    await pushHub.notifyAll(pushPayload(a, to, L(), d, settings.notify.detail === true));
+  })().catch(e => console.error("Push:", e));
 });
 extraRoutes.push(async (req, url) => {
   if (req.method === "GET" && url.pathname === "/api/push/key") return json({ key: vapidKey, subscribed: pushHub.count() });

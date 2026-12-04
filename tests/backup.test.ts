@@ -51,3 +51,17 @@ test("Import: nur bekannte Dateien, gültiges JSON, Rechte 0600", async () => {
   expect(statSync(join(dst, "telegram.key")).mode & 0o777).toBe(0o600);
   expect(existsSync(join(dst, "activity.json"))).toBe(false);
 });
+
+test("Import prüft die Form: jobs.json muss eine Liste sein, settings.json ein Objekt", async () => {
+  const mk = (files: Record<string, string>) => ({ format: "herdr-export", version: 1, created: "", files });
+  await expect(readExport(mk({ "jobs.json": "{}" }))).rejects.toThrow("jobs.json");
+  await expect(readExport(mk({ "pins.json": "null" }))).rejects.toThrow("pins.json");
+  await expect(readExport(mk({ "settings.json": "[]" }))).rejects.toThrow("settings.json");
+  expect((await readExport(mk({ "jobs.json": "[]", "settings.json": "{}" }))).files).toEqual({ "jobs.json": "[]", "settings.json": "{}" });
+});
+
+test("Export enthält auch Vorlagen und stummgeschaltete Agents", async () => {
+  const { PLAIN } = await import("../server/backup.ts");
+  expect(PLAIN).toContain("snippets.json");
+  expect(PLAIN).toContain("mutes.json");
+});

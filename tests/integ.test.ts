@@ -69,3 +69,16 @@ test("Telegram: Gruppenname über getChat, Fehler wenn der Bot kein Mitglied ist
   const bad = (async () => new Response(JSON.stringify({ ok: false, description: "Bad Request: chat not found" }), { status: 400 })) as any;
   await expect(telegramChatTitle("T", "-1", bad)).rejects.toThrow("nicht Mitglied (Bad Request: chat not found)");
 });
+
+test("Stimme: neue Adresse ohne neuen Schlüssel verwirft den alten", () => {
+  const d = mkdtempSync(join(tmpdir(), "tts-"));
+  try {
+    saveTts(d, { key: "sk-test-1234567890" });
+    saveTts(d, { voice: "cedar" });
+    expect(ttsOf(d)!.key).toBe("sk-test-1234567890");
+    saveTts(d, { baseUrl: "https://fremd.example/v1" });
+    expect(ttsOf(d)).toBeNull();
+    saveTts(d, { baseUrl: "https://fremd.example/v1", key: "sk-neu-1234567890" });
+    expect(ttsOf(d)!.key).toBe("sk-neu-1234567890");
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});

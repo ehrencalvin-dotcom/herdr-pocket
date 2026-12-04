@@ -5,8 +5,10 @@
 import { readFileSync, writeFileSync, renameSync, chmodSync } from "fs";
 import { join } from "path";
 import { createHmac, createHash, randomBytes, timingSafeEqual } from "crypto";
+import { LoginThrottle } from "./security.ts";
 
-export class AuthError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+// totp: bei Sperre (429), ob Passwort mit Code als Ausweg geht (die Anmeldeseite zeigt dann das Code-Feld)
+export class AuthError extends Error { constructor(public status: number, msg: string, public totp?: boolean) { super(msg); } }
 
 export type Passkey = { id: string; key: string; alg: number; name: string; created: number; used: number; count: number };
 type Store = { pass: string; totp?: { secret: string; last: number }; passkeys: Passkey[] };
@@ -106,13 +108,15 @@ async function verifySig(pk: Passkey, dataIn: Uint8Array, sigIn: Uint8Array): Pr
 
 // ---------- Konto ----------
 export class LocalAuth {
-  private challenges = new Map<string, number>();
-  private fails: number[] = [];
+  // Fehlversuche je Adresse (ein Angreifer sperrt den Besitzer nicht aus), dazu eine hohe globale Grenze
+  private fails: LoginThrottle;
   private pendingTotp: { secret: string; at: number } | null = null;
   // Nach Passwort ohne Code: kurzlebiges Ticket für den zweiten Schritt
   private tickets = new Map<string, number>();
 
-  constructor(private dir: string, private origin: string, private now = () => Date.now()) {}
+  constructor(private dir: string, private origin: string, private now = () => Date.now()) {
+    this.fails = new LoginThrottle({ perIp: 10, global: 60, windowMs: 15 * 60_000, now: this.now });
+  }
   get rpId() { try { return new URL(this.origin).hostname; } catch { return "localhost"; } }
   get secure() { return this.origin.startsWith("https:"); }
 
@@ -130,40 +134,80 @@ export class LocalAuth {
     return { configured: !!s, totp: !!s?.totp, passkeys: (s?.passkeys || []).map(p => ({ id: p.id, name: p.name, created: p.created, used: p.used })) };
   }
 
-  async setPassword(pw: string, old?: string): Promise<void> {
+  // Mit req: alle anderen Sitzungen enden (wer das alte Passwort kannte, fliegt raus), die eigene bleibt
+  async setPassword(pw: string, old?: string, req?: Request): Promise<void> {
     if (typeof pw !== "string" || pw.length < 10) throw new AuthError(400, "Passwort braucht mindestens 10 Zeichen");
     if (pw.length > 200) throw new AuthError(400, "Passwort ist zu lang");
     const s = this.read();
     if (s && old !== undefined && !(await Bun.password.verify(String(old), s.pass))) { this.failed(); throw new AuthError(403, "Bisheriges Passwort stimmt nicht"); }
     const pass = await Bun.password.hash(pw, { algorithm: "argon2id" });
     this.write({ pass, totp: s?.totp, passkeys: s?.passkeys || [] });
+    if (req) this.keepOnly(req);
+  }
+  // Nur die Sitzung dieser Anfrage behalten
+  keepOnly(req: Request) {
+    const token = cookieOf(req, SESSION_COOKIE), all = this.sessions(), k = token ? b64u(sha256(token)) : "";
+    this.saveSessions(k && all[k] ? { [k]: all[k] } : {});
   }
 
-  // Gegen Durchprobieren: ab 5 Fehlversuchen in 15 Minuten wartet jeder Versuch, ab 20 ist eine Viertelstunde Pause
-  private failed() { this.fails.push(this.now()); }
-  private throttle() {
-    const t = this.now(); this.fails = this.fails.filter(x => t - x < 15 * 60_000);
-    if (this.fails.length >= 20) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal");
-    if (this.fails.length >= 5 && t - this.fails[this.fails.length - 1] < 2_000 * (this.fails.length - 4)) throw new AuthError(429, "Zu viele Fehlversuche, bitte kurz warten");
+  // Gegen Durchprobieren: ab 10 Fehlversuchen einer Adresse (60 insgesamt) in 15 Minuten ist eine Viertelstunde Pause
+  private failed(ip = "?") { this.fails.fail(ip); }
+
+  // TOTP-Code prüfen und sofort verbrauchen, ohne await dazwischen: zwei parallele Anfragen mit demselben Code
+  // bekommen so nicht beide eine Sitzung
+  private useCode(code: string): boolean {
+    const s = this.read();
+    if (!s?.totp) return false;
+    const k = totpMatch(s.totp.secret, String(code).replace(/\s/g, ""), this.now(), s.totp.last);
+    if (k < 0) return false;
+    s.totp.last = k; this.write(s);
+    return true;
+  }
+  private ticketOk(ticket: string): boolean {
+    const t = this.tickets.get(ticket);
+    return !!t && this.now() - t < CHALLENGE_MS;
   }
 
   // Schritt 1: Passwort. Mit TOTP: ohne Code gibt es ein Ticket für Schritt 2, mit Code direkt die Sitzung.
-  async login(pw: string, code: string | undefined, ticket: string | undefined, ua: string): Promise<{ token?: string; ticket?: string }> {
-    this.throttle();
+  // Bei aktiver Bremse geht nur noch mit Code (zusammen mit Passwort oder dem Ticket aus Schritt 1), damit ein Angreifer
+  // den Besitzer nicht aussperren kann. Dann: ein Versuch nach dem anderen mit fester Pause, erst der Code (wird sofort
+  // verbraucht), dann das Passwort, und immer dieselbe Meldung. So verrät die Antwort nicht, ob das Passwort stimmte.
+  blockedDelayMs = 2000;
+  private blockedQueue: Promise<unknown> = Promise.resolve();
+  private blockedWaiting = 0;
+  async login(pw: string, code: string | undefined, ticket: string | undefined, ua: string, ip = "?"): Promise<{ token?: string; ticket?: string }> {
     const s = this.read(); if (!s) throw new AuthError(409, "Noch kein Passwort gesetzt");
+    if (!this.fails.allowed(ip)) {
+      if (!s.totp) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal", false);
+      if (!code) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal (mit Passkey oder Passwort und Code aus der Authenticator-App geht es sofort)", true);
+      // Höchstens 10 warten: sonst füllt ein Angreifer die Schlange und der Besitzer wartet ewig (Passkey geht immer)
+      if (this.blockedWaiting >= 10) throw new AuthError(429, "Gerade viele Anmeldeversuche, bitte gleich noch einmal", true);
+      this.blockedWaiting++;
+      const run = this.blockedQueue.then(() => this.blockedLogin(pw, code, ticket, ua, ip)).finally(() => { this.blockedWaiting--; });
+      this.blockedQueue = run.catch(() => {});
+      return run;
+    }
     let passed = false;
     if (ticket) {
-      const t = this.tickets.get(ticket);
-      passed = !!t && this.now() - t < CHALLENGE_MS;
+      passed = this.ticketOk(ticket);
       if (!passed) throw new AuthError(401, "Anmeldung abgelaufen, bitte Passwort noch einmal");
     } else passed = await Bun.password.verify(String(pw || ""), s.pass);
-    if (!passed) { this.failed(); throw new AuthError(401, "Passwort stimmt nicht"); }
+    if (!passed) { this.failed(ip); throw new AuthError(401, "Passwort stimmt nicht"); }
     if (s.totp) {
       if (!code) { const tk = b64u(randomBytes(24)); this.tickets.set(tk, this.now()); return { ticket: tk }; }
-      const k = totpMatch(s.totp.secret, String(code).replace(/\s/g, ""), this.now(), s.totp.last);
-      if (k < 0) { this.failed(); throw new AuthError(401, "Code stimmt nicht"); }
-      s.totp.last = k; this.write(s);
+      if (!this.useCode(code)) { this.failed(ip); throw new AuthError(401, "Code stimmt nicht"); }
     }
+    return this.finish(ticket, ua);
+  }
+  private async blockedLogin(pw: string, code: string, ticket: string | undefined, ua: string, ip: string): Promise<{ token?: string }> {
+    await new Promise(r => setTimeout(r, this.blockedDelayMs));
+    const wrong = () => { this.failed(ip); return new AuthError(401, "Passwort oder Code stimmt nicht"); };
+    if (!this.useCode(code)) throw wrong();
+    if (ticket) { if (!this.ticketOk(ticket)) throw wrong(); }
+    else if (!(await Bun.password.verify(String(pw || ""), this.read()!.pass))) throw wrong();
+    return this.finish(ticket, ua);
+  }
+  private finish(ticket: string | undefined, ua: string): { token: string } {
     if (ticket) this.tickets.delete(ticket);
     for (const [k, v] of this.tickets) if (this.now() - v > CHALLENGE_MS) this.tickets.delete(k);
     return { token: this.newSession(ua) };
@@ -215,17 +259,30 @@ export class LocalAuth {
   }
 
   // ---------- Passkeys ----------
+  // Zustandslos: Zeit und Zufall, signiert mit einem Schlüssel dieses Prozesses. Ohne Anmeldung abrufbar, also nichts
+  // dafür speichern: eine Flut kann so keine fremde Challenge verdrängen. Gemerkt werden nur verbrauchte (bis sie ablaufen).
+  private chKey = randomBytes(32);
+  private usedChallenges = new Map<string, number>();
+  private chMac(body: Uint8Array) { return createHmac("sha256", this.chKey).update(body).digest().subarray(0, 16); }
   challenge(): string {
-    const c = b64u(randomBytes(32)), t = this.now();
-    for (const [k, v] of this.challenges) if (t - v > CHALLENGE_MS) this.challenges.delete(k);
-    this.challenges.set(c, t);
-    return c;
+    const body = new Uint8Array(24);
+    new DataView(body.buffer).setFloat64(0, this.now());
+    body.set(randomBytes(16), 8);
+    const out = new Uint8Array(40); out.set(body); out.set(this.chMac(body), 24);
+    return b64u(out);
   }
+  // Offene Challenges liegen nicht mehr im Speicher (zustandslos); für Tests und Diagnose
+  openChallenges() { return 0; }
   private takeChallenge(json: Uint8Array): string {
-    let c = ""; try { c = JSON.parse(new TextDecoder().decode(json)).challenge; } catch {}
-    const t = this.challenges.get(c);
-    if (!t || this.now() - t > CHALLENGE_MS) throw new AuthError(400, "Passkey-Anfrage abgelaufen, bitte noch einmal");
-    this.challenges.delete(c);
+    let c = ""; try { c = String(JSON.parse(new TextDecoder().decode(json)).challenge || ""); } catch {}
+    const bad = () => new AuthError(400, "Passkey-Anfrage abgelaufen, bitte noch einmal");
+    let raw: Uint8Array; try { raw = unb64u(c); } catch { throw bad(); }
+    if (raw.length !== 40 || !timingSafeEqual(Buffer.from(raw.subarray(24)), Buffer.from(this.chMac(raw.subarray(0, 24))))) throw bad();
+    const t = new DataView(raw.buffer, raw.byteOffset, 8).getFloat64(0), now = this.now();
+    if (!(now - t >= 0 && now - t <= CHALLENGE_MS) || this.usedChallenges.has(c)) throw bad();
+    for (const [k, v] of this.usedChallenges) if (now - v > CHALLENGE_MS) this.usedChallenges.delete(k);
+    while (this.usedChallenges.size >= 50_000) this.usedChallenges.delete(this.usedChallenges.keys().next().value!);
+    this.usedChallenges.set(c, t);
     return c;
   }
   registerOptions() {
@@ -252,16 +309,16 @@ export class LocalAuth {
     s.passkeys.push(pk); this.write(s);
     return pk;
   }
-  async passkeyLogin(b: { id: string; clientDataJSON: string; authenticatorData: string; signature: string }, ua: string): Promise<string> {
-    this.throttle();
+  // Ohne Bremse: eine Signatur lässt sich nicht erraten, und jede braucht eine frische Challenge (deren Zahl ist begrenzt)
+  async passkeyLogin(b: { id: string; clientDataJSON: string; authenticatorData: string; signature: string }, ua: string, ip = "?"): Promise<string> {
     const s = this.read(); if (!s) throw new AuthError(409, "Noch kein Passwort gesetzt");
     const pk = s.passkeys.find(p => p.id === b.id);
-    if (!pk) { this.failed(); throw new AuthError(401, "Dieser Passkey ist hier nicht eingetragen"); }
+    if (!pk) { this.failed(ip); throw new AuthError(401, "Dieser Passkey ist hier nicht eingetragen"); }
     const cd = unb64u(b.clientDataJSON), ad = unb64u(b.authenticatorData);
     clientData(cd, "webauthn.get", this.takeChallenge(cd), this.origin);
     const { count } = authData(ad, this.rpId);
     const data = new Uint8Array(ad.length + 32); data.set(ad); data.set(sha256(cd), ad.length);
-    if (!(await verifySig(pk, data, unb64u(b.signature)))) { this.failed(); throw new AuthError(401, "Passkey-Signatur stimmt nicht"); }
+    if (!(await verifySig(pk, data, unb64u(b.signature)))) { this.failed(ip); throw new AuthError(401, "Passkey-Signatur stimmt nicht"); }
     // Zähler: bei Passkeys meist 0; zählt das Gerät, muss er steigen (sonst wurde der Schlüssel kopiert)
     if ((count || pk.count) && count <= pk.count) throw new AuthError(401, "Passkey-Zähler stimmt nicht");
     pk.count = count; pk.used = this.now(); this.write(s);

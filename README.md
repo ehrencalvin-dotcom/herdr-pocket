@@ -59,19 +59,30 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 - Paste, drop or pick images (`Ctrl+V`), shown as `[Bild 1]`, deleted with a single backspace and viewable full-size later
 - Links open in the real Safari when used as an iOS home-screen app
 - Prompt queue while an agent is busy, quick keys (Enter, Esc, `/compact`, ...), a live terminal view
+- A "Stop" button while the agent works (interrupts the current step after a confirmation), copy or share a chat as Markdown
 
 **Review and follow-up**
 - Git in the "Changes" tab: branch, ahead/behind, changed files with a diff on tap, recent commits (unpushed ones marked) and the pull request with its CI checks (`gh`). Buttons to let the agent commit or open a PR, and a direct push after a confirmation (never asks for a password, new branches go to `origin` with `-u`)
-- Dev server preview: ports opened by a process inside an agent's project folder (Vite, Next, ...) show up as "Preview" on the card and in the chat and open inside the app under `/preview/<port>/`, behind the same login. Absolute paths and the HMR WebSocket of the dev server reach it through a cookie as long as the app does not know the path itself. Only local ports of processes in an agent folder, never Claude's own ports, the app or Chrome
+- Commit with your own message (all or selected files), discard changes of a single file, push; hooks of the repository only run for commit and push
+- Review like a pull request: tap any line of a diff to leave a comment, collect comments across files, then "Send review" hands them to the agent as one message with file and line numbers
+- Start a new agent in its own git worktree (`<project>-<branch>` next to the project), so parallel agents do not get in each other's way
+- "Continue on the computer": the exact command to resume the session in a terminal (`claude --resume`, `codex resume`, `opencode --session`)
+- Dev server preview: ports opened by a process inside an agent's project folder (Vite, Next, ...) show up as "Preview" on the card and in the chat and open inside the app under `/preview/<port>/`, behind the same login. With `HERDR_APP_PREVIEW_ORIGIN` (recommended) it runs on a host name of its own instead, so the previewed page cannot reach the app. Absolute paths and the HMR WebSocket of the dev server reach it through a cookie as long as the app does not know the path itself. Only local ports of processes in an agent folder, never Claude's own ports, the app or Chrome
 - Briefing at the top of the list: what happened since you last tapped "Read" (at most three days), per agent with messages, steps, files, commits and API cost. "Summarize" lets Haiku write two sentences per agent through `claude -p` on your subscription, without saving a session
 - Search across all transcripts, including ended and sleeping sessions (ripgrep, at least 3 characters): a hit opens the running chat, wakes a sleeping agent or resumes an ended session with `claude --resume` in its folder
 - Read answers aloud with the browser's own speech output (no key needed): a speaker button on the last answer of every turn, and a switch per agent that reads the answer (or the question waiting for you) as soon as Claude stops working
 
 **Everything else**
 - Claude subscription usage (5-hour and weekly limits) in the header, via a tiny status line script
-- Web push notifications when an agent waits for you or is done, with quiet hours
+- Web push notifications when an agent waits for you or is done, with quiet hours; allow or deny a permission prompt right from the notification, mute single agents, optional detail (the command waiting for approval, the start of the last answer)
+- Alerts when the 5-hour or weekly limit of Claude or Codex passes 80 and 95 percent, and "send later": a message that waits until that agent's limit resets or until a set time
+- Prompt templates (snippets) stored on the server, one tap to insert
+- MCP server `herdr` for the agents themselves (Claude, Codex, opencode): `notify_user` sends you a push, `list_agents` shows what the other agents do; set up by the installer
+- *Settings > System status* checks herdr, the agent tools, disk space, https, sign-in, push, browser and updates and says what to fix
+- Activity log including your answers to approvals, exportable as JSON Lines
 - Settings for voice messages (any OpenAI-compatible transcription API: Groq, OpenAI, LiteLLM, ...) and for the browser integration (status of the Chrome container, DevTools port and MCP server, change the `@playwright/mcp` version, restart the container)
 - Cost over time under Activity > Cost: what all sessions including subagents would have cost at API list prices for 7, 30 or 90 days, per day (tap a bar for that day's projects), per project, the most expensive sessions (open, wake or resume) and per model, compared with the period before
+- Badge on the app icon with the number of agents waiting for you, home-screen shortcuts "Waiting agents" and "New agent"
 - Activity timeline, swipe-back gesture, bottom sheets you can swipe away, dark and light theme
 
 ## Talk, scheduled jobs, sharing
@@ -89,24 +100,36 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 
 ## Requirements
 
-- A Linux machine running the [herdr](https://github.com/herdrdev/herdr) server (tested with herdr 0.9.5)
-- [Bun](https://bun.sh) (tested with 1.4)
-- `git`, optionally `gh` (pull requests), `rg` (search) and `ss` (preview) on the PATH
-- Claude Code for the transcript, plan and usage features. Codex and opencode work through herdr's integrations (`herdr integration install codex|opencode`)
-- `jq`, only for the optional usage status line
+- A Linux machine (x86_64 or arm64) with [Docker Engine](https://docs.docker.com/engine/install/) and Compose v2 (`docker compose version`)
+- Your normal user in the `docker` group. That is root-equivalent on the host, as with any Docker setup. Rootless Docker and Podman are not supported (the user IDs inside the containers have to match your home folder)
+- Free ports: 7683 for the app, 7684 and 9222 on 127.0.0.1 for the optional agent browser (both configurable)
+- About 2 GB of disk for the image (an update keeps the previous one, so plan for twice that), plus 4.5 GB if you switch on the agent browser
+- Claude Code for the transcript, plan and usage features; Codex and opencode are in the image already
+
+Running it by hand without Docker (see below) needs the [herdr](https://github.com/herdrdev/herdr) server (tested with 0.9.5), [Bun](https://bun.sh) 1.4, `git` and optionally `gh`, `rg`, `ss` and `jq`.
 
 ## Install
 
 ### With the setup wizard (recommended)
 
-On a fresh Debian or Ubuntu machine, as your normal user:
+As your normal user (no sudo):
 
 ```sh
 git clone https://github.com/essendyx/herdr-pocket.git ~/herdr-pocket
 bash ~/herdr-pocket/install.sh
 ```
 
-The wizard (German) asks for every part and sets up only what you pick: herdr, Claude Code, Codex, opencode, access (VPN with the app's own password sign-in, a Cloudflare Tunnel with that password or with Cloudflare Access, or local only); for a tunnel it installs `cloudflared` as a service from the tunnel token you paste, the browser container with the Playwright MCP server, voice messages, Telegram, e-mail for jobs, answer buttons and the usage status line in your Claude settings, GitHub CLI, search and a firewall for the port. Run it again to change your choices; parts you deselect are removed again (data stays). Answers are kept in `~/.config/herdr-app/install.conf`, `--yes` reuses them without questions. What each part needs is listed in [`docs/installation-anforderungen.md`](docs/installation-anforderungen.md).
+The wizard (German) asks for every part and sets up only what you pick: Claude Code, Codex, opencode, access (VPN with the app's own password sign-in, a Cloudflare Tunnel with that password or with Cloudflare Access, or local only), voice messages, Telegram, e-mail for jobs, answer buttons and the usage status line in your Claude settings, GitHub CLI and search. For a tunnel it runs `cloudflared` as a container from the tunnel token you paste. The agent browser is switched on later in the app. Everything runs as a Docker Compose project: `herdr` (the session server with all agents), `app` (the web server), `ctl` (the only service with the Docker socket, it runs a fixed set of commands for updates and restarts), and optionally `browser` and `cloudflared`. All containers rotate their logs (3 x 10 MB) and use the host's time zone; on a server that runs in UTC, start the wizard once with `POCKET_TZ=Europe/Berlin` (or your zone), it is kept for later runs.
+
+Run it again to change your choices; parts you deselect are removed again (data stays). A second run only restarts the session server (and with it the running agents) when the image changed, and asks first (`--yes` proceeds and says so). Answers are kept in `~/.config/herdr-app/install.conf`, `--yes` reuses them without questions; the compose files, `.env` and `ctl.sh` live in `~/.config/herdr-app/docker`, taken from the image. What each part needs is listed in [`docs/installation-anforderungen.md`](docs/installation-anforderungen.md).
+
+```sh
+bash ~/herdr-pocket/install.sh --doctor             # checks Docker, ports, disk, containers, health, tunnel, time zone; changes nothing
+bash ~/herdr-pocket/install.sh --uninstall          # stops and removes the containers, keeps your data
+bash ~/herdr-pocket/install.sh --uninstall --purge  # also deletes ~/.config/herdr-app and the browser profile (asks first)
+```
+
+**Moving from the old install (systemd services, before Docker):** the wizard detects a running `herdr.service`, `herdr-app.service` or `herdr-pocket.service` (user units) and the old `browser` container and stops before it starts anything. Run `bash install.sh --migrate` (or answer yes when asked) to stop and disable them; agents still running there are ended. Your data in `~/.config/herdr-app` and the browser profile are taken over. A `cloudflared` system service is not touched (that needs sudo): either remove it with `sudo cloudflared service uninstall` and paste the token into the wizard, or leave the token empty and keep the service. The old installer could set up an nftables firewall (`herdr-pocket-fw.service`); the Docker install does not, so bind `HOST` to a private or VPN address, and disable the old unit with `sudo systemctl disable --now herdr-pocket-fw.service`.
 
 The app only shows what is set up. The wizard writes `~/.config/herdr-app/features.json`; without that file the app detects it at start:
 
@@ -151,6 +174,14 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 | `HERDR_APP_AUTH` | | `local` = the app's own sign-in (password, authenticator app, passkeys; set the password with `bun server/authcli.ts passwort`). `none` = no login (trusted networks only, see below) |
 | `HERDR_APP_STATE` | `~/.config/herdr-app` | State: push keys, settings, pins, sleeping agents, queue, usage |
 | `HERDR_APP_IMAGE_DIR` | `$HERDR_APP_STATE/images` | Where pasted images are stored |
+| `HERDR_APP_PREVIEW_ORIGIN` | | Recommended. Own address for the dev server preview, e.g. `https://preview-herdr.example.com`: a second host name on the same tunnel or proxy, pointing to the same app. Scripts of the previewed page then run outside the app's origin and cannot use the app. The app signs the preview in with a one-time link and its own cookie (12 hours); put the same Cloudflare Access policy in front of it. Pick a subdomain of the app's domain so browsers that block third-party cookies still show the preview inside the app. Without it the preview runs under `/preview/<port>/` of the app |
+| `HERDR_APP_UPLOAD_DIR` | `$HERDR_APP_STATE/uploads` | Where files you send to agents are stored |
+| `HERDR_APP_PROJECTS` | `~/src` | Folder with your projects (one subfolder each), offered under "new agent" |
+| `HERDR_APP_TRUST_CF_IP` | | `1` = trust the `cf-connecting-ip` header for the login throttle. Only when the Cloudflare tunnel runs on this machine (the installer sets it for its own tunnel container) |
+| `HERDR_APP_AI_KEY` | | Optional. API key for your own AI provider, instead of entering it in the app |
+| `HERDR_APP_SMTP_PASS` | | Optional. SMTP password, instead of entering it in the app |
+| `HERDR_APP_REPORT_REPO` | `essendyx/herdr-pocket` | GitHub repository that bug reports from the app go to |
+| `CDP_PORT` | `9222` | Port of the agent browser's DevTools endpoint on 127.0.0.1 |
 | `HERDR_APP_BROWSER_UPSTREAM` | | Optional. Address of a [Selkies](https://github.com/selkies-project/selkies) web UI showing the browser your agents drive with Claude in Chrome, e.g. `http://127.0.0.1:7684`. Adds a **Browser** tab (see below) |
 | `HERDR_APP_GROQ_KEY_FILE` | | Optional. File with a [Groq](https://console.groq.com) API key, the default for voice messages (`whisper-large-v3-turbo`, German). Provider, model, language and key can also be set in the app under *Settings*, which then takes precedence (stored in `$HERDR_APP_STATE`, the key in its own `600` file). Without any key the mic uses the browser's own dictation |
 | `HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr API socket |
@@ -158,21 +189,24 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 
 ## Updates and CI
 
-Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit and UI tests, then a complete install from scratch on fresh runners (`tests/e2e/install-e2e.sh`): Ubuntu 24.04 and 22.04 with every part switched on, arm64 (without the browser, Chrome has no Linux arm64 build), and two runs that together leave out every part once and check it is really absent, one of them with the password sign-in. The full run checks each part, updates the app from inside the app (including the restart through systemd), switches parts off again in the app and in the wizard and checks that they are gone. With the repository secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) it also starts a real Claude agent and waits for its answer.
+Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit and UI tests, shell tests for the installer and the control service (`tests/install.test.sh`, `tests/ctl.test.sh`, with fake `docker`), then the image and a complete Docker install on fresh runners (Ubuntu 24.04, 22.04 and arm64, `tests/e2e/docker-*.sh`): health, time zone, log rotation, health checks, restarts and updates through `ctl` without losing sessions, a second run that changes nothing. After green CI on `main` the image is built for amd64 and arm64 and pushed to GHCR as `sha-<commit>` and `latest`.
 
-The app checks GitHub every 30 minutes. A new version shows up as a dot on the settings tab and under *Settings > Update* with its commits, and installs with one tap, but only when the CI run for that commit passed and the app folder has no local changes. The update fast-forwards, runs `bun install`, starts the new version on a spare port as a probe and only then restarts (exit code 75, `Restart=on-failure`). If the probe fails, the old version stays.
+The app checks GitHub every 30 minutes. A new version shows up as a dot on the settings tab and under *Settings > Update* with its commits, and installs with one tap once the image for that commit exists. The update goes through `ctl`: it remembers the image ID the app is running, pulls the new image, starts only the `app` container (agents keep running) and waits up to two minutes for its health check. If the new app is unhealthy or keeps restarting, `ctl` puts the old image back and starts it again. After a good update it takes the compose files and `ctl.sh` from the new image and deletes old images (it keeps the current and the previous one). The session server picks up the new image when you restart the agents in the app.
 
 ## Security
 
 This app can type into your terminals. Treat it like SSH access to the machine.
 
 - The server **refuses to start** without authentication, unless you explicitly set `HERDR_APP_AUTH=none`.
-- Either the app's own sign-in (`HERDR_APP_AUTH=local`: password plus authenticator app, or a passkey; failed attempts are throttled, the session cookie is `HttpOnly`, `SameSite=Strict` and only its hash is stored), or Cloudflare Access:
+- Either the app's own sign-in (`HERDR_APP_AUTH=local`: password plus authenticator app, or a passkey; failed attempts are throttled, the session cookie is `HttpOnly`, `SameSite=Lax` and only its hash is stored), or Cloudflare Access:
 - The recommended setup is a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) with a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) application in front. The server verifies the Access JWT itself (signature, audience, issuer, email), so a misconfigured tunnel does not open it up.
 - Writes need a matching `Origin` and a custom header (CSRF), the WebSocket checks the origin.
-- Bind `HOST` to an address only your proxy or tunnel can reach, and firewall the port.
+- The `Host` header must be one the app knows (from `HERDR_APP_ORIGIN`, the bind address, localhost, plus `HERDR_APP_ALLOWED_HOSTS`), which blocks DNS rebinding. Pages carry a strict Content Security Policy. See [SECURITY.md](SECURITY.md) for the threat model and [PRIVACY.md](PRIVACY.md) for what is stored and sent.
+- Bind `HOST` to an address only your proxy or tunnel can reach, and firewall the port (the Docker installer does not set up a firewall).
 - `HERDR_APP_AUTH=none` is only for networks you fully trust (for example a VPN such as Tailscale or WireGuard).
 - Only image files directly inside `HERDR_APP_IMAGE_DIR` are served back, nothing else.
+
+**What the containers do and do not protect.** The Docker setup is packaging, not a sandbox. The agents run as your user, with your home folder mounted read-write and the host's network, so an agent can do anything your user can: read your SSH keys, change `~/.bashrc` or `~/.ssh/authorized_keys`, reach every service on your network. If your user is in the `docker` group, that includes root on the host for anyone who gets to run a command as your user outside the containers. What the setup makes harder: the files that run with the Docker socket (`ctl.sh`, compose files, `.env` in `~/.config/herdr-app/docker`) and the browser's start script are mounted read-only into the agent containers. Because these folders live in your home folder, an agent can still rename a parent folder and put its own files in their place, which take effect the next time the `ctl` container starts; this is the same kind of risk as `~/.bashrc` and only a dedicated user closes it. Also, the installer reads `install.conf` as plain `KEY=value` lines and never executes it, and it takes the compose files from the image rather than from the checkout. The checkout itself (including `install.sh`) sits in your home folder, so check `git status` before you run it again if agents work there. The `app` container shares the host's process namespace (`pid: host`) to find the working folders of dev servers for the preview; it can see all processes and signal those of your user. Turning on "Docker for agents" (`POCKET_DOCKER=1`) gives the agents root on the host.
 
 ## Watch the agent's browser (optional)
 

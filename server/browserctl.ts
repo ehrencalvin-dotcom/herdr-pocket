@@ -54,10 +54,11 @@ async function latest(run: Run) {
 }
 
 // kinds: eingerichtete Agents; je Agent der Eintrag des MCP-Servers (null: nicht eingetragen)
-export async function browserStatus(run: Run, fetchFn: typeof fetch = fetch, kinds: string[] = ["claude"], home = process.env.HOME || "") {
+// opts.docker: App läuft selbst im Container ohne Docker-Zugriff, der Zustand des Browsers kommt dann nur vom DevTools-Port
+export async function browserStatus(run: Run, fetchFn: typeof fetch = fetch, kinds: string[] = ["claude"], home = process.env.HOME || "", opts: { docker?: boolean } = {}) {
   const no = { code: 1, out: "" };
   const [ins, get, cx, newest] = await Promise.all([
-    run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", CONTAINER], 10_000).catch(() => no),
+    opts.docker ? Promise.resolve(no) : run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", CONTAINER], 10_000).catch(() => no),
     kinds.includes("claude") ? run(["claude", "mcp", "get", "browser"], 30_000).catch(() => no) : Promise.resolve(no),
     kinds.includes("codex") ? run(["codex", "mcp", "get", "browser", "--json"], 30_000).catch(() => no) : Promise.resolve(no),
     latest(run),
@@ -76,7 +77,8 @@ export async function browserStatus(run: Run, fetchFn: typeof fetch = fetch, kin
     const r = await fetchFn(cdpUrl + "/json/version", { signal: AbortSignal.timeout(3000) });
     if (r.ok) cdp = { ok: true, browser: String((await r.json()).Browser || "") || null };
   } catch {}
-  return { container: { state: state || "fehlt", since: since || null }, cdp, mcp, mcps, latest: newest };
+  const cstate = opts.docker ? (cdp.ok ? "running" : "fehlt") : state || "fehlt";
+  return { container: { state: cstate, since: since || null }, cdp, mcp, mcps, latest: newest };
 }
 
 const VERSION = /^\d+\.\d+\.\d+(-[\w.]+)?$/;
@@ -96,7 +98,9 @@ export async function setMcp(run: Run, b: { version?: unknown; cdp?: unknown }, 
   return parseMcpGet((await run(["claude", "mcp", "get", "browser"], 30_000)).out);
 }
 
-export async function restartBrowser(run: Run) {
+// ctl: im Docker-Betrieb der Auftrag an den Steuerdienst (die App hat dort keinen Docker-Zugriff)
+export async function restartBrowser(run: Run, ctl?: (cmd: "restart-browser") => Promise<{ ok: boolean; msg: string }>) {
+  if (ctl) { const c = await ctl("restart-browser"); if (!c.ok) throw new BrowserCtlError(c.msg); return; }
   const r = await run(["docker", "restart", CONTAINER], 90_000);
   if (r.code !== 0) throw new BrowserCtlError("Neustart ging nicht: " + r.out.trim().slice(-200));
 }

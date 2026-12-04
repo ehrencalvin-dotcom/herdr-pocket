@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { imagePath } from "../server/images.ts";
+import { imagePath, imageName } from "../server/images.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "img-"));
 writeFileSync(join(dir, "herdr-app-1.png"), "x");
@@ -28,4 +28,11 @@ test("Symlink aus dem Ordner heraus wird abgelehnt", () => {
   writeFileSync(join(out, "geheim.png"), "x");
   symlinkSync(join(out, "geheim.png"), join(dir, "link.png"));
   expect(imagePath(dir, join(dir, "link.png"))).toBeNull();
+});
+
+test("imageName: zwei Bilder in derselben Millisekunde bekommen verschiedene Namen, Aufräumen erkennt sie", () => {
+  const now = new Date(Date.UTC(2026, 10, 20, 8, 15, 14, 439));
+  const a = imageName("png", now), b = imageName("png", now);
+  expect(a).not.toBe(b);
+  expect(a).toMatch(/^herdr-app-2026-11-20T08-15-14-439Z-[0-9a-f]{8}\.png$/);
 });

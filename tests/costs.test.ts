@@ -57,3 +57,14 @@ test("refresh liest nur Neues; angefangene letzte Zeile zählt erst, wenn sie fe
   await ix.refresh();
   expect(ix.report(7, NOW).total).toBeCloseTo(before + 2, 5);
 });
+
+test("report über eine Zeitumstellung: Zeitraum beginnt um Mitternacht Ortszeit, Tage zählen alles", () => {
+  const tz = process.env.TZ;
+  process.env.TZ = "Europe/Berlin";
+  try {
+    const now = new Date(2026, 2, 31, 15, 0).getTime();   // 29.03. hatte nur 23 Stunden
+    const r = new CostIndex(root).report(7, now);
+    expect(r.from).toBe(new Date(2026, 2, 25).getTime());
+    expect(r.byDay.map(d => d.day)).toEqual([25, 26, 27, 28, 29, 30, 31].map(d => dayKey(new Date(2026, 2, d, 12).getTime())));
+  } finally { if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz; }
+});

@@ -95,3 +95,14 @@ test("Abo-Anzeige: Statuszeile setzen und entfernen, fremde und kaputte Datei bl
   expect(() => setUsage(h, true, "x")).toThrow("kein gültiges JSON");
   expect(readFileSync(p, "utf8")).toBe("{kaputt");
 });
+
+test("CLAUDE.md als Symlink (Dotfiles) bleibt Symlink, Inhalt wird ersetzt", () => {
+  const { setBlock } = require("../server/features.ts");
+  const fs = require("fs");
+  const d = mkdtempSync(join(tmpdir(), "feat-l-"));
+  writeFileSync(join(d, "real.md"), "# Meins\n");
+  fs.symlinkSync(join(d, "real.md"), join(d, "CLAUDE.md"));
+  setBlock(join(d, "CLAUDE.md"), "antworten", "Regel");
+  expect(fs.lstatSync(join(d, "CLAUDE.md")).isSymbolicLink()).toBe(true);
+  expect(fs.readFileSync(join(d, "real.md"), "utf8")).toContain("Regel");
+});

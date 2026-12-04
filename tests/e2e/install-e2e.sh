@@ -84,7 +84,7 @@ echo "  Antworten geschrieben"
 [ "${E2E_LOGIN:-}" = passwort ] && export APP_PW_NEW=e2e-passwort-123
 
 section "Installation (alle Bausteine)"
-GROQ_NEW=gsk_e2e_dummy bash "$APP/install.sh" --yes
+GROQ_NEW=gsk_e2e_dummy bash "$APP/install-legacy.sh" --yes
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
 
 if [ "${E2E_LOGIN:-}" = passwort ]; then
@@ -185,7 +185,7 @@ IDEM_FILES=("$HOME/.config/systemd/user/$UNIT" "$F" "$HOME/.claude/CLAUDE.md" "$
 sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null || true; }
 before=$(sum)
 cp "$STATE/install.conf" "$STATE/install.conf.vorher"
-bash "$APP/install.sh" --yes >/dev/null
+bash "$APP/install-legacy.sh" --yes >/dev/null
 diff "$STATE/install.conf.vorher" "$STATE/install.conf" | sed 's/^/    conf: /' || true
 after=$(sum)
 [ "$before" = "$after" ] || { echo "  geändert:"; diff <(echo "$before") <(echo "$after") | sed 's/^/    /' || true; }
@@ -230,7 +230,7 @@ check "Zustand: ohne Codex und Telegram" sh -c "curl -fsS -H 'X-Herdr-App: 1' $B
 
 section "Abwählen im Assistenten (Browser, Firewall)"
 sed -i 's/^BROWSER=.*/BROWSER=n/; s/^FIREWALL=.*/FIREWALL=n/' "$STATE/install.conf"
-bash "$APP/install.sh" --yes
+bash "$APP/install-legacy.sh" --yes
 check "Einstellungen aus der App bleiben (Codex, Telegram aus)" jq -e '(.kinds | index("codex")) == null and .telegram == false' "$F"
 check "Antwortknöpfe bleiben aus" sh -c "! grep -q herdr-pocket:antworten '$HOME/.claude/CLAUDE.md'"
 check "Chrome-Container gestoppt" sh -c "! sudo docker ps --format '{{.Names}}' | grep -qx browser"

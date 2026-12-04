@@ -9,7 +9,7 @@ die() { echo "Fehler: $*"; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 need_sudo() { :; }
 sudo() { env "$@"; }   # im Container ist man root; env versteht VAR=wert vor dem Befehl
-eval "$(sed -n '/^# Paketverwaltung:/,/^write_if_changed()/p' install.sh | sed '$d')"
+eval "$(sed -n '/^# Paketverwaltung:/,/^write_if_changed()/p' install-legacy.sh | sed '$d')"
 [ -n "$PM" ] || die "keine Paketverwaltung erkannt"
 echo "Paketverwaltung: $PM"
 apt_install git curl jq ca-certificates iproute2 unzip ripgrep nftables gh

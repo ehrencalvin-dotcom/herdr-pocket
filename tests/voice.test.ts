@@ -56,3 +56,14 @@ test("keyHint verrät nur Anfang und Ende", () => {
   expect(keyHint("gsk_abcdefghijklmnop1234")).toBe("gsk_…1234");
   expect(keyHint("kurz")).toBe("…");
 });
+
+test("Neue Adresse ohne neuen Schlüssel: gespeicherter Schlüssel weg, der des Dienstes gilt nur für die Vorgabe", () => {
+  const { d, env } = dirs();
+  writeFileSync(env, "gsk_dienst1234");
+  saveVoice(d, { ...VOICE_DEFAULT, key: "gsk_app_00005678" });
+  saveVoice(d, { ...VOICE_DEFAULT, baseUrl: "https://fremd.example/v1" });
+  expect(existsSync(join(d, "voice.key"))).toBe(false);
+  expect(voiceProvider(d, env)).toBeNull();
+  saveVoice(d, { ...VOICE_DEFAULT, baseUrl: "https://fremd.example/v1", key: "sk-eigen-1234" });
+  expect(voiceProvider(d, env)!.key).toBe("sk-eigen-1234");
+});

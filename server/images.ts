@@ -12,3 +12,8 @@ export function imagePath(dir: string, p: string): string | null {
     return real;
   } catch { return null; }
 }
+
+// Dateiname für ein hochgeladenes Bild: Zeitstempel plus Zufallsteil, damit parallele Uploads sich nicht überschreiben
+export function imageName(ext: string, now = new Date()): string {
+  return `herdr-app-${now.toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+}

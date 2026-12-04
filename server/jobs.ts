@@ -4,7 +4,8 @@
 // siehe mail.ts; ohne SMTP schickt der Agent sie mit seinem eigenen Mail-Werkzeug). Je Auftrag bleiben die letzten Läufe mit Ausgabe, Dauer und Kosten erhalten.
 import { langWord, langWordDat } from "./i18n.ts";
 import { CLAUDE_MODELS, CLAUDE_EFFORTS } from "./models.ts";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "fs";
+import { writeAtomic } from "./atomic.ts";
 import { join } from "path";
 
 export class JobError extends Error { constructor(public status: number, msg: string) { super(msg); } }
@@ -38,6 +39,13 @@ export function cronMatches(c: Cron, d: Date): boolean {
   // Wie bei cron: sind Tag und Wochentag beide eingeschränkt, reicht einer von beiden
   return c.domAny && c.dowAny ? true : c.domAny ? b : c.dowAny ? a : a || b;
 }
+
+// Ortszeit als Schlüssel (YYYY-MM-DD HH:MM)
+const p2 = (n: number) => String(n).padStart(2, "0");
+type WallDate = Pick<Date, "getMinutes" | "getHours" | "getDate" | "getMonth" | "getDay" | "getFullYear">;
+export const localKey = (d: WallDate) => d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes());
+// Datum, dessen UTC-Felder die Ortszeit tragen, als Ortszeit lesen (für übersprungene Minuten, die es lokal nicht gibt)
+const asWall = (u: Date): WallDate => ({ getMinutes: () => u.getUTCMinutes(), getHours: () => u.getUTCHours(), getDate: () => u.getUTCDate(), getMonth: () => u.getUTCMonth(), getDay: () => u.getUTCDay(), getFullYear: () => u.getUTCFullYear() });
 
 export function nextRun(expr: string, from: number): number | null {
   const c = parseCron(expr);
@@ -144,7 +152,7 @@ export function jobPrompt(j: Job, now = new Date(), lastOk: number | null = null
 }
 
 export function claudeArgs(j: Job, lastOk: number | null = null, appMail = false): string[] {
-  return ["claude", "-p", "--model", j.model, "--effort", j.effort, "--permission-mode", "bypassPermissions", "--output-format", "json", jobPrompt(j, new Date(), lastOk, appMail)];
+  return ["claude", "-p", "--model", j.model, "--effort", j.effort, "--permission-mode", "bypassPermissions", "--output-format", "json", "--", jobPrompt(j, new Date(), lastOk, appMail)];
 }
 
 // Ausgabe von "claude -p --output-format json"
@@ -193,7 +201,7 @@ export async function optimizePrompt(spawn: Spawn, j: { name?: string; prompt?: 
     return t;
   }
   const r = await spawn(["claude", "-p", "--model", model, "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-    "--system-prompt", kind === "agent" ? OPTIMIZE_AGENT_SYSTEM : OPTIMIZE_SYSTEM, "--output-format", "json", user], cwd, 180_000);
+    "--system-prompt", kind === "agent" ? OPTIMIZE_AGENT_SYSTEM : OPTIMIZE_SYSTEM, "--output-format", "json", "--", user], cwd, 180_000);
   const res = parseResult(r.out);
   const text = res.text.trim().replace(/^```\w*\n([\s\S]*?)\n```$/, "$1").trim();
   if (r.code !== 0 || !res.ok || !text) throw new JobError(502, (r.err || res.text || "").trim().slice(0, 300) || "Optimieren ging nicht");
@@ -212,9 +220,13 @@ export class JobStore {
   check: JobCheck | undefined = undefined;
   defaultEngine: () => string = () => "claude";
   private lastMinute = new Map<string, string>();
+  private prevTick: Date | null = null;
+  // Zustellung (Telegram, Mail, Push) darf den Auftrag nicht ewig als "läuft" festhalten
+  deliverTimeoutMs = 120_000;
   // envOf: zusätzliche Umgebung je Lauf, z. B. HERDR_TELEGRAM_CHAT, damit Skripte des Auftrags in seine Gruppe schreiben
   constructor(private dir: string, private spawn: Spawn, private deliver: Deliver, private onChange: () => void = () => {}, private timeoutMs = 30 * 60_000, private envOf: (j: Job) => Record<string, string> = () => ({})) {
-    try { this.jobs = JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")); } catch { this.jobs = []; }
+    // Nur eine Liste von Aufträgen zählt: eine kaputte oder fremde Datei (z. B. {} aus einer Sicherung) darf den Start nicht verhindern
+    try { const j = JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")); this.jobs = Array.isArray(j) ? j.filter(x => x && typeof x === "object" && typeof x.id === "string") : []; } catch { this.jobs = []; }
   }
   // Ältere Aufträge ohne engine liefen über die Hintergrund-KI: einmal festschreiben, danach gilt der Agent des Auftrags
   migrate(engineOf: (j: Job) => string) {
@@ -232,13 +244,13 @@ export class JobStore {
   private save() {
     mkdirSync(this.dir, { recursive: true });
     const p = join(this.dir, "jobs.json");
-    writeFileSync(p + ".tmp", JSON.stringify(this.jobs, null, 2)); renameSync(p + ".tmp", p);
+    writeAtomic(p, JSON.stringify(this.jobs, null, 2), 0o600, true);
   }
   private runsFile(id: string) { return join(this.dir, "job-runs", id + ".json"); }
-  runs(id: string): Run[] { try { return JSON.parse(readFileSync(this.runsFile(id), "utf8")); } catch { return []; } }
+  runs(id: string): Run[] { try { const r = JSON.parse(readFileSync(this.runsFile(id), "utf8")); return Array.isArray(r) ? r : []; } catch { return []; } }
   private addRun(id: string, r: Run) {
     mkdirSync(join(this.dir, "job-runs"), { recursive: true });
-    writeFileSync(this.runsFile(id), JSON.stringify([r, ...this.runs(id)].slice(0, 20)));
+    writeAtomic(this.runsFile(id), JSON.stringify([r, ...this.runs(id)].slice(0, 20)), 0o600, true);
   }
   get(id: string) { return this.jobs.find(j => j.id === id) || null; }
   upsert(b: any, id?: string): Job {
@@ -280,21 +292,40 @@ export class JobStore {
     } catch (e: any) {
       run = { at, ms: Date.now() - at, ok: false, text: "", cost: 0, manual, delivered: [], error: String(e?.message || e) };
     }
-    const note = run.ok ? silentNote(run.text) : null;
-    if (note !== null) { run.silent = true; run.text = note; }
-    else try { run.delivered = await this.deliver(j, run); } catch (e: any) { run.error = (run.error ? run.error + "; " : "") + "Zustellung: " + (e?.message || e); }
-    this.running.delete(id);
+    try {
+      const note = run.ok ? silentNote(run.text) : null;
+      if (note !== null) { run.silent = true; run.text = note; }
+      else try {
+        let t: ReturnType<typeof setTimeout> | undefined;
+        const limit = new Promise<never>((_, rej) => { t = setTimeout(() => rej(new Error("keine Antwort nach " + Math.round(this.deliverTimeoutMs / 1000) + " s")), this.deliverTimeoutMs); });
+        try { run.delivered = await Promise.race([this.deliver(j, run), limit]); } finally { clearTimeout(t); }
+      } catch (e: any) { run.error = (run.error ? run.error + "; " : "") + "Zustellung: " + (e?.message || e); }
+    } finally {
+      this.running.delete(id);
+    }
     this.addRun(id, run); this.onChange();
     return run;
   }
   // Jede halbe Minute: was zur aktuellen Minute passt und in dieser Minute noch nicht lief, startet
+  // Schlüssel ist die Ortszeit-Minute: in der doppelten Stunde im Herbst läuft "30 2 * * *" nur einmal. Springt die Uhr
+  // im Frühling vor, werden die übersprungenen Minuten wie bei cron gleich nach dem Sprung nachgeholt.
   tick(now = new Date()) {
-    const key = now.toISOString().slice(0, 16);
+    const prev = this.prevTick; this.prevTick = now;
+    const wall = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);   // UTC-Felder = Ortszeit
+    const cands: { key: string; at: WallDate }[] = [{ key: localKey(now), at: now }];
+    const gap = prev && now.getTime() - prev.getTime() < 2 * 3600_000 ? prev.getTimezoneOffset() - now.getTimezoneOffset() : 0;
+    if (gap > 0) {
+      const w = wall(now.getTime());
+      const skipped = [];
+      for (let i = gap; i >= 1; i--) { const x = asWall(new Date(w.getTime() - i * 60_000)); skipped.push({ key: localKey(x), at: x }); }
+      cands.unshift(...skipped);
+    }
     for (const j of this.jobs) {
-      if (!j.enabled || this.running.has(j.id) || this.lastMinute.get(j.id) === key) continue;
-      let hit = false; try { hit = cronMatches(parseCron(j.cron), now); } catch {}
-      if (!hit) continue;
-      this.lastMinute.set(j.id, key);
+      if (!j.enabled || this.running.has(j.id)) continue;
+      let cron: Cron; try { cron = parseCron(j.cron); } catch { continue; }
+      const c = cands.find(c => this.lastMinute.get(j.id) !== c.key && cronMatches(cron, c.at as Date));
+      if (!c) continue;
+      this.lastMinute.set(j.id, c.key);
       this.run(j.id).catch(e => console.error("Auftrag " + j.name + ":", e));
     }
   }

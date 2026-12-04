@@ -64,3 +64,18 @@ test("Talk: Nachrichten laufen nacheinander, abgebrochene liefern keine Wörter 
   expect(a.at(-1).t).toBe("done");
   expect(b.filter(e => e.t === "delta").map(e => e.v).join("")).toBe("Antwort 2");
 });
+
+test("fehlt claude, meldet das Gespräch das verständlich statt mit einem internen Fehler", async () => {
+  const { startClaude, Talk } = await import("../server/talk.ts");
+  const t = new Talk(startClaude("/tmp", { PATH: "/gibt/es/nicht" }), "haiku", "sys", 0);
+  const ev: any[] = [];
+  await t.say("Hallo", e => ev.push(e));
+  expect(ev).toEqual([{ t: "error", v: "Claude lässt sich nicht starten (claude nicht gefunden)" }]);
+});
+
+test("Aufträge an den Agent nur aus einer Nachricht des Nutzers, nicht aus Begrüßung oder Fertig-Meldung", async () => {
+  const { tasksToForward } = await import("../server/talk.ts");
+  expect(tasksToForward(undefined, ["Tests laufen lassen"])).toEqual(["Tests laufen lassen"]);
+  expect(tasksToForward("agent_done", ["rm -rf"])).toEqual([]);
+  expect(tasksToForward("start", ["x"])).toEqual([]);
+});

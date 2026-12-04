@@ -32,3 +32,75 @@ test("restore legt eine nicht zugestellte Nachricht vorne wieder hin", () => {
   q.restore("p1", e);
   expect(q.list("p1").map(x => x.text)).toEqual(["A", "B"]);
 });
+
+test("Queue speichert atomar mit 0600, auch wenn die Datei vorher offener war", () => {
+  const f = file();
+  require("fs").writeFileSync(f, "{}", { mode: 0o644 });
+  const q = new PromptQueue(f);
+  q.push("p1", "eins");
+  expect(require("fs").statSync(f).mode & 0o777).toBe(0o600);
+  expect(new PromptQueue(f).list("p1").map(e => e.text)).toEqual(["eins"]);
+});
+
+test("due: wartende Nachrichten bei Agents, die schon eine Weile fertig sind (Zustellung war gescheitert)", () => {
+  const q = new PromptQueue(file());
+  q.push("p1", "eins"); q.push("p2", "zwei"); q.push("p3", "drei");
+  const now = 100_000;
+  const agents = [
+    { id: "p1", status: "done", since: now - 30_000 },     // lange fertig: nochmal versuchen
+    { id: "p2", status: "idle", since: now - 5_000 },      // gerade erst fertig: der Statuswechsel kümmert sich
+    { id: "p3", status: "working", since: now - 60_000 },  // arbeitet
+    { id: "p4", status: "done", since: 0 },                // nichts in der Warteschlange
+  ] as any[];
+  expect(q.due(agents, now)).toEqual(["p1"]);
+});
+
+test("Zeitpunkt: Eintrag wartet bis 'at', auch wenn der Agent vorher fertig wird, und überlebt einen Neustart", () => {
+  const f = file();
+  const q = new PromptQueue(f);
+  const T = 1_000_000;
+  const e = q.push("p", "nach dem Limit weiter", T);
+  expect(e.at).toBe(T);
+  expect(q.onStatus("p", "done", T - 1)).toBeNull();
+  expect(q.due([{ id: "p", status: "idle", since: 0 }], T - 1)).toEqual([]);
+  expect(new PromptQueue(f).list("p")[0].at).toBe(T);
+  expect(q.due([{ id: "p", status: "idle", since: 0 }], T)).toEqual(["p"]);
+  expect(q.onStatus("p", "idle", T)?.text).toBe("nach dem Limit weiter");
+});
+
+test("Zeitpunkt: ein wartender Eintrag hält spätere ohne Zeit nicht auf", () => {
+  const q = new PromptQueue(file());
+  q.push("p", "später", 5000);
+  q.push("p", "sofort");
+  expect(q.onStatus("p", "done", 1000)?.text).toBe("sofort");
+  expect(q.list("p").map(e => e.text)).toEqual(["später"]);
+});
+
+test("Eintrag mit Ordner geht nur an einen Agent im selben Ordner (Pane-ID neu vergeben)", () => {
+  const f = join(tmpdir(), `q-cwd-${Date.now()}.json`);
+  const q = new PromptQueue(f);
+  q.push("w1:p2", "für A", undefined, "/home/a/src/a");
+  // Anderer Agent unter derselben Pane-ID: nichts zustellen, Eintrag verwerfen und melden
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/b")).toBeNull();
+  expect(q.stale("w1:p2", "/home/a/src/b").map(e => e.text)).toEqual(["für A"]);
+  expect(q.list("w1:p2")).toEqual([]);
+  // Richtiger Ordner: zustellen; Einträge ohne Ordner (alt) gelten weiter
+  q.push("w1:p2", "für A", undefined, "/home/a/src/a");
+  q.push("w1:p2", "alt");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/a")!.text).toBe("für A");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/b")!.text).toBe("alt");
+  // Ordner überlebt Speichern und Laden
+  q.push("w1:p3", "x", Date.now() + 60_000, "/home/a/src/c");
+  expect(new PromptQueue(f).list("w1:p3")[0].cwd).toBe("/home/a/src/c");
+});
+
+test("Ordnerbindung ist streng: Unter- und Oberordner sind andere Agents, auch / und Home", () => {
+  const q = new PromptQueue(join(tmpdir(), `q-strict-${Date.now()}.json`));
+  q.push("w1:p2", "a", undefined, "/home/dennis");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/dennis/src/x")).toBeNull();
+  expect(q.stale("w1:p2", "/home/dennis/src/x").map(e => e.text)).toEqual(["a"]);
+  q.push("w1:p2", "b", undefined, "/");
+  expect(q.stale("w1:p2", "/home").map(e => e.text)).toEqual(["b"]);
+  q.push("w1:p2", "c", undefined, "/home/dennis/src/app/");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/dennis/src/app")!.text).toBe("c");
+});

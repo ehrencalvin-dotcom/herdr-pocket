@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="herdr">
@@ -12,10 +12,9 @@
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-192.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<link rel="preload" href="/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/setup.css">
 </head>
 <body>
 <div class="app" id="app" data-mview="list">
@@ -23,10 +22,10 @@
     <div class="ic">h</div>
     <div class="a" data-appname data-noi18n>herdr</div>
     <div class="w">jetzt</div>
-    <div class="b" id="bannerText"></div>
+    <div class="b" id="bannerText" data-noi18n></div>
   </button>
 
-  <div class="connbar" id="connbar" hidden></div>
+  <div class="connbar" id="connbar" role="status" aria-live="polite" hidden></div>
   <div class="panes">
     <!-- Agent-Liste -->
     <section class="pane" id="p-list" aria-label="Agents">
@@ -72,7 +71,7 @@
   </nav>
 
   <button type="button" class="fab" data-new title="Neuer Agent" aria-label="Neuer Agent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
-  <div class="toast" id="toast" role="status"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
   <div class="undo" id="undo" role="status" hidden><span id="undoText"></span><button type="button" id="undoBtn">Rückgängig</button></div>
   <div id="sheetHost"></div>
   <input type="file" id="photoInput" multiple hidden>
@@ -84,5 +83,6 @@
 <script defer src="/app.js"></script>
 <script defer src="/jobs.js"></script>
 <script defer src="/talk.js"></script>
+<script defer src="/setup.js"></script>
 </body>
 </html>

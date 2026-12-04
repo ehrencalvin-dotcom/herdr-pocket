@@ -1,7 +1,8 @@
 // Welche Bausteine auf diesem Rechner eingerichtet sind. Die App blendet aus, was fehlt.
 // Grundlage: features.json im Zustandsordner (schreibt der Installationsassistent install.sh), sonst Erkennung beim Start.
 // Ein Wert in der Datei hat immer Vorrang vor der Erkennung.
-import { readFileSync, writeFileSync, renameSync, chmodSync, existsSync, copyFileSync, mkdirSync } from "fs";
+import { readFileSync, existsSync, copyFileSync, mkdirSync } from "fs";
+import { writeAtomic } from "./atomic.ts";
 import { join, dirname } from "path";
 
 export type Features = {
@@ -63,13 +64,9 @@ export function saveFeatures(stateDir: string, patch: Record<string, unknown>): 
     f.kinds = kinds;
   }
   if (typeof patch.localModel === "string") f.localModel = patch.localModel.trim().slice(0, 40);
-  writeAtomic(path, JSON.stringify(f, null, 1) + "\n");
+  writeAtomic(path, JSON.stringify(f, null, 1) + "\n", 0o600, true);
 }
 
-function writeAtomic(path: string, text: string) {
-  const tmp = path + ".tmp";
-  writeFileSync(tmp, text, { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, path);
-}
 
 // ---------- Einstellungen der Agents, die die App braucht ----------
 // Regeln (Antwortknöpfe, Browser) stehen als markierter Block in der globalen Anweisungsdatei jedes Agents
@@ -102,7 +99,7 @@ export function setBlock(path: string, name: string, rule: string | null): void 
   if (t === readText(path)) return;
   if (!t && !existsSync(path)) return;
   mkdirSync(dirname(path), { recursive: true }); backup(path);
-  writeFileSync(path, t);
+  writeAtomic(path, t);
 }
 
 export type AnswersInfo = { state: "an" | "aus" | "teil"; agents: Record<string, BlockState> };
@@ -137,7 +134,7 @@ function editClaudeSettings(home: string, fn: (j: Record<string, any>) => void):
   fn(j);
   if (JSON.stringify(j) === before) return;
   mkdirSync(join(home, ".claude"), { recursive: true }); backup(p);
-  writeFileSync(p, JSON.stringify(j, null, 2) + "\n");
+  writeAtomic(p, JSON.stringify(j, null, 2) + "\n");
 }
 
 // Abo-Anzeige: statusLine in ~/.claude/settings.json ruft bin/usage-statusline.sh auf. "fremd" = andere Statuszeile.

@@ -62,7 +62,7 @@ test("SMTP: nur LOGIN angeboten, ohne Anmeldung, abgelehnter Empfänger mit klar
 });
 
 test("Kopfzeilen: keine eingeschleusten Zeilen über den Betreff", () => {
-  const m = buildMessage("ich@x.de", ["a@b.de"], "Hallo\r\nBcc: boese@x.de", "t", new Date(0), "id1");
+  const m = buildMessage("ich@x.de", ["a@b.de"], "Hallo\r\nBcc: boese@x.de", "t", new Date(0), "id1" as any);
   expect(m.split("\r\n").filter(l => /^Bcc:/i.test(l))).toEqual([]);
 });
 

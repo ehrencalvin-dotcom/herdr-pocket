@@ -67,3 +67,10 @@ test("commitsSince und mapLimit", async () => {
   expect(r).toEqual([2, 4, 6, 8, 10]);
   expect(max).toBe(2);
 });
+
+test("summarize: Text für claude -p steht hinter --", async () => {
+  const calls: string[][] = [];
+  const exec: Exec = async cmd => { calls.push(cmd); return { code: 0, out: "ok", err: "" }; };
+  await summarize(exec, item({ sessionId: "s-strich" }), 7);
+  expect(calls[0].at(-2)).toBe("--");
+});

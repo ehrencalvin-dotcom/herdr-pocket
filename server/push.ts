@@ -3,15 +3,18 @@ import { tr, type Lang } from "./i18n.ts";
 import webpush from "web-push";
 import { readJson, writeJson, STATE_DIR, type Settings } from "./store.ts";
 import type { Status } from "./model.ts";
+import type { Dialog } from "./prompt.ts";
 
-export type Payload = { title: string; body: string; pane: string };
+// status: neuer Zustand des Agents; waiting: so viele Agents warten gerade (Zähler am App-Symbol, Service Worker)
+export type Payload = { title: string; body: string; pane: string; hash?: string; actions?: boolean; status?: Status; waiting?: number };
 type Sub = { endpoint: string; keys: { p256dh: string; auth: string } };
 type Sender = (sub: Sub, data: string) => Promise<unknown>;
 
 // Ruhezeit 22:00 bis 7:00: dann nur noch Freigaben
-export function shouldNotify(to: Status, s: Settings, now: Date): boolean {
+// muted: Agent stummgeschaltet, dann nur noch Freigaben
+export function shouldNotify(to: Status, s: Settings, now: Date, muted = false): boolean {
   if (to === "blocked") return !!s.notify.blocked;
-  if (to !== "done" && to !== "working") return false;
+  if (muted || (to !== "done" && to !== "working")) return false;
   if (!s.notify[to]) return false;
   const h = now.getHours();
   return !(s.quiet && (h >= 22 || h < 7));
@@ -43,9 +46,24 @@ export class PushHub {
 }
 
 const PUSH_TEXT: Record<string, string> = { blocked: "wartet auf dich", done: "ist fertig", working: "arbeitet" };
-// Nur Projekt und Status, nie Sitzungstitel oder Befehle
-export function pushPayload(a: { id: string; project: string }, to: Status, lang: Lang = "de"): Payload {
-  return { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id };
+// Projekt und Status, nie Sitzungstitel. Bei einer Freigabe auf Wunsch (Einstellung notify.detail) der Befehl, gekürzt,
+// und dann Knöpfe Erlauben/Ablehnen; ohne sichtbaren oder bei gekürztem Befehl keine Knöpfe, damit niemand blind freigibt.
+// reply: letzte Antwort des Agents, bei "fertig" als Text der Mitteilung (nur mit notify.detail)
+export function pushPayload(a: { id: string; project: string }, to: Status, lang: Lang = "de", d?: Dialog | null, detail = false, reply = ""): Payload {
+  const p: Payload = { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id, status: to };
+  if (to === "done" && detail && reply) { const t = plainReply(reply); p.body = t.length > 160 ? t.slice(0, 159) + "…" : t; }
+  if (to === "blocked" && d && detail) {
+    const text = (d.detail || d.question || "").replace(/\s+/g, " ").trim();
+    if (text) p.body = text.length > 160 ? text.slice(0, 159) + "…" : text;
+    // Knöpfe nur, wenn der ganze Befehl in der Mitteilung steht: sonst könnte das Gefährliche hinter dem "…" stehen
+    if (d.kind === "permission" && text && text.length <= 160) { p.hash = d.hash; p.actions = true; }
+  }
+  return p;
+}
+
+// Wartende Agents nach dem Wechsel von pane auf to; zählt pane genau einmal, auch wenn der Schnappschuss noch den alten Stand hat
+export function waitingCount(agents: { id: string; status: string }[], pane: string, to: Status): number {
+  return agents.filter(x => x.id !== pane && x.status === "blocked").length + (to === "blocked" ? 1 : 0);
 }
 
 // VAPID-Schlüssel einmal erzeugen und behalten
@@ -55,4 +73,9 @@ export function setupVapid(subject: string): string {
   if (!k) { k = webpush.generateVAPIDKeys(); writeJson("vapid.json", k); }
   webpush.setVapidDetails(subject, k.publicKey, k.privateKey);
   return k.publicKey;
+}
+
+// Markdown grob zu Klartext für eine Mitteilung: Codeblöcke weg, Links als Text, Auszeichnung und Zeilenumbrüche weg
+export function plainReply(md: string): string {
+  return md.replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[`*_~>#|]/g, "").replace(/\s+/g, " ").trim();
 }

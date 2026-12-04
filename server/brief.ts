@@ -3,7 +3,8 @@
 import { langWord, langWordDat } from "./i18n.ts";
 import { messageCost } from "./cost.ts";
 import { splitAnswers } from "./transcript.ts";
-import type { Exec } from "./git.ts";
+import { SAFE as SAFE_GIT, type Exec } from "./git.ts";
+import { lruSet } from "./bounded.ts";
 
 export type Activity = { prompts: number; steps: number; files: string[]; lastText: string; firstAt: number; lastAt: number; cost: number; excerpt: string };
 export type BriefSource = { pane: string | null; sessionId: string; cwd: string; project: string; title: string; status: string; sleeping: boolean; path: string };
@@ -52,7 +53,7 @@ export function activitySince(text: string, since: number): Activity {
 }
 
 export async function commitsSince(exec: Exec, cwd: string, since: number): Promise<string[]> {
-  const r = await exec(["git", "-C", cwd, "log", "--since=@" + Math.floor(since / 1000), "--format=%s", "-20"], { timeoutMs: 5000 }).catch(() => null);
+  const r = await exec(["git", "-C", cwd, ...SAFE_GIT, "log", "--since=@" + Math.floor(since / 1000), "--format=%s", "-20"], { timeoutMs: 5000 }).catch(() => null);
   return r && r.code === 0 ? r.out.split("\n").map(s => s.trim()).filter(Boolean) : [];
 }
 
@@ -83,14 +84,15 @@ export async function summarize(exec: Exec, it: BriefItem, since: number, ask?: 
   if (ask) {
     const s = (await ask({ system: "Du fasst Arbeitsstände knapp " + langWordDat() + " zusammen.", user: briefPrompt(it), claudeModel: "haiku", timeoutMs: 90_000 })).trim().replace(/\s*[\u2013\u2014]\s*/g, ", ");
     if (!s) throw new Error("Zusammenfassung ging nicht");
-    cache.set(k, s);
+    lruSet(cache, k, s, 200);
     return s;
   }
-  const r = await exec(["claude", "-p", briefPrompt(it), "--model", "haiku", "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config"],
+  // "--": der Text ist immer Prompt, nie eine Option, auch wenn er mit einem Strich beginnt
+  const r = await exec(["claude", "-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--", briefPrompt(it)],
     { cwd: "/tmp", timeoutMs: 60_000 });
   const s = r.out.trim().replace(/\s*[\u2013\u2014]\s*/g, ", ");
   if (r.code !== 0 || !s) throw new Error((r.err || r.out).trim().slice(0, 200) || "Zusammenfassung ging nicht");
-  cache.set(k, s);
+  lruSet(cache, k, s, 200);
   return s;
 }
 

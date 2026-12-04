@@ -9,6 +9,8 @@ type FileState = { offset: number; rest: string; session: string; sub: boolean; 
 
 export const dayKey = (ts: number) => new Date(ts).toLocaleDateString("sv-SE");   // YYYY-MM-DD in lokaler Zeit
 export const startOfDay = (ts: number) => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
+// Mitternacht n Kalendertage vor/nach ts (Ortszeit): über eine Zeitumstellung hinweg hat ein Tag 23 oder 25 Stunden
+export const addDays = (ts: number, n: number) => { const d = new Date(ts); d.setDate(d.getDate() + n); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
 export type CostReport = {
   days: number; from: number; total: number; prevTotal: number; msgs: number;
@@ -84,10 +86,10 @@ export class CostIndex {
   }
 
   report(days: number, now = Date.now()): CostReport {
-    const from = startOfDay(now) - (days - 1) * 86400_000;
-    const prevFrom = from - days * 86400_000;
+    const from = addDays(now, -(days - 1));
+    const prevFrom = addDays(from, -days);
     const dayMap = new Map<string, { cost: number; proj: Map<string, number> }>();
-    for (let t = from; t <= now; t += 86400_000) dayMap.set(dayKey(t + 3600_000 * 12), { cost: 0, proj: new Map() });
+    for (let i = 0; i < days; i++) dayMap.set(dayKey(addDays(from, i)), { cost: 0, proj: new Map() });
     const proj = new Map<string, CostReport["byProject"][number]>();
     const sess = new Map<string, CostReport["bySession"][number]>();
     const model = new Map<string, CostReport["byModel"][number]>();

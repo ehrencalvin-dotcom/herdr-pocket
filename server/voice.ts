@@ -10,9 +10,12 @@ type Cfg = typeof VOICE_DEFAULT;
 export class VoiceError extends Error {}
 
 const cfgOf = (dir: string): Cfg => ({ ...VOICE_DEFAULT, ...readJson<Partial<Cfg>>("voice.json", {}, dir) });
+// Der Schlüssel des Dienstes (Groq) gilt nur für die Groq-Vorgabe, nie für eine andere Adresse
 const keyOf = (dir: string, envKeyFile?: string) => {
   const app = readKey(join(dir, "voice.key"));
-  return app ? { key: app, source: "app" as const } : (k => k ? { key: k, source: "dienst" as const } : null)(readKey(envKeyFile));
+  if (app) return { key: app, source: "app" as const };
+  if (cfgOf(dir).baseUrl.replace(/\/+$/, "") !== VOICE_DEFAULT.baseUrl) return null;
+  return (k => k ? { key: k, source: "dienst" as const } : null)(readKey(envKeyFile));
 };
 
 export const keyHint = (k: string) => k.length >= 12 ? k.slice(0, 4) + "…" + k.slice(-4) : "…";
@@ -41,8 +44,11 @@ export function saveVoice(dir: string, b: { baseUrl?: unknown; model?: unknown; 
   const cfg = { baseUrl, model, language };
   const key = typeof b.key === "string" ? b.key.trim() : "";
   if (key && (key.length > 500 || /\s/.test(key))) throw new VoiceError("Schlüssel ist ungültig");
+  const prev = cfgOf(dir).baseUrl;
   writeJson("voice.json", cfg, dir);
   const kf = join(dir, "voice.key");
+  // Andere Adresse ohne neuen Schlüssel: alten Schlüssel verwerfen, sonst ginge er an einen fremden Host
+  if (!key && baseUrl !== prev && existsSync(kf)) unlinkSync(kf);
   if (key) {
     ensureDir(dir);
     writeFileSync(kf + ".tmp", key, { mode: 0o600 });

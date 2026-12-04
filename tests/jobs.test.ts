@@ -286,3 +286,52 @@ test("Optimieren über anderen Anbieter: ask bekommt System und Nutzertext, Code
   expect(got.user).toContain("mach mal");
   expect(got.system.length).toBeGreaterThan(50);
 });
+
+test("claude -p: Aufgabe und Optimieren-Text stehen hinter --", async () => {
+  const j: any = { name: "x", cwd: "/tmp", prompt: "--model opus", cron: "0 7 * * *", engine: "claude", model: "haiku", effort: "low", telegram: false, email: "", enabled: true, created: 0 };
+  expect(claudeArgs(j).at(-2)).toBe("--");
+  let cmd: string[] = [];
+  await optimizePrompt((async (c: string[]) => { cmd = c; return { code: 0, out: '{"type":"result","result":"ok","is_error":false}', err: "" }; }) as any, { prompt: "-x" });
+  expect(cmd.at(-2)).toBe("--");
+});
+
+test("jobs.json ohne Liste (z. B. aus einer Sicherung) bringt den Start nicht zum Absturz", () => {
+  const d = join(dir, "kaputt"); require("fs").mkdirSync(d, { recursive: true });
+  require("fs").writeFileSync(join(d, "jobs.json"), "{}");
+  const s = new JobStore(d, async () => ({ code: 0, out: "", err: "" }), async () => []);
+  expect(s.jobs).toEqual([]);
+  s.migrate(() => "claude");
+  expect(s.view()).toEqual([]);
+});
+
+test("Zeitumstellung: Herbst läuft 02:30 nur einmal, Frühling wird 02:30 nachgeholt", async () => {
+  const tz = process.env.TZ;
+  process.env.TZ = "Europe/Berlin";
+  try {
+    const d = join(dir, "dst");
+    const calls: number[] = [];
+    const s = new JobStore(d, async () => { calls.push(Date.now()); return { code: 0, out: '{"result":"ok"}', err: "" }; }, async () => []);
+    s.upsert({ name: "Nachts", prompt: "x", cwd: dir, cron: "30 2 * * *", model: "sonnet", effort: "medium" });
+    // 25.10.2026: 02:30 Sommerzeit (00:30 UTC) und eine Stunde später 02:30 Winterzeit (01:30 UTC)
+    s.tick(new Date(Date.UTC(2026, 9, 25, 0, 30))); await Bun.sleep(5);
+    s.tick(new Date(Date.UTC(2026, 9, 25, 1, 30))); await Bun.sleep(5);
+    expect(calls).toHaveLength(1);
+    // 29.03.2026: um 02:00 Ortszeit springt die Uhr auf 03:00, 02:30 gibt es nicht
+    calls.length = 0;
+    s.tick(new Date(Date.UTC(2026, 2, 29, 0, 59, 40))); await Bun.sleep(5);   // 01:59:40 Winterzeit
+    s.tick(new Date(Date.UTC(2026, 2, 29, 1, 0, 10))); await Bun.sleep(5);    // 03:00:10 Sommerzeit
+    expect(calls).toHaveLength(1);
+    s.tick(new Date(Date.UTC(2026, 2, 29, 1, 0, 40))); await Bun.sleep(5);
+    expect(calls).toHaveLength(1);
+  } finally { process.env.TZ = tz ?? ""; if (tz === undefined) delete process.env.TZ; }
+});
+
+test("hängende Zustellung blockiert den Auftrag nicht für immer", async () => {
+  const d = join(dir, "hang");
+  const s = new JobStore(d, async () => ({ code: 0, out: '{"result":"ok"}', err: "" }), () => new Promise<string[]>(() => {}));
+  s.deliverTimeoutMs = 50;
+  const j = s.upsert({ name: "H", prompt: "x", cwd: dir, cron: "0 7 * * *", model: "sonnet", effort: "medium" });
+  const r = await s.run(j.id);
+  expect(r.error).toContain("Zustellung");
+  expect(s.running.has(j.id)).toBe(false);
+});

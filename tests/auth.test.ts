@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { generateKeyPair, exportJWK, SignJWT, createLocalJWKSet } from "jose";
-import { makeVerifier, checkCsrf } from "../server/auth.ts";
+import { makeVerifier } from "../server/auth.ts";
+import { checkCsrf, allowedHosts } from "../server/security.ts";
 
 const AUD = "a".repeat(64);
 const ISS = "https://myteam.cloudflareaccess.com";
@@ -38,11 +39,14 @@ test("fehlender Header wird abgelehnt", async () => {
 const post = (h: Record<string, string>) => new Request("http://x/api/agents/p/prompt", { method: "POST", headers: h });
 test("CSRF: richtiger Origin und Header ok, sonst nicht", () => {
   const O = "https://herdr.example.com";
-  expect(checkCsrf(post({ Origin: O, "X-Herdr-App": "1" }), O)).toBe(true);
-  expect(checkCsrf(post({ Origin: O }), O)).toBe(false);
-  expect(checkCsrf(post({ Origin: "https://evil.example", "X-Herdr-App": "1" }), O)).toBe(false);
-  expect(checkCsrf(new Request("http://x/api/state"), O)).toBe(true);
-  // Entwicklung ohne Origin: nur der Header zählt
-  expect(checkCsrf(post({ "X-Herdr-App": "1" }), "")).toBe(true);
-  expect(checkCsrf(post({}), "")).toBe(false);
+  const A = allowedHosts({ origin: O, host: "127.0.0.1", port: 7683 });
+  expect(checkCsrf(post({ Origin: O, "X-Herdr-App": "1" }), O, A)).toBe(true);
+  expect(checkCsrf(post({ Origin: O }), O, A)).toBe(false);
+  expect(checkCsrf(post({ Origin: "https://evil.example", "X-Herdr-App": "1" }), O, A)).toBe(false);
+  expect(checkCsrf(new Request("http://x/api/state"), O, A)).toBe(true);
+  // Lokal ohne ORIGIN: Header allein reicht nicht mehr, der Origin muss ein erlaubter Host sein (DNS Rebinding)
+  expect(checkCsrf(post({ "X-Herdr-App": "1" }), "", A)).toBe(false);
+  expect(checkCsrf(post({ Origin: "http://127.0.0.1:7683", "X-Herdr-App": "1" }), "", A)).toBe(true);
+  expect(checkCsrf(post({ Origin: "http://evil.example:7683", "X-Herdr-App": "1" }), "", A)).toBe(false);
+  expect(checkCsrf(post({}), "", A)).toBe(false);
 });

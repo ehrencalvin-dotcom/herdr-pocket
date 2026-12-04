@@ -35,26 +35,30 @@ const put = (path, body = {}) => req("PUT", path, body);
 const del = path => req("DELETE", path);
 const upload = (path, form) => req("POST", path, form, true);
 
-// WebSocket mit Backoff 1, 2, 4, 8, höchstens 15 s
+// WebSocket mit Backoff 1, 2, 4, 8, höchstens 15 s. Immer nur eine Verbindung: ein geplanter Neuversuch und die
+// Rückkehr in die App (visibilitychange) dürfen nicht beide eine öffnen, sonst kommt jede Nachricht doppelt.
 function connect(onMessage, onState) {
-  let ws, delay = 1000, stopped = false, fails = 0;
+  let ws = null, delay = 1000, stopped = false, fails = 0, timer = null;
   const open = () => {
-    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
-    ws.onopen = () => { delay = 1000; fails = 0; onState(true); };
-    ws.onmessage = e => { try { onMessage(JSON.parse(e.data)); } catch (_) {} };
-    ws.onclose = () => {
+    clearTimeout(timer); timer = null;
+    if (stopped || (ws && ws.readyState <= 1)) return;
+    const s = ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    s.onopen = () => { if (ws !== s) return; delay = 1000; fails = 0; onState(true); };
+    s.onmessage = e => { if (ws !== s) return; try { onMessage(JSON.parse(e.data)); } catch (_) {} };
+    s.onclose = () => {
+      if (ws !== s) return;
       onState(false);
       // Mehrfach gescheitert: per normaler Anfrage prüfen, ob die Anmeldung abgelaufen ist
       if (++fails >= 2) get("/api/settings").catch(() => {});
-      if (!stopped) setTimeout(open, delay);
+      if (!stopped) { clearTimeout(timer); timer = setTimeout(open, delay); }
       delay = Math.min(delay * 2, 15000);
     };
   };
   open();
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && ws && ws.readyState > 1) { delay = 1000; open(); }
+    if (document.visibilityState === "visible" && (!ws || ws.readyState > 1)) { delay = 1000; open(); }
   });
-  return { close() { stopped = true; ws && ws.close(); } };
+  return { close() { stopped = true; clearTimeout(timer); ws && ws.close(); } };
 }
   window.HerdrApi = { ApiError, get, post, put, del, upload, connect, authLost: () => location.reload() };
 })();

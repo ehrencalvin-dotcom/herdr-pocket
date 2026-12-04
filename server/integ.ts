@@ -127,7 +127,8 @@ export function saveTts(dir: string, b: Record<string, unknown>) {
   if (talkEngine && !TALK_ENGINES.includes(talkEngine)) throw new IntegError("Unbekannte KI für das Gespräch");
   writeJson("tts.json", { baseUrl, model, voice, instructions, talkModel, talkModels: tms, talkEngine }, dir);
   const key = String(b.key ?? "").trim();
-  if (b.clearKey) clearKey(dir, "tts"); else if (key) saveKey(dir, "tts", key);
+  // Andere Adresse ohne neuen Schlüssel: alten Schlüssel verwerfen, sonst ginge er an einen fremden Host
+  if (b.clearKey || (!key && baseUrl !== cur.baseUrl.replace(/\/+$/, ""))) clearKey(dir, "tts"); else if (key) saveKey(dir, "tts", key);
 }
 
 export async function speech(t: Tts & { key: string }, text: string, fetchFn: typeof fetch = fetch): Promise<Response> {

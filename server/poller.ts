@@ -9,6 +9,8 @@ export class Poller extends EventTarget {
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
   private last = "";
+  // Letzter erfolgreicher Stand: Vergleich und "since" laufen dagegen, damit ein einzelner Fehlschlag nichts verschluckt
+  private lastOk: Snapshot | null = null;
   // Agents, die gerade neu starten: zwischen Beenden und Fortsetzen hat die Pane kurz keinen Agent. Damit die Apps
   // den Chat nicht für geschlossen halten (und zu einem anderen springen), bleibt der alte Eintrag so lange stehen.
   private held = new Map<string, { agent: Agent; until: number }>();
@@ -48,20 +50,23 @@ export class Poller extends EventTarget {
       let next: Snapshot;
       try {
         const [p, w] = await Promise.all([this.callFn("pane.list", {}), this.callFn("workspace.list", {})]);
-        next = this.withHeld(buildSnapshot(p.panes || [], w.workspaces || [], this.snapshot.ok ? this.snapshot : undefined));
+        next = this.withHeld(buildSnapshot(p.panes || [], w.workspaces || [], this.lastOk ?? undefined));
         if (this.sessionCheck) for (const a of next.agents) if (a.sessionId) { try { if (!this.sessionCheck(a)) a.sessionId = null; } catch {} }
         if (this.sessionFallback) for (const a of next.agents) if (!a.sessionId) { try { a.sessionId = this.sessionFallback(a, next.agents); } catch {} }
       } catch {
         next = { ...this.snapshot, ok: false, error: "herdr nicht erreichbar" };
       }
-      if (next.ok && this.snapshot.ok) {
-        const before = new Map(this.snapshot.agents.map(a => [a.id, a.status]));
+      // Erst den neuen Stand setzen, dann melden: Zuhörer (Zähler wartender Agents, agentOf) sehen ihn schon
+      const prevOk = this.lastOk;
+      if (next.ok) this.lastOk = next;
+      this.snapshot = next;
+      if (next.ok && prevOk) {
+        const before = new Map(prevOk.agents.map(a => [a.id, a.status]));
         for (const a of next.agents) {
           const from = before.get(a.id);
           if (from && from !== a.status) this.emitStatus(a, from, a.status);
         }
       }
-      this.snapshot = next;
       const key = JSON.stringify(next, (k, v) => (k === "since" ? undefined : v));
       if (key !== this.last) {
         this.last = key;
