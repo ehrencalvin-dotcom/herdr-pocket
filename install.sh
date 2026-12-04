@@ -361,6 +361,11 @@ if [ $YES = 0 ] && ! ( exec </dev/tty ) 2>/dev/null; then die "Kein Terminal fü
 if [ $MODE = uninstall ]; then uninstall; exit 0; fi
 
 mkdir -p "$STATE"; chmod 700 "$STATE"
+# Nur ein Lauf zur Zeit (z. B. Update aus der App und ein Lauf von Hand); die Sperre fällt mit dem Ende des Prozesses
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$STATE/install.lock"
+  flock -n 9 || die "Es läuft schon eine Installation oder ein Update. Bitte warten, bis sie fertig ist, dann erneut starten."
+fi
 if [ -f "$CONF" ]; then
   parse_conf "$CONF"
   [ ${#CONF_BAD[@]} -eq 0 ] || warn "Ungültige Werte in $CONF übergangen: ${CONF_BAD[*]}"

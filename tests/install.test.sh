@@ -194,6 +194,17 @@ check "neues Image: voriges als previous getaggt" logged "tag sha256:alt00000000
 FAKE_COMMIT=alt inst --yes
 check "fremde App auf dem Port gilt nicht als gesund" out "App antwortet nicht"
 
+# Zweiter Lauf, während einer läuft: bricht mit klarer Meldung ab, ohne etwas anzufassen
+if command -v flock >/dev/null; then
+  exec 8>"$S/install.lock"; flock 8
+  inst --yes; c=$?
+  check "Doppellauf: Abbruch" test $c != 0
+  check "Doppellauf: Meldung" out "Es läuft schon eine Installation"
+  exec 8>&-
+  inst --yes; c=$?
+  check "nach dem anderen Lauf: geht wieder" test $c = 0
+fi
+
 # Fehler von up werden gezeigt
 FAKE_UP_FAIL=1 inst --yes; c=$?
 check "up scheitert: Abbruch" test $c != 0
