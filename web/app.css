@@ -29,6 +29,7 @@ body { margin: 0; }
   --working: #1d4ed8;
   --working-soft: #dfe8fd;
   --blocked: #9a4508;
+  --prtest: #7a3ff2;
   --blocked-soft: #fdecd3;
   --done: #116b33;
   --done-soft: #dcf2e3;
@@ -974,3 +975,12 @@ body.loginpage { overflow: auto; min-height: 100dvh; display: grid; place-items:
 .secret { font-family: var(--font-mono, monospace); font-size: 13px; word-break: break-all; user-select: all; }
 .pkrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
 .pkrow small { color: var(--muted); }
+
+/* Testversion: fest oben, eigene Warnfarbe (nicht die der Benachrichtigungen) */
+.prbanner { position: absolute; z-index: 34; top: 0; left: 0; right: 0; padding: 6px max(16px, env(safe-area-inset-left, 0px)); padding-top: calc(6px + env(safe-area-inset-top, 0px)); border: 0; background: var(--prtest); color: #fff; font: inherit; box-sizing: border-box; height: var(--prb); font-size: 13px; font-weight: 600; text-align: center; cursor: pointer; }
+.prbanner[hidden] { display: none; }
+/* Platz für das Banner: der Inhalt beginnt darunter, nichts Bedienbares wird verdeckt */
+.app { --prb: calc(32px + env(safe-area-inset-top, 0px)); }
+.app.has-prbanner { box-sizing: border-box; padding-top: var(--prb); }
+.prrow.active { background: var(--blocked-soft, transparent); }
+.prwarn { color: var(--blocked); }

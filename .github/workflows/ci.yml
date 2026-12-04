@@ -34,10 +34,12 @@ jobs:
       - run: bun test
       - name: Shell-Skripte prüfen
         run: |
-          bash -n install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh tests/install.test.sh tests/pocket-setup.test.sh bin/usage-statusline.sh
-          shellcheck -S error install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh tests/install.test.sh tests/pocket-setup.test.sh
+          bash -n install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh tests/install.test.sh tests/pocket-setup.test.sh bin/usage-statusline.sh bin/pr-guard.sh bin/pr-guard-setup.sh tests/pr-guard.test.sh
+          shellcheck -S error install.sh install-legacy.sh docker/*.sh tests/e2e/*.sh tests/ctl.test.sh tests/install.test.sh tests/pocket-setup.test.sh bin/pr-guard.sh bin/pr-guard-setup.sh tests/pr-guard.test.sh
       - name: install.sh mit gefälschtem docker (Antworten, Zeitzone, Ports, alte Installation, Diagnose)
         run: bash tests/install.test.sh && bash tests/pocket-setup.test.sh
+      - name: Wächter für PR-Tests mit gefälschtem systemctl
+        run: bash tests/pr-guard.test.sh
       - name: Steuerdienst ctl (dash und busybox wie im Container docker:27.5.1-cli)
         run: |
           bash tests/ctl.test.sh

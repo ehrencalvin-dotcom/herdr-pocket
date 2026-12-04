@@ -51,7 +51,8 @@ Zeichen: ✓ geht, ◐ teilweise, ✗ geht nicht, n/a ergibt keinen Sinn.
 | Cloudflare | Assistent installiert `cloudflared` als Dienst aus dem Tunnel-Token | Tunnel und Access-Anwendung im Cloudflare-Dashboard anlegen |
 | Firewall | nur nftables | ufw/firewalld werden nicht erkannt |
 | Sprache der Oberfläche | Englisch (Standard) und Deutsch, je Gerät; Push, Mails und KI-Antworten in der zuletzt gewählten | Assistent nur auf Deutsch |
-| Updates | aus Git-Klon, nur CI-grüne Stände | ok; Versionsnummern und Änderungsliste für Nutzer fehlen |
+| Updates | nur aus Releases (Version, Datum, Notizen); ohne Docker aus dem eigenen Ordner `~/herdr-pocket` | ok |
+| PR testen | Maintainer mit Schreibrecht (`gh`) wechseln auf einen offenen PR mit grünen Tests, Banner, Datensicherung, Rückfall über den Wächter (`bin/pr-guard.sh`) | nur ohne Docker; PRs ohne Wächter-Skript gelten als zu alt |
 | Sicherung | Export und Import in der App, Geheimnisse nur auf Wunsch und verschlüsselt | erledigt |
 
 ## 3. Abdeckung durch die Installation

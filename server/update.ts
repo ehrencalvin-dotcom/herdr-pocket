@@ -15,6 +15,8 @@ export type UpdateInfo = {
   commits: UpdateCommit[]; ci: Ci; ciUrl: string; github: string | null; checkedAt: number; error?: string;
   // Kanal "release" (server/release.ts): neuester Release, Tag des laufenden Stands, laufender Stand neuer als der
   // Release; note: Hinweis zum Kanal (z. B. Ordner folgt nicht main)
+  lock?: string | null;
+  pr?: { number: number; title: string; state: "open" | "closed" | "merged" };   // nur im PR-Test
   channel?: "release" | "dev"; release?: Release | null; version?: string | null; newer?: boolean; note?: string;
 };
 export class UpdateError extends Error { constructor(public status: number, msg: string) { super(msg); } }
@@ -75,6 +77,15 @@ export async function checkUpdate(exec: Exec, root: string, fetchFn: typeof fetc
 
 // Warum ein Update gerade nicht geht (null = geht)
 export function blocker(u: UpdateInfo): string | null {
+  if (u.lock) return u.lock;
+  if (u.pr) {
+    if (u.pr.state === "merged") return "Dieser PR ist gemergt, bitte zurück zu Production";
+    if (u.pr.state === "closed") return "Dieser PR ist geschlossen, bitte zurück zu Production";
+    if (!u.behind) return "Schon auf dem neuesten Stand des PRs";
+    if (u.ci !== "ok") return "Die Tests auf GitHub sind für diesen PR nicht grün";
+    if (u.dirty) return "Im App-Ordner gibt es lokale Änderungen, erst committen oder verwerfen";
+    return null;
+  }
   if (u.channel === "release") {
     if (!u.release) return "Noch kein Release veröffentlicht";
     if (u.newer) return "Dieser Stand ist neuer als der letzte Release (" + u.release.tag + ")";
