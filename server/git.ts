@@ -150,17 +150,21 @@ export async function commit(exec: Exec, cwd: string, message: string, paths?: s
   if (!info.repo) throw new GitError(404, "Kein Git-Repository");
   if (!info.status.files.length) throw new GitError(409, "Nichts zu committen");
   if (info.status.files.some(f => f.kind === "konflikt")) throw new GitError(409, "Es gibt noch Konflikte. Erst den Agent zusammenführen lassen.");
-  let add: string[];
+  let add: string[], sel: string[] = [];
   if (paths && paths.length) {
     const known = new Set(info.status.files.flatMap(f => f.from ? [f.path, f.from] : [f.path]));
     const bad = paths.find(x => !known.has(x));
     if (bad !== undefined) throw new GitError(400, "Datei ist nicht geändert: " + String(bad).slice(0, 200));
-    const sel = info.status.files.filter(f => paths.includes(f.path)).flatMap(f => f.from ? [f.path, f.from] : [f.path]);
-    add = ["git", "-C", info.root, ...SAFE, "add", "-A", "--", ...sel];
+    // Umbenennung: alter oder neuer Name wählt beide Seiten
+    sel = info.status.files.filter(f => paths.includes(f.path) || (f.from !== undefined && paths.includes(f.from))).flatMap(f => f.from ? [f.path, f.from] : [f.path]);
+    if (!sel.length) throw new GitError(400, "Keine der gewählten Dateien ist geändert");
+    // Hinzufügen nur unter dem aktuellen Namen (der alte einer Umbenennung existiert nicht mehr)
+    add = ["git", "-C", info.root, ...SAFE, "add", "-A", "--", ...info.status.files.filter(f => sel.includes(f.path)).map(f => f.path)];
   } else add = ["git", "-C", info.root, ...SAFE, "add", "-A"];
   const a = await exec(add, { timeoutMs: 30_000 });
   if (a.code !== 0) throw new GitError(500, "git add ging nicht: " + a.err.trim().slice(0, 200));
-  const r = await exec(["git", "-C", info.root, "commit", "-q", "-m", msg], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" } });
+  // Mit Auswahl nur diese Pfade (--only), auch wenn der Agent schon anderes vorgemerkt hat; das bleibt vorgemerkt
+  const r = await exec(["git", "-C", info.root, "commit", "-q", "-m", msg, ...(sel.length ? ["--only", "--", ...sel] : [])], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true" } });
   for (const k of prCache.keys()) if (k.startsWith(info.root + "\0")) prCache.delete(k);
   if (r.code !== 0) throw new GitError(502, "Commit fehlgeschlagen: " + (r.err || r.out).trim().split("\n").slice(-3).join(" ").slice(0, 300));
   return msg.split("\n")[0];

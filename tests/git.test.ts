@@ -206,3 +206,21 @@ test("discard: Umbenennung rückgängig, unverfolgter Link wird nur als Link ent
     expect(fs.readFileSync(join(out, "wichtig.txt"), "utf8")).toBe("nicht löschen\n");
   } finally { rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); }
 });
+
+test("commit mit Auswahl: schon vorgemerkte fremde Dateien bleiben draußen, alter Name einer Umbenennung zählt", async () => {
+  const d = mkdtempSync(join(tmpdir(), "herdr-commit2-"));
+  try {
+    const g = (...a: string[]) => realExec(["git", "-C", d, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+    await g("init", "-q", "-b", "main");
+    await g("config", "user.name", "T"); await g("config", "user.email", "t@x");
+    writeFileSync(join(d, "a"), "1\n"); writeFileSync(join(d, "old"), "o\n"); await g("add", "."); await g("commit", "-q", "-m", "Start");
+    writeFileSync(join(d, "a"), "2\n"); writeFileSync(join(d, "b"), "b\n"); await g("add", "b");
+    await commit(realExec, d, "nur a", ["a"]);
+    expect((await g("show", "--name-only", "--format=", "HEAD")).out.trim()).toBe("a");
+    await g("mv", "old", "new"); writeFileSync(join(d, "other"), "x\n");
+    await commit(realExec, d, "nur Umbenennung", ["old"]);
+    expect((await g("show", "--name-status", "--format=", "HEAD")).out.trim().split("\n").map(l => l.split("\t")[0][0]).sort()).toEqual(["R"]);
+    const st = await gitInfo(realExec, d, false);
+    expect(st.repo && st.status.files.map(f => f.path).sort()).toEqual(["b", "other"]);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
