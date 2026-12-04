@@ -155,6 +155,8 @@
     $("#appName").textContent = n;
     document.querySelectorAll("[data-appname]").forEach(e => { e.textContent = n; });
     document.title = n;
+    const icon = document.querySelector('link[rel="icon"][type="image/svg+xml"]');
+    if (icon) icon.href = "/favicon.svg?name=" + encodeURIComponent(n);
     const m = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (m) m.content = n;
   }
   try { const n = localStorage.getItem("herdr-name"); if (n) showName(n); } catch (_) {}
