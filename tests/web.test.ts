@@ -3952,6 +3952,72 @@ test("Review: Kommentare bleiben bis zum Senden pro Agent erhalten; auf Englisch
   } finally { LANG = "de"; }
 });
 
+test("Review: Kommentare gehören zu Pane und festem Ordner, fremde und alte werden verworfen", async () => {
+  const day = 86_400_000, now = Date.now();
+  const RV = (id: string, home: string | undefined, at: number) => ({ id, f: "a.ts", k: "+", n: 1, line: "b", text: id, ...(home ? { home } : {}), at });
+  const seed = {
+    "w1:p2": [RV("eigen", "/home/alex/src/idlegame", now), RV("fremd", "/home/alex/src/anderes", now), RV("alt", undefined, now)],
+    "w1:p7": [RV("neu", "/home/alex/src/weg", now - day), RV("uralt", "/home/alex/src/weg", now - 8 * day)],
+  };
+  const a2 = STATE.agents[1] as any;
+  a2.home = "/home/alex/src/idlegame";
+  try {
+    const w = await boot(w => { w.localStorage.setItem("herdr:reviews", JSON.stringify(seed)); });
+    const d = w.document;
+    const saved = () => JSON.parse(w.localStorage.getItem("herdr:reviews")!);
+    // Fremder Ordner weg, Eintrag ohne Ordner (ältere App) gehört jetzt diesem Agent, verschwundene Pane: nur über 7 Tage alte weg
+    expect(saved()["w1:p2"].map((c: any) => c.id)).toEqual(["eigen", "alt"]);
+    expect(saved()["w1:p2"][1].home).toBe("/home/alex/src/idlegame");
+    expect(saved()["w1:p7"].map((c: any) => c.id)).toEqual(["neu"]);
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (2)");
+    await rvComment(w, d.querySelector('.changes .diff:not(.gdiff) [data-rvk="+"]'), "x".repeat(5000));
+    const mine = saved()["w1:p2"];
+    expect(mine.length).toBe(3);
+    expect(mine[2].home).toBe("/home/alex/src/idlegame");
+    expect(mine[2].text.length).toBe(4000);
+    expect(typeof mine[2].at).toBe("number");
+    // Leerer Zustand oder herdr weg: nichts verwerfen
+    FakeWS.last!.push({ type: "state", data: { ...STATE, agents: [] } });
+    await tick(30);
+    FakeWS.last!.push({ type: "state", data: { ...STATE, ok: false, agents: [{ ...a2, id: "w1:p7" }] } });
+    await tick(30);
+    expect(saved()["w1:p7"].length).toBe(1);
+    expect(saved()["w1:p2"].length).toBe(3);
+    // Neuer Agent mit anderem Ordner auf derselben Pane: alte Kommentare weg
+    FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, home: "/home/alex/src/neu", cwd: "/home/alex/src/neu" } : a) } });
+    await tick(30);
+    expect(saved()["w1:p2"]).toBeUndefined();
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.home; a2.cwd = "/home/alex/src/idlegame"; }
+});
+
+test("Review: gespeicherte Zeile gekürzt, höchstens 200 Kommentare insgesamt", async () => {
+  const longLine = "y".repeat(900);
+  const open = async (w: any) => {
+    (w.document.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (w.document.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    const row = w.document.querySelector('.changes .diff:not(.gdiff) [data-rvk="+"]') as any;
+    row.dataset.rvl = longLine;
+    return row;
+  };
+  let w = await boot();
+  await rvComment(w, await open(w), "Kurz");
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"][0].line.length).toBe(500);
+  await w.happyDOM.abort(); w.close();
+  const many = Array.from({ length: 200 }, (_, i) => ({ id: "r" + i, f: "a.ts", k: "+", n: 1, line: "b", text: "t", home: "/home/alex/src/smarthome", at: Date.now() }));
+  w = await boot(w => { w.localStorage.setItem("herdr:reviews", JSON.stringify({ "w1:p1": many })); });
+  await rvComment(w, await open(w), "Zu viel");
+  expect(w.document.getElementById("toast")!.textContent).toBe("Höchstens 200 Kommentare, bitte erst senden oder verwerfen");
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"]).toBeUndefined();
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Agent-Menü: Verlauf als Markdown kopieren und teilen", async () => {
   quickFeed = [{ t: "user", v: "Mach X" }, { t: "tool", k: "Bash", a: "ls -la\n  | grep `x`", s: "ok" }, { t: "text", v: "Erledigt **fett**" }, { t: "diff", f: "/home/alex/src/idlegame/a.ts", add: 1, del: 2, lines: ["@@ -1 +1 @@", "-a", "+b"] }, { t: "user", v: "Danke" }];
   try {

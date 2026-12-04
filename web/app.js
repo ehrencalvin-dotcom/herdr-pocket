@@ -732,13 +732,38 @@
       d.map(x => diffHTML(x, true, relPath(a, x.f))).join("") + '</div>';
   }
   // Review mit Zeilenkommentaren: pro Agent gesammelt (auch über Dateien und Neustarts der App), bis zum Senden
-  // Eintrag: { id, f: Datei, k: "+" | "-" | " ", n: Zeilennummer (neuer Stand, bei "-" alter Stand), line: Inhalt, text }
-  const reviews = store.get("reviews", {}) || {};
-  const reviewOf = id => (id && Array.isArray(reviews[id]) ? reviews[id] : []);
+  // Eintrag: { id, f: Datei, k: "+" | "-" | " ", n: Zeilennummer (neuer Stand, bei "-" alter Stand), line: Inhalt, text,
+  // home: fester Ordner des Agents, at: angelegt }. Die Pane-ID allein reicht nicht: ein neuer Agent kann dieselbe bekommen.
+  const RV_LINE = 500, RV_TEXT = 4000, RV_MAX = 200, RV_KEEP = 7 * 86_400_000;
+  const reviews = (() => { const r = store.get("reviews", {}); return r && typeof r === "object" && !Array.isArray(r) ? r : {}; })();
+  // Fester Ordner der Pane (cwd wandert mit dem laufenden Befehl); ältere Server kennen nur cwd
+  const paneHome = a => (a && (a.home || a.cwd)) || "";
+  const reviewOf = id => { const a = id && byId(id), h = paneHome(a); return a && h && Array.isArray(reviews[id]) ? reviews[id].filter(c => c.home === h) : []; };
+  const reviewCount = () => Object.values(reviews).reduce((n, l) => n + (Array.isArray(l) ? l.length : 0), 0);
   const relPath = (a, f) => f.startsWith(a.cwd + "/") ? f.slice(a.cwd.length + 1) : home(f);
+  // list: die Kommentare, die zum jetzigen Agent der Pane gehören; die übrigen Einträge der Pane bleiben unberührt
   function saveReviews(id, list) {
-    if (list.length) reviews[id] = list; else delete reviews[id];
+    const h = paneHome(byId(id));
+    const rest = (Array.isArray(reviews[id]) ? reviews[id] : []).filter(c => c.home !== h);
+    const all = rest.concat(list);
+    if (all.length) reviews[id] = all; else delete reviews[id];
     store.set("reviews", reviews);
+  }
+  // Bei jedem Zustand: Kommentare an Panes, auf denen jetzt ein Agent mit anderem Ordner läuft, verwerfen.
+  // Panes ohne Agent nur nach 7 Tagen, und nie bei leerem Zustand oder ohne Verbindung zu herdr.
+  function pruneReviews(next) {
+    if (!next || next.ok === false || !Array.isArray(next.agents) || !next.agents.length) return;
+    let changed = false;
+    for (const id of Object.keys(reviews)) {
+      const list = Array.isArray(reviews[id]) ? reviews[id] : [];
+      const a = next.agents.find(x => x.id === id), h = paneHome(a);
+      // Einträge einer älteren App ohne Ordner gehören dem Agent, der jetzt auf der Pane läuft
+      if (h) list.forEach(c => { if (!c.home) { c.home = h; changed = true; } });
+      const keep = list.filter(c => c && (h ? c.home === h : Date.now() - (Number(c.at) || Date.now()) < RV_KEEP));
+      if (keep.length !== list.length || !Array.isArray(reviews[id])) changed = true;
+      if (keep.length) reviews[id] = keep; else delete reviews[id];
+    }
+    if (changed) store.set("reviews", reviews);
   }
   function reviewBarHTML(a) {
     const list = reviewOf(a.id);
@@ -758,15 +783,17 @@
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Kommentar zur Zeile"><div class="grab"></div><h2>Kommentar zur Zeile</h2>' +
       '<div class="hint" data-noi18n><code>' + esc(where) + '</code></div>' +
       '<pre class="rvline" data-noi18n>' + esc((rvTarget.k === " " ? " " : rvTarget.k) + rvTarget.line) + '</pre>' +
-      '<div class="field"><label for="rvText">Kommentar</label><textarea id="rvText" rows="3" placeholder="Was soll der Agent hier ändern?"></textarea></div>' +
+      '<div class="field"><label for="rvText">Kommentar</label><textarea id="rvText" rows="3" maxlength="4000" placeholder="Was soll der Agent hier ändern?"></textarea></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-rv-save style="flex:1">Merken</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
     const ta = $("#rvText"); if (ta) try { ta.focus(); } catch (_) {}
   }
   function reviewSave() {
     const ta = $("#rvText"), r = rvTarget; if (!ta || !r) return;
-    const text = ta.value.trim();
+    const text = ta.value.trim().slice(0, RV_TEXT), h = paneHome(byId(r.agent));
     if (!text) { toast("Bitte einen Kommentar eintippen"); return; }
-    saveReviews(r.agent, reviewOf(r.agent).concat([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), f: r.f, k: r.k, n: r.n, line: r.line, text }]));
+    if (!h) { rvTarget = null; closeSheet(); return; }
+    if (reviewCount() >= RV_MAX) { toast("Höchstens 200 Kommentare, bitte erst senden oder verwerfen"); return; }
+    saveReviews(r.agent, reviewOf(r.agent).concat([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), f: r.f, k: r.k, n: r.n, line: String(r.line || "").slice(0, RV_LINE), text, home: h, at: Date.now() }]));
     rvTarget = null; closeSheet(); renderMain();
   }
   function reviewSend() {
@@ -3474,6 +3501,7 @@
       if (a) a.pinned = pinPending[k];
     }
     S = next; loaded = true;
+    pruneReviews(next);
     appBadge();
     if (prev.agents.length) autoSpeak(prev);
     noteDialogs();

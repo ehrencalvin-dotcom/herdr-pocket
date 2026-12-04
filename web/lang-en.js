@@ -545,6 +545,7 @@ window.I18N_EN = {
 "Hinweis ist nicht mehr aktuell": "Notice is no longer current",
 "Hinzufügen": "Add",
 "Hoch": "High",
+"Höchstens 200 Kommentare, bitte erst senden oder verwerfen": "At most 200 comments, please send or discard some first",
 "Ich höre zu": "Listening",
 "Idee oder Wunsch?": "Idea or wish?",
 "Idee vorschlagen": "Suggest an idea",
