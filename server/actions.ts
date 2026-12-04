@@ -328,7 +328,11 @@ export class Actions {
     return kind === "codex" ? ["resume", sid] : kind === "opencode" ? ["--session", sid] : ["--resume", sid];
   }
 
+  // Wird vor jedem Start von Claude aufgerufen (main.ts: Ersteinrichtung vorbelegen); Fehler darin halten den Start nicht auf
+  beforeClaude: (() => void) | null = null;
+
   private async startIn(pane: string, _cwd: string, args: string[], kind = "claude") {
+    if (kind === "claude" && this.beforeClaude) { try { this.beforeClaude(); } catch {} }
     // Nach /exit meldet herdr den Agent schon als weg, bevor die Shell bereit ist: kurz warten und erneut versuchen
     for (let i = 0; ; i++) {
       try {

@@ -40,6 +40,7 @@ import { browserStatus, setMcp, restartBrowser, toolPath, BrowserCtlError, type 
 import { pinKey, setPin, isPinned, followSessions, type PaneSessions } from "./pins.ts";
 import { markSeen, isSeen } from "./seen.ts";
 import { pickSleepers, addSleeper, dropAwake, RESUME_KINDS, SLEEP_HOURS, DEFAULT_SLEEP_HOURS, type Sleeper } from "./sleep.ts";
+import { prepareClaude } from "./claudeprep.ts";
 import { parseAuth, parsePanel, parseSpinner, parseWelcome, type Welcome } from "./prompt.ts";
 import { listCommands, type Cmd } from "./commands.ts";
 import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings, cleanName } from "./store.ts";
@@ -213,6 +214,7 @@ const poller = new Poller();
 poller.sessionCheck = a => a.kind !== "codex" || codexSessionFits(a.sessionId!, [a.cwd, a.home]);
 poller.sessionFallback = (a, all) => (a.kind === "codex" && (FEATURES.kinds || []).includes("codex") ? codexSessionFallback(a, all) : null);
 const actions = new Actions(undefined as any, () => poller.snapshot);
+actions.beforeClaude = () => { prepareClaude(homedir(), PROJECTS_ROOT); };
 // Ein Modellkatalog für alle Stellen, an denen ein Modell gewählt wird (models.ts)
 // Abo-Verbrauch je Agent-Art (Senden nach dem Zurücksetzen, Warnung bei 80 und 95 Prozent)
 const USAGE_SRC = { claude: () => usageView(readJson("usage.json", null)), codex: () => (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };

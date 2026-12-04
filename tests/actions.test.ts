@@ -621,3 +621,20 @@ test("Fenster schließen: ist der Space danach leer, wird er mit geschlossen", a
   await a.closePane("w1:p5");
   expect(calls.some(c => c.m === "workspace.close")).toBe(false);
 });
+
+// Vor jedem Start von Claude (neu, hier im Fenster, fortsetzen) die Ersteinrichtung vorbelegen, bei Codex nicht
+test("Vor dem Start von Claude läuft die Vorbelegung, bei Codex nicht", async () => {
+  const { fn } = startFake();
+  const a = new Actions(fn as any, () => snap("idle"), 0);
+  let n = 0;
+  a.beforeClaude = () => { n++; };
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
+  expect(n).toBe(1);
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "codex" } as any);
+  expect(n).toBe(1);
+  await a.claudeHere("w1:p1", { mode: "auto" });
+  expect(n).toBe(2);
+  // Fehler in der Vorbelegung verhindern den Start nicht
+  a.beforeClaude = () => { throw new Error("kaputt"); };
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
+});

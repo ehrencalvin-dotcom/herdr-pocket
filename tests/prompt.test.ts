@@ -247,6 +247,9 @@ test("parseWelcome: Version, Modell, Effort, Abo und Ordner aus dem Startbildsch
   expect(parseWelcome(s)).toEqual({ version: "2.1.330", model: "Haiku 5.5", modelId: "claude-haiku-5-5", effort: "low", plan: "Claude Ultra", cwd: "~/src/zz-herdr-testprojekt" });
   expect(parseWelcome(s.replace("Haiku 5.5 with low effort · Claude Ultra", "Opus 5.5 · API Usage Billing"))).toMatchObject({ model: "Opus 5.5", modelId: "claude-opus-5-5", effort: null, plan: "API Usage Billing" });
   expect(parseWelcome("Normaler Bildschirm ohne Logo")).toBeNull();
+  // Einrichtung beim allerersten Start: unter "Welcome to Claude Code v…" steht eine Punktlinie, kein Modell
+  expect(parseWelcome("pocket@x:~/src/test$ claude\nWelcome to Claude Code v2.1.336\n.......................................\n\n *    ▒▒▒\nLet's get started.")).toBeNull();
+  expect(parseWelcome(" ▐▛███▜▌   Claude Code v2.1.336\n▝▜█████▛▘  ----------------------\n  ▘▘ ▝▝    ~/src/x")).toBeNull();
 });
 
 test("Codex beim Start: Frage zum Vertrauen in Hooks wird als Frage mit drei Optionen erkannt", async () => {
