@@ -23,6 +23,7 @@ const CODEX_MODELS = { model: "gpt-6-luna", effort: null, models: [
   { slug: "gpt-6-luna", name: "GPT-6-Luna", desc: "Schnell und günstig", efforts: ["low", "medium", "high"], effort: "medium" },
 ] };
 let srv: any;
+let pvPing = true;
 let SNIPS: any[] = [];
 let ACT: any[] = [];
 let runsentMock: Record<string, number> = {};
@@ -33,6 +34,8 @@ beforeAll(() => {
     port: 0, hostname: "127.0.0.1",
     async fetch(req) {
       const u = new URL(req.url);
+      // Eigener Vorschau-Host im Test: localhost statt 127.0.0.1 (anderer Origin)
+      if (u.pathname === "/__herdr/ping") return pvPing ? new Response(null, { status: 204, headers: { "access-control-allow-origin": req.headers.get("origin") || "", "access-control-allow-credentials": "true" } }) : new Response("Access", { status: 401 });
       if (!u.pathname.startsWith("/api/")) {
         const f = Bun.file(join(WEB, u.pathname === "/" ? "index.html" : u.pathname));
         return (await f.exists()) ? new Response(f) : new Response("x", { status: 404 });
@@ -53,7 +56,7 @@ beforeAll(() => {
         { engine: "codex", name: "Codex", hint: "", model: CODEX_MODELS.model, models: CODEX_MODELS.models.map(m => ({ id: m.slug, name: m.name, desc: m.desc, efforts: m.efforts, effort: m.effort })) },
         { engine: "opencode", name: "opencode", hint: "", model: "litellm/qwen", models: [{ id: "litellm/qwen", name: "Qwen lokal", desc: "litellm", efforts: [], effort: null }, { id: "ollama/llama", name: "Llama", desc: "ollama", efforts: [], effort: null }] }] });
       if (u.pathname === "/api/agents" && req.method === "POST") return body && body.worktree === "dup" ? Response.json({ error: "Den Ordner idlegame-dup gibt es schon" }, { status: 409 }) : J({ pane: "w1:p9", ...(body && body.worktree ? { worktree: "idlegame-" + body.worktree.replace(/\//g, "-") } : {}) });
-      if (u.pathname === "/api/preview/ticket") return J({ url: "https://pv.example/__herdr/auth?t=tk&to=%2Fpreview%2F" + body.port + "%2F" });
+      if (u.pathname === "/api/preview/ticket") return J({ url: "http://localhost:" + srv.port + "/__herdr/auth?t=tk&to=%2Fpreview%2F" + body.port + "%2F" });
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
@@ -1794,22 +1797,53 @@ test("Vorschau: Knopf an Karte und im Chat, öffnet den Dev-Server im Rahmen, Sc
 });
 
 test("Vorschau auf eigenem Host: iframe meldet sich per Einmal-Link an, Tab öffnet den Vorschau-Host", async () => {
+  pvPing = true;
   const w = await boot();
   const d = w.document;
-  FakeWS.last!.push({ type: "state", data: { ...STATE, previewOrigin: "https://pv.example", previews: [{ port: 5173, host: "127.0.0.1", name: "node", cwd: "/home/alex/src/idlegame" }] } });
+  const PO = "http://localhost:" + srv.port;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, previewOrigin: PO, previews: [{ port: 5173, host: "127.0.0.1", name: "node", cwd: "/home/alex/src/idlegame" }] } });
   await new Promise(r => setTimeout(r, 20));
   calls.length = 0;
   (d.querySelector('[data-card="w1:p2"] .pmark') as any).click();
-  await new Promise(r => setTimeout(r, 40));
+  await new Promise(r => setTimeout(r, 80));
   expect(calls.find(c => c.p === "/api/preview/ticket")!.body).toEqual({ port: 5173 });
-  expect(d.querySelector(".pview iframe")!.getAttribute("src")).toBe("https://pv.example/__herdr/auth?t=tk&to=%2Fpreview%2F5173%2F");
-  expect(d.querySelector(".pview a.iconbtn")!.getAttribute("href")).toBe("https://pv.example/preview/5173/");
+  expect(d.querySelector(".pview iframe")!.getAttribute("src")).toBe(PO + "/__herdr/auth?t=tk&to=%2Fpreview%2F5173%2F");
+  expect(d.querySelector(".pview a.iconbtn")!.getAttribute("href")).toBe(PO + "/preview/5173/");
   // Neu laden holt einen frischen Link (das Ticket gilt nur einmal)
   calls.length = 0;
   (d.querySelector("[data-pv-reload]") as any).click();
-  await new Promise(r => setTimeout(r, 40));
+  await new Promise(r => setTimeout(r, 80));
   expect(calls.some(c => c.p === "/api/preview/ticket")).toBe(true);
   await w.happyDOM.abort(); w.close();
+});
+
+test("Vorschau auf eigenem Host ohne Access-Anmeldung dort: Hinweis und Anmelden im neuen Tab statt leerem Rahmen", async () => {
+  pvPing = false;
+  const w = await boot();
+  const d = w.document;
+  const PO = "http://localhost:" + srv.port;
+  const opened: any[] = [];
+  (w as any).open = () => { const fake: any = { location: { href: "" }, close() {} }; opened.push(fake); return fake; };
+  FakeWS.last!.push({ type: "state", data: { ...STATE, previewOrigin: PO, previews: [{ port: 5173, host: "127.0.0.1", name: "node", cwd: "/home/alex/src/idlegame" }] } });
+  await new Promise(r => setTimeout(r, 20));
+  calls.length = 0;
+  (d.querySelector('[data-card="w1:p2"] .pmark') as any).click();
+  await new Promise(r => setTimeout(r, 80));
+  expect(calls.some(c => c.p === "/api/preview/ticket")).toBe(false);
+  expect(d.querySelector(".pview iframe")).toBeNull();
+  const btn = d.querySelector("[data-pv-signin]") as any;
+  expect(btn).not.toBeNull();
+  btn.click();
+  await new Promise(r => setTimeout(r, 80));
+  expect(opened.length).toBe(1);
+  expect(opened[0].location.href).toBe(PO + "/__herdr/auth?t=tk&to=%2Fpreview%2F5173%2F");
+  // Zurück in der App: mit Anmeldung lädt der Rahmen
+  pvPing = true;
+  w.dispatchEvent(new w.Event("focus"));
+  await new Promise(r => setTimeout(r, 120));
+  expect(d.querySelector(".pview iframe")!.getAttribute("src")).toContain("/__herdr/auth?t=tk");
+  await w.happyDOM.abort(); w.close();
+  pvPing = true;
 });
 
 test("Suche in allen Verläufen: Knopf ab 3 Zeichen, Enter sucht, Treffer markiert, beendete Sitzung wird fortgesetzt", async () => {

@@ -149,3 +149,14 @@ test("Vorschau-Host: Schreiben und WebSocket nur vom eigenen Origin", async () =
   expect((await previewHostRoute(r3, u3, d))!.status).toBe(101);
   expect(calls).toContainEqual({ ws: 5173, path: "/" });
 });
+
+test("Vorschau-Host: Ping ohne Sitzung, nur für die App lesbar", async () => {
+  const { d } = deps();
+  const [r, u] = req("/__herdr/ping", { origin: AO });
+  const res = (await previewHostRoute(r, u, d))!;
+  expect(res.status).toBe(204);
+  expect(res.headers.get("access-control-allow-origin")).toBe(AO);
+  expect(res.headers.get("access-control-allow-credentials")).toBe("true");
+  const [r2, u2] = req("/__herdr/ping", { origin: "https://evil.example" });
+  expect((await previewHostRoute(r2, u2, d))!.headers.get("access-control-allow-origin")).toBe(AO);
+});

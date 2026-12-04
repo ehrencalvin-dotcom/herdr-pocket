@@ -82,6 +82,8 @@ export async function previewHostRoute(req: Request, url: URL, d: HostDeps): Pro
     if (!s) return text(401, "Link abgelaufen. Vorschau bitte aus der App neu öffnen.");
     return new Response(null, { status: 303, headers: { location: targetPath(url.searchParams.get("to")), "set-cookie": d.gate.cookie(s, d.secure), "cache-control": "no-store", "referrer-policy": "no-referrer" } });
   }
+  // Für die App: kommt sie hier an (also auch an Cloudflare Access vorbei), kann der Rahmen laden. Verrät sonst nichts.
+  if (url.pathname === "/__herdr/ping") return new Response(null, { status: 204, headers: { "access-control-allow-origin": d.appOrigin, "access-control-allow-credentials": "true", "cache-control": "no-store", vary: "origin" } });
   if (!d.gate.sessionOk(cookieOf(req, PV_COOKIE))) return text(401, "Vorschau bitte aus der App öffnen.");
   const write = req.method !== "GET" && req.method !== "HEAD";
   if ((write || isUpgrade(req)) && req.headers.get("origin") !== d.origin) return text(403, "Anfrage abgelehnt");

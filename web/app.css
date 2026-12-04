@@ -750,6 +750,8 @@ input, textarea, select { font-size: 16px !important; }
 .pvhead .t small { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pvhead .iconbtn svg { width: 18px; height: 18px; }
 .pview iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+.pview .pvbody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pview .pvsignin { margin: auto; max-width: 320px; padding: 24px; text-align: center; display: flex; flex-direction: column; gap: 14px; }
 
 /* Zusammenfassung oben in der Liste */
 .brief { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); margin-top: 10px; overflow: hidden; }

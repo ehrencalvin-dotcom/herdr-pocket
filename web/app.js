@@ -1035,14 +1035,34 @@
       '<button type="button" class="iconbtn" data-pv-reload title="Neu laden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>' +
       '<a class="iconbtn" href="' + esc((S.previewOrigin || "") + "/preview/" + port + "/") + '" target="_blank" rel="noopener" title="In neuem Tab öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>' +
       '<button type="button" class="iconbtn" data-pv-close title="Schließen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' +
-      '<iframe src="' + (S.previewOrigin ? "about:blank" : "/preview/" + port + "/") + '" data-port="' + Number(port) + '" title="' + esc(T("Vorschau Port {port}", { port: String(port) })) + '" data-noi18n></iframe></div>';
-    if (S.previewOrigin) previewLogin($(".pview iframe"));
+      (S.previewOrigin ? '<div class="pvbody" data-port="' + Number(port) + '"></div>' : '<iframe src="/preview/' + port + '/" title="' + esc(T("Vorschau Port {port}", { port: String(port) })) + '" data-noi18n></iframe>') + '</div>';
+    if (S.previewOrigin) previewLogin();
   }
-  // Eigener Vorschau-Host: der Rahmen meldet sich dort mit einem Einmal-Link aus der App an
-  async function previewLogin(f) {
-    try { const r = await API.post("/api/preview/ticket", { port: Number(f.dataset.port) }); if (f.isConnected) f.src = r.url; }
+  // Eigener Vorschau-Host: erst nachsehen, ob er erreichbar ist (Cloudflare Access lässt sich nicht im Rahmen anmelden),
+  // dann meldet sich der Rahmen dort mit einem Einmal-Link aus der App an
+  const previewFrame = (port, url) => '<iframe src="' + esc(url) + '" title="' + esc(T("Vorschau Port {port}", { port: String(port) })) + '" data-noi18n></iframe>';
+  async function previewLogin() {
+    const box = $(".pview .pvbody"); if (!box) return;
+    const port = Number(box.dataset.port);
+    let ok = false;
+    try { ok = (await fetch(S.previewOrigin + "/__herdr/ping", { credentials: "include", cache: "no-store" })).ok; } catch {}
+    if (!box.isConnected) return;
+    if (!ok) {
+      box.innerHTML = '<div class="pvsignin"><p>' + esc(T("Die Vorschau läuft unter einer eigenen Adresse. Dort einmal anmelden, danach erscheint sie hier.")) + '</p>' +
+        '<button type="button" class="btn primary" data-pv-signin>' + esc(T("Vorschau anmelden")) + '</button></div>';
+      return;
+    }
+    try { const r = await API.post("/api/preview/ticket", { port }); if (box.isConnected) box.innerHTML = previewFrame(port, r.url); }
     catch (e) { toast(e.message || T("Vorschau nicht erreichbar")); }
   }
+  // Anmelden im neuen Tab: Fenster sofort öffnen (sonst blockt der Browser), Adresse mit frischem Ticket danach
+  async function previewSignin() {
+    const box = $(".pview .pvbody"); if (!box) return;
+    const win = window.open("about:blank", "_blank");
+    try { const r = await API.post("/api/preview/ticket", { port: Number(box.dataset.port) }); if (win) { win.opener = null; win.location.href = r.url; } }
+    catch (e) { if (win) win.close(); toast(e.message || T("Vorschau nicht erreichbar")); }
+  }
+  window.addEventListener("focus", () => { if ($(".pview [data-pv-signin]")) previewLogin(); });
   function closePreview() { closeSheet(); API.del("/api/preview").catch(() => {}); }
 
   // Zusammenfassung oben in der Liste: was seit dem letzten "Gelesen" passiert ist, auf Wunsch von Haiku in zwei Sätzen
@@ -2967,7 +2987,8 @@
     if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
     if (window.HerdrJobs && window.HerdrJobs.click(t)) return;
     if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
-    if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) { if (S.previewOrigin) previewLogin(f); else f.src = f.src; } return; }
+    if (t.hasAttribute("data-pv-reload")) { if ($(".pview .pvbody")) previewLogin(); else { const f = $(".pview iframe"); if (f) f.src = f.src; } return; }
+    if (t.hasAttribute("data-pv-signin")) { previewSignin(); return; }
     if (t.dataset.quote) { quoteInto(t.dataset.quote); return; }
     if (t.dataset.speak) { if (speaking === t.dataset.speak) stopSpeak(); else speak(speakTexts[t.dataset.speak] || "", t.dataset.speak); return; }
     if (t.hasAttribute("data-autoread")) {
