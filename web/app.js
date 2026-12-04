@@ -215,7 +215,7 @@
     const list = MC.engines.filter(c => c.models.length);
     if (list.reduce((n, c) => n + c.models.length, 0) < 2) return "";
     return '<select class="optsel" ' + attr + (id ? ' id="' + id + '"' : "") + ' aria-label="' + esc(label) + '"' + (busy ? " disabled" : "") + '>' + list.map(c =>
-      '<optgroup label="' + esc(AI_NAME[c.engine] || c.name) + '">' + c.models.map(x => '<option value="' + esc(c.engine + "|" + x.id) + '"' + (c.engine === cur.engine && x.id === cur.model ? " selected" : "") + ' data-noi18n>' + esc(x.name) + (x.id === c.model && c.models.length > 1 ? " (Vorgabe)" : "") + '</option>').join("") + '</optgroup>').join("") + '</select>';
+      '<optgroup label="' + esc(AI_NAME[c.engine] || c.name) + '">' + c.models.map(x => '<option value="' + esc(c.engine + "|" + x.id) + '"' + (c.engine === cur.engine && x.id === cur.model ? " selected" : "") + ' data-noi18n>' + esc(x.name) + (x.id === c.model && c.models.length > 1 ? " " + T("(Vorgabe)") : "") + '</option>').join("") + '</optgroup>').join("") + '</select>';
   }
   const splitPick = v => { const i = String(v).indexOf("|"); return { engine: v.slice(0, i), model: v.slice(i + 1) }; };
   // Verbessern: zuletzt gewählte KI samt Modell (gemerkt), sonst die Hintergrund-KI mit dem früher gemerkten Modell
@@ -783,7 +783,7 @@
     h += '<div class="gsec">' + esc(s.files.length ? PL(s.files.length, "{n} Datei geändert", "{n} Dateien geändert") : T("Keine offenen Änderungen")) + '</div>';
     h += s.files.map(f => {
       const d = gdiff[a.id + "\0" + f.path];
-      return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>vorgemerkt</small>' : "") + CHEV + '</button>' +
+      return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(T(f.kind)) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>' + esc(T("vorgemerkt")) + '</small>' : "") + CHEV + '</button>' +
         (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div><div class="gdact"><button type="button" class="btn ghost danger" data-gdiscard="' + esc(f.path) + '">Verwerfen</button></div>' : "") + '</div>';
     }).join("");
     if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span data-noi18n>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
@@ -797,7 +797,7 @@
       '<div class="hint">Direkt im Repository, ohne den Agent. Hooks laufen wie bei einem normalen Commit.</div>' +
       '<div class="field"><label for="gcMsg">Nachricht</label><textarea id="gcMsg" rows="3" maxlength="2000" placeholder="Was wurde geändert?"></textarea></div>' +
       '<div class="field" role="group" aria-labelledby="gcFilesL"><label id="gcFilesL">Dateien</label><div class="gcfiles">' +
-        g.status.files.map(f => '<label class="gcf"><input type="checkbox" data-gc-path="' + esc(f.path) + '" checked><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code data-noi18n>' + esc(f.path) + '</code></label>').join("") +
+        g.status.files.map(f => '<label class="gcf"><input type="checkbox" data-gc-path="' + esc(f.path) + '" checked><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(T(f.kind)) + '</span><code data-noi18n>' + esc(f.path) + '</code></label>').join("") +
       '</div></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-gc-send style="flex:1">Committen</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
   }

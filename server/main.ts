@@ -1077,6 +1077,8 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   // Eigene Anmeldung verwalten (nur angemeldet): Passwort, Authenticator-App, Passkeys, alle Geräte abmelden
   if (p.startsWith("/api/auth/")) {
+    // Ohne eigene Anmeldung (Cloudflare Access, VPN): die Einstellungen fragen trotzdem nach, kein Fehler im Browser
+    if (!LOCAL && req.method === "GET" && p === "/api/auth/security") return json(null);
     if (!LOCAL) return fail(404, "Eigene Anmeldung ist nicht eingeschaltet");
     try {
       if (req.method === "GET" && p === "/api/auth/security") return json(LOCAL.status());

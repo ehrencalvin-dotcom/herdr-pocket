@@ -4133,3 +4133,22 @@ test("Update fehlgeschlagen: Warnhinweis in der Update-Gruppe, auf Englisch übe
     await w.happyDOM.abort(); w.close();
   } finally { UPD = was; LANG = "de"; }
 });
+
+test("Englisch: Dateiarten in der Git-Ansicht und „(Vorgabe)“ im Modell-Menü übersetzt", async () => {
+  LANG = "en";
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(60);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(80);
+    (w as any).I18N.apply();
+    const kinds = [...d.querySelectorAll("[data-gfile] .gk")].map(x => x.textContent);
+    expect(kinds.length).toBeGreaterThan(0);
+    for (const k of kinds) expect(["neu", "geändert", "gelöscht", "umbenannt", "konflikt", "unverfolgt"]).not.toContain(k);
+    const opts = [...d.querySelectorAll("option")].map(o => o.textContent || "");
+    expect(opts.some(o => o.includes("(Vorgabe)"))).toBe(false);
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
+});
