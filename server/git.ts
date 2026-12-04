@@ -165,3 +165,39 @@ export async function commit(exec: Exec, cwd: string, message: string, paths?: s
   if (r.code !== 0) throw new GitError(502, "Commit fehlgeschlagen: " + (r.err || r.out).trim().split("\n").slice(-3).join(" ").slice(0, 300));
   return msg.split("\n")[0];
 }
+
+// Änderung einer Datei verwerfen (nur Dateien aus git status): verfolgte zurück auf HEAD, neu hinzugefügte und
+// unverfolgte löschen. Unverfolgte nur als normale Datei innerhalb des Repositories (keine Ordner, keine Links nach draußen).
+export async function discard(exec: Exec, cwd: string, path: string): Promise<void> {
+  const info = await gitInfo(exec, cwd, false);
+  if (!info.repo) throw new GitError(404, "Kein Git-Repository");
+  const f = info.status.files.find(x => x.path === path);
+  if (!f) throw new GitError(404, "Datei ist nicht geändert: " + String(path).slice(0, 200));
+  if (f.kind === "konflikt") throw new GitError(409, "Konflikte bitte den Agent lösen lassen");
+  const env = { GIT_TERMINAL_PROMPT: "0" };
+  let r;
+  if (f.kind === "unverfolgt") {
+    const { lstatSync, realpathSync, unlinkSync } = await import("fs");
+    const { join, dirname, sep } = await import("path");
+    const abs = join(info.root, f.path);
+    const root = realpathSync(info.root);
+    let st;
+    try { st = lstatSync(abs); } catch { throw new GitError(404, "Datei ist nicht geändert: " + f.path); }
+    if (!st.isFile() && !st.isSymbolicLink()) throw new GitError(409, "Nur einzelne Dateien lassen sich verwerfen");
+    const dir = realpathSync(dirname(abs));
+    if (dir !== root && !dir.startsWith(root + sep)) throw new GitError(400, "Datei liegt außerhalb des Repositories");
+    unlinkSync(abs);
+    return;
+  }
+  if (f.kind === "neu") r = await exec(["git", "-C", info.root, ...SAFE, "rm", "-f", "-q", "--", f.path], { timeoutMs: 15_000, env });
+  else r = await exec(["git", "-C", info.root, ...SAFE, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...(f.from ? [f.from] : []), f.path], { timeoutMs: 15_000, env });
+  if (r.code !== 0) {
+    // Umbenannt: die neue Datei gibt es in HEAD nicht, restore meldet das; dann neue Datei entfernen, alte zurückholen
+    if (f.kind === "umbenannt" && f.from) {
+      const a = await exec(["git", "-C", info.root, ...SAFE, "rm", "-f", "-q", "--", f.path], { timeoutMs: 15_000, env });
+      const b = await exec(["git", "-C", info.root, ...SAFE, "restore", "--source=HEAD", "--staged", "--worktree", "--", f.from], { timeoutMs: 15_000, env });
+      if (a.code === 0 && b.code === 0) return;
+    }
+    throw new GitError(500, "Verwerfen ging nicht: " + r.err.trim().slice(0, 200));
+  }
+}

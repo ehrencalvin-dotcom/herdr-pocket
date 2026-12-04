@@ -2,7 +2,7 @@ import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseStatus, parseLog, parsePr, gitInfo, fileDiff, push, commit, GitError, type Exec } from "../server/git.ts";
+import { parseStatus, parseLog, parsePr, gitInfo, fileDiff, push, commit, discard, GitError, type Exec } from "../server/git.ts";
 
 test("parseStatus: Branch, Upstream, Ahead/Behind und Dateiarten", () => {
   const out = [
@@ -162,4 +162,47 @@ test("commit: alle Änderungen oder nur gewählte Dateien, Nachricht als eigenes
     writeFileSync(join(d, "a.txt"), "drei\n");
     await expect(commit(realExec, d, "x", ["../../etc/passwd"])).rejects.toThrow("nicht geändert");
   } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test("discard: geänderte Datei auf HEAD zurück, neue Datei weg, unverfolgte löschen, sonst nichts", async () => {
+  const d = mkdtempSync(join(tmpdir(), "herdr-discard-"));
+  const fs = require("fs");
+  try {
+    const g = (...a: string[]) => realExec(["git", "-C", d, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+    await g("init", "-q", "-b", "main");
+    writeFileSync(join(d, "a.txt"), "eins\n"); writeFileSync(join(d, "b.txt"), "bleibt\n");
+    await g("add", "."); await g("commit", "-q", "-m", "Start");
+    writeFileSync(join(d, "a.txt"), "zwei\n"); writeFileSync(join(d, "b.txt"), "auch geändert\n");
+    writeFileSync(join(d, "neu.txt"), "x\n"); await g("add", "neu.txt");
+    writeFileSync(join(d, "frei.txt"), "y\n");
+    await discard(realExec, d, "a.txt");
+    expect(fs.readFileSync(join(d, "a.txt"), "utf8")).toBe("eins\n");
+    await discard(realExec, d, "neu.txt");
+    expect(fs.existsSync(join(d, "neu.txt"))).toBe(false);
+    await discard(realExec, d, "frei.txt");
+    expect(fs.existsSync(join(d, "frei.txt"))).toBe(false);
+    expect(fs.readFileSync(join(d, "b.txt"), "utf8")).toBe("auch geändert\n");
+    await expect(discard(realExec, d, "../../etc/passwd")).rejects.toThrow("nicht geändert");
+    await expect(discard(realExec, d, "a.txt")).rejects.toThrow("nicht geändert");
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test("discard: Umbenennung rückgängig, unverfolgter Link wird nur als Link entfernt, Ziel bleibt", async () => {
+  const d = mkdtempSync(join(tmpdir(), "herdr-discard2-"));
+  const out = mkdtempSync(join(tmpdir(), "herdr-ziel-"));
+  const fs = require("fs");
+  try {
+    const g = (...a: string[]) => realExec(["git", "-C", d, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
+    await g("init", "-q", "-b", "main");
+    writeFileSync(join(d, "alt.txt"), "inhalt\n"); await g("add", "."); await g("commit", "-q", "-m", "Start");
+    await g("mv", "alt.txt", "neu.txt");
+    await discard(realExec, d, "neu.txt");
+    expect(fs.existsSync(join(d, "alt.txt"))).toBe(true);
+    expect(fs.existsSync(join(d, "neu.txt"))).toBe(false);
+    writeFileSync(join(out, "wichtig.txt"), "nicht löschen\n");
+    fs.symlinkSync(join(out, "wichtig.txt"), join(d, "link.txt"));
+    await discard(realExec, d, "link.txt");
+    expect(fs.existsSync(join(d, "link.txt"))).toBe(false);
+    expect(fs.readFileSync(join(out, "wichtig.txt"), "utf8")).toBe("nicht löschen\n");
+  } finally { rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); }
 });
