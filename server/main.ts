@@ -744,6 +744,13 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "DELETE" && (r = m(/^\/api\/panes\/([^/]+)$/))) { await actions.closePane(r[1]); return json({ ok: true }); }
   if (req.method === "DELETE" && (r = m(/^\/api\/spaces\/([^/]+)$/))) { await actions.closeSpace(r[1]); return json({ ok: true }); }
+  // Projekt beenden: alle Fenster in diesem Ordner schließen (die App zeigt Projekte statt Spaces)
+  if (req.method === "POST" && p === "/api/projects/close") {
+    const b = await body();
+    const dir = typeof b.dir === "string" ? b.dir.replace(/\/+$/, "") : "";
+    if (!dir.startsWith("/") || dir.length < 2) return fail(400, "Ordner ungültig");
+    return json({ closed: await actions.closeProject(dir) });
+  }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/image$/))) {
     const form = await req.formData().catch(() => null);
     const f = form?.get("image");

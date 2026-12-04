@@ -536,3 +536,60 @@ test("resume und restart bei opencode: gültiges Modell bleibt, veraltetes fäll
   await b.restartAgent("w1:p1", { model: "litellm/qwen" });
   expect(r.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["--session", "sid-1", "-m", "litellm/qwen"]);
 });
+
+// Die App kennt nur Projekte und Agents. Spaces legt sie im Hintergrund an: einer je Projekt, mit dem Projektnamen.
+test("startAgent ohne Space: in den Space mit dem Projektnamen, sonst neuer mit diesem Namen", async () => {
+  const mk = () => fake(() => idle, {
+    "tab.create": () => ({ tab: { tab_id: "w2:t9" } }),
+    "workspace.create": () => ({ workspace: { workspace_id: "w7" }, tab: { tab_id: "w2:t9" } }),
+    "pane.list": () => ({ panes: [{ pane_id: "w2:p9", tab_id: "w2:t9" }] }),
+  });
+  const cfg = { cwd: "/home/alex/src/shop", mode: "default" as any, model: "opus", effort: "high" };
+  const a = mk();
+  const s = { ...snap("idle"), spaces: [{ id: "w1", label: "Main", number: 1 }, { id: "w2", label: "shop", number: 2 }] };
+  await new Actions(a.fn as any, () => s, 0).startAgent(cfg);
+  expect(a.calls.find(c => c.m === "tab.create")!.p).toEqual({ cwd: "/home/alex/src/shop", workspace_id: "w2", focus: false });
+  expect(a.calls.some(c => c.m === "workspace.create")).toBe(false);
+  const b = mk();
+  await new Actions(b.fn as any, () => ({ ...s, spaces: [{ id: "w1", label: "Main", number: 1 }] }), 0).startAgent(cfg);
+  expect(b.calls.find(c => c.m === "workspace.create")!.p).toEqual({ cwd: "/home/alex/src/shop", label: "shop", focus: false });
+  expect(b.calls.some(c => c.m === "tab.create")).toBe(false);
+});
+
+test("closeProject: schließt alle Fenster im Ordner (Agents und Shells) und danach leere Spaces", async () => {
+  let open = ["w2:p1", "w2:p2", "w3:p1", "w1:p5"];
+  const { calls, fn } = fake(() => idle, {
+    "pane.close": (p: any) => { open = open.filter(x => x !== p.pane_id); return {}; },
+    "pane.list": () => ({ panes: open.map(id => ({ pane_id: id, workspace_id: id.split(":")[0] })) }),
+    "workspace.close": () => ({}),
+  });
+  const s: any = {
+    ok: true, spaces: [{ id: "w1", label: "Main" }, { id: "w2", label: "shop" }, { id: "w3", label: "Kunden" }],
+    agents: [
+      { id: "w2:p1", ws: "w2", project: "shop", cwd: "/src/shop", home: "/src/shop", status: "idle", sessionId: null },
+      { id: "w3:p1", ws: "w3", project: "shop", cwd: "/src/shop/build", home: "/src/shop", status: "working", sessionId: null },
+      { id: "w1:p5", ws: "w1", project: "blog", cwd: "/src/blog", status: "idle", sessionId: null },
+    ],
+    shells: [{ id: "w2:p2", ws: "w2", cwd: "/src/shop" }],
+  };
+  const n = await new Actions(fn as any, () => s, 0).closeProject("/src/shop");
+  expect(n).toBe(3);
+  expect(calls.filter(c => c.m === "pane.close").map(c => c.p.pane_id).sort()).toEqual(["w2:p1", "w2:p2", "w3:p1"]);
+  // w2 und w3 sind jetzt leer, w1 (anderes Projekt) bleibt
+  expect(calls.filter(c => c.m === "workspace.close").map(c => c.p.workspace_id).sort()).toEqual(["w2", "w3"]);
+});
+
+test("Fenster schließen: ist der Space danach leer, wird er mit geschlossen", async () => {
+  let open = ["w2:p1", "w1:p5"];
+  const { calls, fn } = fake(() => idle, {
+    "pane.close": (p: any) => { open = open.filter(x => x !== p.pane_id); return {}; },
+    "pane.list": () => ({ panes: open.map(id => ({ pane_id: id, workspace_id: id.split(":")[0] })) }),
+  });
+  const s: any = { ok: true, spaces: [], agents: [{ id: "w2:p1", ws: "w2", cwd: "/src/shop", status: "idle" }, { id: "w1:p5", ws: "w1", cwd: "/src/blog", status: "idle" }], shells: [] };
+  const a = new Actions(fn as any, () => s, 0);
+  await a.closePane("w2:p1");
+  expect(calls.find(c => c.m === "workspace.close")?.p).toEqual({ workspace_id: "w2" });
+  calls.length = 0; open = ["w1:p5", "w1:p6"];
+  await a.closePane("w1:p5");
+  expect(calls.some(c => c.m === "workspace.close")).toBe(false);
+});
