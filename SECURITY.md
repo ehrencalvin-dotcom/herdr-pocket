@@ -23,6 +23,8 @@ Please do not open a public issue for security problems. Use GitHub's private vu
 - **The Docker control service** (`ctl`, holds the Docker socket) reads its script and compose files from `~/.config/herdr-app/docker`. They are read-only inside the agent containers, but since they sit in your home folder, an agent can replace them by renaming a parent folder; they take effect on the next start of `ctl`. Same class as an agent editing `~/.bashrc`.
 - **The browser for the agents** (optional Chrome container) keeps the sessions you log in to. Its control port listens on `127.0.0.1` only, so any local user of the server can reach it. Use it on single-user servers.
 - **Mode "VPN" without login** (`HERDR_APP_AUTH=none`) is only safe inside a network that only you can reach.
+- **Mode "local" without login** listens on `127.0.0.1` only. Every user account on that machine can reach it and run commands as you. Use it on single-user machines, or turn on the built-in login.
+- **Codex** runs inside the container without its own sandbox (`danger-full-access`), because Codex's sandbox does not work in a container. With the approval setting "on request", commands run without asking you. Choose a stricter approval setting in Codex if agents work on repositories you do not trust.
 - **Backups with secrets** are encrypted with your password (PBKDF2, 600 000 rounds, AES-256-GCM). Importing a backup means fully trusting it: scheduled jobs from it run with your rights.
 
 ## What the app stores and sends

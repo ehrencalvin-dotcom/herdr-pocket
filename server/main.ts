@@ -22,7 +22,7 @@ import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
 import { accessVerifier } from "./auth.ts";
-import { allowedHosts, hostOk, originOk, pageHeaders, checkCsrf as csrfOk, clientIp, behindTunnel } from "./security.ts";
+import { allowedHosts, hostOk, originOk, pageHeaders, checkCsrf as csrfOk, clientIp, behindTunnel, shareOk } from "./security.ts";
 import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath, imageName } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
@@ -1460,13 +1460,14 @@ export const server = Bun.serve({
     }
     // Teilen-Ziel der installierten App: das Handy schickt ein Formular ohne X-Herdr-App. Nur ablegen, gesendet wird erst nach Wahl des Agents.
     if (req.method === "POST" && url.pathname === "/share") {
-      const o = req.headers.get("origin");
-      if (ORIGIN && o && o !== "null" && o !== ORIGIN) return fail(403, "Anfrage abgelehnt");
+      if (!shareOk(req, ORIGIN)) return fail(403, "Anfrage abgelehnt");
       const form = await req.formData().catch(() => null);
       if (!form) return new Response(null, { status: 303, headers: { location: "/" } });
       const files: { path: string; name: string; img: boolean }[] = [];
-      for (const f of form.getAll("files")) {
-        if (!(f instanceof Blob) || !f.size || f.size > MAX_UPLOAD) continue;
+      // Höchstens 20 Dateien je Teilen, zusammen höchstens 4 Uploads
+      let total = 0;
+      for (const f of form.getAll("files").slice(0, 20)) {
+        if (!(f instanceof Blob) || !f.size || f.size > MAX_UPLOAD || (total += f.size) > 4 * MAX_UPLOAD) continue;
         const name = (f as any).name || "datei";
         if (/^image\/(png|jpeg|gif|webp|heic|heif)$/.test(f.type) && f.size <= MAX_IMG) {
           mkdirSync(IMG_DIR, { recursive: true });

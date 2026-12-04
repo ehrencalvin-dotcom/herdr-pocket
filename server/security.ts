@@ -32,6 +32,15 @@ export function originOk(req: Request, origin: string, allowed: Set<string>): bo
   } catch { return false; }
 }
 
+// Teilen-Ziel der installierten App (POST /share ohne X-Herdr-App): Android schickt es ohne oder mit Origin "null",
+// aber mit Sec-Fetch-Site "none" (vom Browser selbst ausgelöst). Eine fremde Seite ist cross-site oder same-site.
+export function shareOk(req: Request, origin: string): boolean {
+  const site = req.headers.get("sec-fetch-site");
+  const o = req.headers.get("origin");
+  if (site) return site === "none" || (site === "same-origin" && (!o || !origin || o === origin));
+  return !origin || !o || o === "null" || o === origin;
+}
+
 // Schreibende Anfragen: eigener Origin und der Header der App (ein fremdes Formular kann ihn nicht setzen)
 export function checkCsrf(req: Request, origin: string, allowed: Set<string>): boolean {
   if (req.method === "GET" || req.method === "HEAD") return true;

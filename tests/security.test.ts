@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { allowedHosts, hostOk, originOk, pageHeaders, stripOwnCookies, LoginThrottle } from "../server/security.ts";
+import { allowedHosts, hostOk, originOk, pageHeaders, stripOwnCookies, shareOk, LoginThrottle } from "../server/security.ts";
 
 const req = (h: Record<string, string>) => new Request("http://x/", { headers: h });
 
@@ -87,4 +87,19 @@ test("zusätzliche Hosts: ohne Port gilt der Port der App, und schreibende Anfra
   // Herabstufung auf http beim Namen aus ORIGIN nicht
   expect(originOk(r("http://pocket.example.com"), "https://pocket.example.com", al)).toBe(false);
   expect(originOk(r("https://evil.example"), "https://pocket.example.com", al)).toBe(false);
+});
+
+test("shareOk: Teilen vom Handy ja, Formular einer fremden Seite nein", () => {
+  const r = (h: Record<string, string>) => new Request("https://app.example/share", { method: "POST", headers: h });
+  const O = "https://app.example";
+  expect(shareOk(r({ "sec-fetch-site": "none" }), O)).toBe(true);
+  expect(shareOk(r({ "sec-fetch-site": "none", origin: "null" }), O)).toBe(true);
+  expect(shareOk(r({ "sec-fetch-site": "same-origin", origin: O }), O)).toBe(true);
+  expect(shareOk(r({ "sec-fetch-site": "cross-site", origin: "null" }), O)).toBe(false);
+  expect(shareOk(r({ "sec-fetch-site": "cross-site" }), O)).toBe(false);
+  expect(shareOk(r({ "sec-fetch-site": "same-site", origin: "https://evil.app.example" }), O)).toBe(false);
+  expect(shareOk(r({ origin: "https://evil.example" }), O)).toBe(false);
+  // Ältere Browser ohne Sec-Fetch-Site: wie bisher nach Origin
+  expect(shareOk(r({}), O)).toBe(true);
+  expect(shareOk(r({ origin: O }), O)).toBe(true);
 });
