@@ -27,6 +27,7 @@ let pvPing = true;
 let SNIPS: any[] = [];
 let ACT: any[] = [];
 let runsentMock: Record<string, number> = {};
+let PRT: any = { allowed: false };
 let UPD: any = { available: true, blocker: null, busy: false, branch: "main", current: "aaaaaaa1111", latest: "bbbbbbb2222", behind: 2, ahead: 0, dirty: false, ci: "ok", ciUrl: "https://github.com/x/y/commit/b", checkedAt: Date.now(), commits: [{ sha: "bbbbbbb2222", at: 0, subject: "Neue Funktion" }, { sha: "ccccccc3333", at: 0, subject: "Fehler behoben" }] };
 const FEAT = { features: { kinds: ["claude"], localModel: "", telegram: true, mail: false, search: true, gh: true, browser: true }, avail: { claude: true, codex: false, opencode: true, rg: true, gh: true, browser: false, mailMcp: false }, answers: { state: "aus", agents: { claude: "aus", opencode: "aus" } }, usage: "fremd", tips: false };   // was der Server als gesendet kennt (geräteübergreifend)
 beforeAll(() => {
@@ -51,6 +52,9 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && promptDelay) await new Promise(r => setTimeout(r, promptDelay));
       if ((u.pathname.endsWith("/file") || u.pathname.endsWith("/image")) && uploadDelay) await new Promise(r => setTimeout(r, uploadDelay));
       if (u.pathname === "/api/update") return J(UPD);
+      if (u.pathname === "/api/prtest") return J(PRT);
+      if (u.pathname === "/api/prtest/switch" || u.pathname === "/api/prtest/leave") return J({ ok: true, restarting: true });
+      if (u.pathname === "/api/update/failed/dismiss") return J({ ...UPD, failed: undefined });
       if (u.pathname === "/api/app-icon") return J(req.method === "POST" ? { letter: body.letter, v: "neu1" } : { letter: ICON.letter, v: ICON.v });
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
       if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
@@ -4601,7 +4605,7 @@ test("Update fehlgeschlagen: Warnhinweis in der Update-Gruppe, auf Englisch übe
       I.apply();
       const f = d.querySelector("#updGroup .updfail") as any;
       expect(f).not.toBeNull();
-      expect(f.textContent).toBe(lang === "de" ? "Update fehlgeschlagenDie App startete mit sha-abc1234 nicht, zurück auf den vorigen Stand" : "Update failedThe app did not start with sha-abc1234, back to the previous version");
+      expect(f.textContent).toBe(lang === "de" ? "Update fehlgeschlagenDie App startete mit sha-abc1234 nicht, zurück auf den vorigen StandAusblenden" : "Update failedThe app did not start with sha-abc1234, back to the previous versionHide");
       await w.happyDOM.abort(); w.close();
     }
     UPD = was;
@@ -4847,11 +4851,7 @@ test("Update: Kanal Releases zeigt Version und Notizen, Entwicklung die Commits"
     expect(g.querySelector(".updlist")).toBeNull();
     expect(g.querySelector('a[href="https://github.com/x/y/releases/tag/v1.1.0"]')).not.toBeNull();
     expect((g.querySelector("[data-upd-apply]") as any).disabled).toBe(false);
-    expect(g.querySelector('[data-upd-channel="release"]')!.getAttribute("aria-pressed")).toBe("true");
-    calls.length = 0;
-    (g.querySelector('[data-upd-channel="dev"]') as any).click();
-    await new Promise(r => setTimeout(r, 50));
-    expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings")?.body.updateChannel).toBe("dev");
+    expect(g.querySelector("[data-upd-channel]")).toBeNull();
     await w.happyDOM.abort(); w.close();
     // Laufender Stand ist neuer als der Release: kein Knopf, Hinweis
     UPD = { ...UPD, available: false, behind: 0, newer: true, version: null, blocker: "Dieser Stand ist neuer als der letzte Release (v1.1.0)" };
@@ -4859,11 +4859,12 @@ test("Update: Kanal Releases zeigt Version und Notizen, Entwicklung die Commits"
     expect(d.querySelector("[data-upd-apply]")).toBeNull();
     expect(d.getElementById("updGroup")!.textContent).toContain("neuer als der letzte Release");
     await w.happyDOM.abort(); w.close();
-    // Ordner folgt nicht main: Hinweis statt Kanalwahl
+    // Ordner folgt nicht main: Hinweis ohne Kanalbezeichnung
     UPD = { ...was, channel: "dev", note: "Releases gibt es nur auf main, dieser Ordner folgt docker" };
     w = await openSettings(); d = w.document;
     expect(d.querySelector("[data-upd-channel]")).toBeNull();
     expect(d.getElementById("updGroup")!.textContent).toContain("dieser Ordner folgt docker");
+    expect(d.getElementById("updGroup")!.textContent).not.toContain("Kanal");
     expect(d.querySelector(".updlist")).not.toBeNull();
     await w.happyDOM.abort(); w.close();
   } finally { UPD = was; }
@@ -4908,4 +4909,141 @@ test("Chat: Nachrichten zeigen ihre Zeit, ältere mit Datum, ohne Zeit nichts", 
     expect((d.getElementById("msg") as any).value).toBe("> Antwort\n\n");
     await w.happyDOM.abort(); w.close();
   } finally { quickFeed = null as any; }
+});
+
+// PR testen: Bereich, Banner, Bestätigungen (Spec Abschnitt 10)
+const PRS = [
+  { number: 26, title: "KI-Standardmodelle", author: "essendyx", sha: "a".repeat(40), fork: false, ci: "ok", foreign: false, tooOld: false, updatedAt: "2026-12-04T10:00:00Z" },
+  { number: 27, title: "Rotes Experiment", author: "essendyx", sha: "b".repeat(40), fork: false, ci: "fail", foreign: false, tooOld: false, updatedAt: "2026-12-04T10:00:00Z" },
+  { number: 28, title: "Fremder Beitrag", author: "fremd", sha: "c".repeat(40), fork: true, ci: "ok", foreign: true, tooOld: false, updatedAt: "2026-12-04T10:00:00Z" },
+  { number: 29, title: "Alter Zweig", author: "essendyx", sha: "d".repeat(40), fork: false, ci: "ok", foreign: false, tooOld: true, updatedAt: "2026-12-04T10:00:00Z" },
+];
+async function withPr(upd: any, prt: any, fn: (w: any) => Promise<void>, lang = "de") {
+  const wu = UPD, wp = PRT, wl = LANG;
+  UPD = { ...UPD, ...upd }; PRT = prt; LANG = lang;
+  try { const w = await openSettings(); await tick(80); try { await fn(w); } finally { await w.happyDOM.abort(); w.close(); } }
+  finally { UPD = wu; PRT = wp; LANG = wl; }
+}
+const PRODUCTION = { state: "production", lock: null, pr: null, channel: "release" };
+
+test("PR testen: ohne Berechtigung kein Bereich und kein Banner, keine Kanalwahl", async () => {
+  await withPr(PRODUCTION, { allowed: false }, async w => {
+    const d = w.document;
+    expect(d.getElementById("prWrap")!.textContent).toBe("");
+    expect(d.getElementById("prBanner")!.hidden).toBe(true);
+    expect(d.querySelector("[data-upd-channel]")).toBeNull();
+  });
+});
+
+test("PR testen: zwei und mehr PRs, rote Tests, fremder Code und zu alter Zweig sind gesperrt oder gekennzeichnet", async () => {
+  await withPr(PRODUCTION, { allowed: true, guard: true, lock: null, state: {}, prs: PRS }, async w => {
+    const g = w.document.getElementById("prWrap")!;
+    const rows = [...g.querySelectorAll("[data-pr-row]")] as any[];
+    expect(rows.length).toBe(4);
+    const btn = (n: number) => g.querySelector('[data-pr-switch="' + n + '"]') as any;
+    expect(btn(26).disabled).toBe(false);
+    expect(btn(27).disabled).toBe(true);
+    expect(rows[2].textContent).toContain("Fremder Code: läuft mit deinen Anmeldungen (Claude, GitHub, Telegram …)");
+    expect(btn(28).disabled).toBe(false);
+    expect(btn(29).disabled).toBe(true);
+    expect(rows[3].textContent).toContain("Zu alt zum Testen, erst auf main aktualisieren");
+    expect(rows[0].textContent).not.toContain("Fremder Code");
+  });
+});
+
+test("PR testen: Tipp auf Testen fragt nach und schickt number und sha", async () => {
+  await withPr(PRODUCTION, { allowed: true, guard: true, lock: null, state: {}, prs: PRS }, async w => {
+    const d = w.document;
+    calls.length = 0;
+    (d.querySelector('[data-pr-switch="26"]') as any).click();
+    await tick(30);
+    expect(d.getElementById("sheetHost")!.textContent).toContain("App startet mit PR #26 neu. Deine Daten werden vorher gesichert.");
+    expect(calls.some(c => c.p === "/api/prtest/switch")).toBe(false);
+    ([...d.querySelectorAll("#sheetHost [data-act]")].find((b: any) => b.textContent === "Testen") as any).click();
+    await tick(60);
+    const c = calls.find(c => c.p === "/api/prtest/switch");
+    expect(c.m).toBe("POST");
+    expect(c.body).toEqual({ number: 26, sha: "a".repeat(40) });
+  });
+});
+
+test("PR testen: Wächter fehlt, Hinweis statt freier Knöpfe; Sperre, Hinweis statt Liste", async () => {
+  await withPr(PRODUCTION, { allowed: true, guard: false, lock: null, state: {}, prs: PRS }, async w => {
+    const g = w.document.getElementById("prWrap")!;
+    expect(g.textContent).toContain("Der Wächter ist nicht eingerichtet. install-legacy.sh erneut ausführen.");
+    expect((g.querySelector('[data-pr-switch="26"]') as any).disabled).toBe(true);
+  });
+  const LOCK = "Die App läuft aus einem Entwicklungsordner. install-legacy.sh erneut ausführen, dann bekommt sie einen eigenen Ordner.";
+  await withPr({ ...PRODUCTION, lock: LOCK }, { allowed: true, guard: true, lock: LOCK, state: {}, prs: PRS }, async w => {
+    const g = w.document.getElementById("prWrap")!;
+    expect(g.textContent).toContain(LOCK);
+    expect(g.querySelector("[data-pr-row]")).toBeNull();
+  });
+});
+
+test("PR testen: Banner im Zustand PR-Test, Tipp öffnet den Bereich, Zurück fragt nach Daten", async () => {
+  const U = { state: "prtest", pr: { number: 26, title: "KI-Standardmodelle", state: "open" }, available: false, behind: 0, blocker: null };
+  await withPr(U, { allowed: true, guard: true, lock: null, state: {}, prs: PRS }, async w => {
+    const d = w.document;
+    const b = d.getElementById("prBanner") as any;
+    expect(b.hidden).toBe(false);
+    expect(b.textContent).toContain("Testversion: PR #26 KI-Standardmodelle");
+    (d.querySelector('[data-tab="list"], [data-tab="agents"]') as any)?.click();
+    await tick(30);
+    b.click();
+    await tick(50);
+    expect((d.querySelector('[data-tab="settings"]') as any).getAttribute("aria-selected") === "true" || !!d.getElementById("prWrap")).toBe(true);
+    calls.length = 0;
+    (d.querySelector("[data-pr-leave]") as any).click();
+    await tick(30);
+    expect(d.getElementById("sheetHost")!.textContent).toContain("Daten von vor dem Test zurückspielen? Änderungen aus der Testphase (neue Aufträge, Einstellungen) gehen dann verloren.");
+    const labels = [...d.querySelectorAll("#sheetHost [data-act]")].map((x: any) => x.textContent);
+    expect(labels).toEqual(["Zurückspielen", "Behalten", "Abbrechen"]);
+    ([...d.querySelectorAll("#sheetHost [data-act]")][0] as any).click();
+    await tick(60);
+    expect(calls.find(c => c.p === "/api/prtest/leave")!.body).toEqual({ restore: true });
+  });
+});
+
+test("PR testen: Banner bei unbekanntem Zustand, geschlossenem und gemergtem PR", async () => {
+  await withPr({ state: "unknown", pr: null, branch: "feature/x", current: "abcdef1234", note: "Der App-Ordner steht auf feature/x, Updates gibt es nur auf main", blocker: "Noch kein Release veröffentlicht" }, { allowed: true, guard: true, lock: null, state: {}, prs: [] }, async w => {
+    const d = w.document;
+    expect((d.getElementById("prBanner") as any).textContent).toContain("App-Ordner nicht auf Production");
+    const t = d.getElementById("updGroup")!.textContent!;
+    expect(t).toContain("Der App-Ordner steht auf feature/x, Updates gibt es nur auf main");
+    expect(t).not.toContain("Noch kein Release veröffentlicht");
+    expect(d.querySelector("[data-pr-leave]")).not.toBeNull();
+  });
+  await withPr({ state: "unknown", pr: null, branch: "feature/x", current: "abcdef1234", note: "x", blocker: null }, { allowed: true, guard: true, lock: null, state: {}, prs: [] }, async w => {
+    expect(w.document.getElementById("updGroup")!.textContent).toContain("The app folder is on feature/x, updates only exist on main");
+  }, "en");
+  for (const [st, txt] of [["closed", "PR #26 ist geschlossen"], ["merged", "PR #26 ist gemergt"]]) {
+    await withPr({ state: "prtest", pr: { number: 26, title: "T", state: st }, available: false, blocker: null }, { allowed: true, guard: true, lock: null, state: {}, prs: [] }, async w => {
+      expect((w.document.getElementById("prBanner") as any).textContent).toContain(txt);
+    });
+  }
+});
+
+test("PR testen: Update für neuen PR-Stand läuft über Jetzt aktualisieren", async () => {
+  await withPr({ state: "prtest", pr: { number: 26, title: "T", state: "open" }, available: true, behind: 3, blocker: null, release: null }, { allowed: true, guard: true, lock: null, state: {}, prs: PRS }, async w => {
+    const g = w.document.getElementById("updGroup")!;
+    expect(g.textContent).toContain("Update für PR #26");
+    calls.length = 0;
+    (g.querySelector("[data-upd-apply]") as any).click();
+    await tick(50);
+    expect(calls.some(c => c.p === "/api/update/apply")).toBe(true);
+  });
+});
+
+test("Update fehlgeschlagen: Ausblenden schickt dismiss", async () => {
+  await withPr({ ...PRODUCTION, failed: "PR #26 ließ sich nicht starten, zurück auf Production. Grund: x Code nicht zurückgesetzt, bitte von Hand." }, { allowed: false }, async w => {
+    const d = w.document;
+    const row = d.querySelector("#updGroup .updfail") as any;
+    expect(row.textContent).toContain("Update fehlgeschlagen");
+    calls.length = 0;
+    (row.querySelector("[data-upd-dismiss]") as any).click();
+    await tick(50);
+    expect(calls.some(c => c.p === "/api/update/failed/dismiss" && c.m === "POST")).toBe(true);
+    expect(d.querySelector("#updGroup .updfail")).toBeNull();
+  });
 });

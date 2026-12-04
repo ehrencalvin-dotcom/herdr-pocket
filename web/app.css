@@ -974,3 +974,9 @@ body.loginpage { overflow: auto; min-height: 100dvh; display: grid; place-items:
 .secret { font-family: var(--font-mono, monospace); font-size: 13px; word-break: break-all; user-select: all; }
 .pkrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
 .pkrow small { color: var(--muted); }
+
+/* Testversion: fest oben, eigene Warnfarbe (nicht die der Benachrichtigungen) */
+.prbanner { position: absolute; z-index: 34; top: 0; left: 0; right: 0; padding: 6px max(16px, env(safe-area-inset-left, 0px)); padding-top: calc(6px + env(safe-area-inset-top, 0px)); border: 0; background: #7a3ff2; color: #fff; font: inherit; font-size: 13px; font-weight: 600; text-align: center; cursor: pointer; }
+.prbanner[hidden] { display: none; }
+.prrow.active { background: var(--blocked-soft, transparent); }
+.prwarn { color: var(--blocked); }
