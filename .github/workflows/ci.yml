@@ -1,10 +1,12 @@
-# Jeder Push und jeder Pull Request: Unit- und Oberflächentests, danach die komplette Installation auf einem frischen
+# Jeder Push auf main und docker und jeder Pull Request: Unit- und Oberflächentests, danach die komplette Installation auf einem frischen
 # Ubuntu 22.04, 24.04 und arm64, mit allen Bausteinen und mit abgewählten (tests/e2e/install-e2e.sh). Die App bietet ein Update nur an, wenn beides grün ist.
 name: CI
 
 on:
+  # Push nur auf die Branches, denen Installationen folgen (die Update-Prüfung liest dort die Ergebnisse).
+  # Andere Branches prüft der Lauf ihres Pull Requests; sonst liefe alles doppelt und füllte die Warteschlange.
   push:
-    branches: ["**"]
+    branches: [main, docker]
   pull_request:
   workflow_dispatch:
 
