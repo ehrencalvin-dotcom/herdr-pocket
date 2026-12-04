@@ -208,6 +208,18 @@ test("Prompt nennt den letzten erfolgreichen Lauf und das Stichwort für nichts 
   expect(silentNote("2 Mails brauchen eine Antwort")).toBeNull();
 });
 
+test("Auftrag ohne eigenes Modell löst den Standard bei jedem Lauf erneut auf", async () => {
+  const calls: string[][] = [];
+  const s = new JobStore(join(dir, "defaults"), async cmd => { calls.push(cmd); return { code: 0, out: '{"result":"ok"}', err: "" }; }, async () => []);
+  s.check = (_engine, model, effort) => ({ model, effort });
+  let standard = "sonnet";
+  s.resolveModel = j => ({ ...j, model: j.model || standard, effort: j.effort || "high" });
+  const j = s.upsert({ name: "Standard", prompt: "x", cwd: dir, cron: "0 7 * * *", engine: "claude", model: "", effort: "" });
+  await s.run(j.id); standard = "opus"; await s.run(j.id);
+  expect(calls.map(c => c[c.indexOf("--model") + 1])).toEqual(["sonnet", "opus"]);
+  expect(s.get(j.id)?.model).toBe("");
+});
+
 test("JobStore: nichts zu melden heißt keine Zustellung; nächster Lauf bekommt den letzten erfolgreichen Zeitpunkt", async () => {
   const prompts: string[] = [];
   let out = '{"result":"KEINE_MELDUNG: 5 Mails geprüft","total_cost_usd":0.1}';

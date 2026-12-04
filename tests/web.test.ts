@@ -305,7 +305,7 @@ test("Eingabefeld optimieren: Opus vorausgewählt, Modell gemerkt, Text ersetzt,
   (d.querySelector('[data-agent="w1:p2"]') as any).click();
   await new Promise(r => setTimeout(r, 100));
   const sel = d.querySelector("[data-optmodel]") as any;
-  expect(sel.value).toBe("claude|opus");
+  expect(sel.value).toBe("");
   // alle eingerichteten KIs mit ihren Modellen, nach KI gruppiert
   expect([...sel.querySelectorAll("optgroup")].map((g: any) => g.label)).toEqual(["Claude Code", "Codex", "Lokale KI (opencode)"]);
   sel.value = "claude|haiku"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
@@ -2074,7 +2074,7 @@ test("Aufgabe mit KI verbessern: Opus vorausgewählt, Modell wählbar, Rückgän
   await new Promise(r => setTimeout(r, 80));
   (d.querySelector('[data-job-edit="j1"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
-  expect((d.getElementById("jOptModel") as any).value).toBe("claude|opus");
+  expect((d.getElementById("jOptModel") as any).value).toBe("");
   (d.getElementById("jPrompt") as any).value = "such radios";
   (d.getElementById("jName") as any).value = "Radios";
   const sel = d.getElementById("jOptModel") as any;
@@ -2396,8 +2396,8 @@ test("Neuer Agent mit Codex: Modell und Effort aus der Liste von Codex, beim Sta
     const P = '#engCfg [data-pick="new"][data-eng="codex"]';
     expect((d.getElementById("draftCfg") as any).hidden).toBe(true);
     expect((d.getElementById("engCfg") as any).hidden).toBe(false);
-    expect([...d.querySelectorAll(P + '[data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
-    expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("gpt-6-luna");
+    expect([...d.querySelectorAll(P + '[data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["", "gpt-6.2-sol", "gpt-6-luna"]);
+    expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("");
     expect(d.getElementById("engCfg")!.textContent).toContain("Schnell und günstig");
     expect(d.querySelector(P + '[data-k="effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("medium");
     // Anderes Modell: Effort-Stufen wechseln mit, "ultra" gibt es nur dort; bisheriger Effort bleibt, wenn es ihn gibt
@@ -2818,7 +2818,7 @@ test("Shell: Agent hier starten fragt nach der Art, Codex geht an /agent; nur ei
   b2.click();
   await new Promise(r => setTimeout(r, 50));
   // Modell und Effort aus dem Katalog (Vorgabe von Codex), nie Claudes Modell
-  expect(calls.find(c => c.p === "/api/shells/w1:p5/agent")!.body).toEqual({ agent: "codex", model: "gpt-6-luna", effort: "medium" });
+  expect(calls.find(c => c.p === "/api/shells/w1:p5/agent")!.body).toEqual({ agent: "codex" });
   await w.happyDOM.abort(); w.close();
 });
 
@@ -2833,8 +2833,8 @@ test("Auftrag mit Codex oder opencode: Agent wählbar, Modelle und Effort aus de
   (d.getElementById("jPrompt") as any).value = "Prüf was";
   (d.querySelector('[data-jengine="codex"]') as any).click();
   const P = '[data-pick="job"][data-eng="codex"]';
-  expect([...d.querySelectorAll(P + '[data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["gpt-6.2-sol", "gpt-6-luna"]);
-  expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("gpt-6-luna");
+  expect([...d.querySelectorAll(P + '[data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["", "gpt-6.2-sol", "gpt-6-luna"]);
+  expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("");
   (d.querySelector(P + '[data-k="effort"][data-val="high"]') as any).click();
   expect((d.getElementById("jName") as any).value).toBe("Codex-Lauf");
   calls.length = 0;
@@ -2887,7 +2887,7 @@ test("Hintergrund-KI Codex: Verbessern startet mit Codex, jede andere KI wählba
     await new Promise(r => setTimeout(r, 150));
     const sel = d.querySelector("[data-optmodel]") as any;
     // happy-dom liest select.value bei optgroup falsch, daher die markierte Option
-    expect(sel.querySelector("option[selected]").value).toBe("codex|gpt-6-luna");
+    expect(sel.querySelector("option[selected]").value).toBe("");
     expect([...sel.options].map((o: any) => o.value)).toContain("opencode|ollama/llama");
     sel.value = "opencode|ollama/llama"; sel.dispatchEvent(new w.Event("change", { bubbles: true }));
     const ta = d.getElementById("msg") as any;

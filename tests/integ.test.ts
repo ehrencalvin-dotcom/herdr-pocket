@@ -22,7 +22,7 @@ test("Telegram: Token getrennt mit 600, nach außen nur ein Hinweis", () => {
 
 test("Stimme: Vorgaben, Speichern, Modell fürs Gespräch, Aufruf von /audio/speech", async () => {
   expect(ttsOf(dir)).toBeNull();
-  expect(ttsView(dir)).toMatchObject({ model: "gpt-4o-mini-tts", voice: "marin", talkModel: "sonnet", keyHint: null });
+  expect(ttsView(dir)).toMatchObject({ model: "gpt-4o-mini-tts", voice: "marin", talkModel: "", keyHint: null });
   expect(() => saveTts(dir, { talkModel: "gpt" })).toThrow("Modell");
   saveTts(dir, { voice: "cedar", talkModel: "haiku", key: "sk-test-1234567890" });
   expect(talkModel(dir)).toBe("haiku");
