@@ -20,6 +20,7 @@ Please do not open a public issue for security problems. Use GitHub's private vu
 ## Limits you should know
 
 - **Agents are not sandboxed by the app.** They run as your user and can do what your user can do, including reading your files and, if your user is in the `docker` group, controlling Docker (which is equivalent to root on the host). The Docker packaging makes installation reproducible; it is not a security boundary. Run herdr-pocket under a dedicated user if you want to limit what agents can reach.
+- **The Docker control service** (`ctl`, holds the Docker socket) reads its script and compose files from `~/.config/herdr-app/docker`. They are read-only inside the agent containers, but since they sit in your home folder, an agent can replace them by renaming a parent folder; they take effect on the next start of `ctl`. Same class as an agent editing `~/.bashrc`.
 - **The browser for the agents** (optional Chrome container) keeps the sessions you log in to. Its control port listens on `127.0.0.1` only, so any local user of the server can reach it. Use it on single-user servers.
 - **Mode "VPN" without login** (`HERDR_APP_AUTH=none`) is only safe inside a network that only you can reach.
 - **Backups with secrets** are encrypted with your password (PBKDF2, 600 000 rounds, AES-256-GCM). Importing a backup means fully trusting it: scheduled jobs from it run with your rights.

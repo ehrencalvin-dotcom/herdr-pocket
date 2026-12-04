@@ -33,7 +33,9 @@ x-pocket: &pocket
   security_opt: ["no-new-privileges:true"]
   volumes:
     - ${POCKET_HOME}:${POCKET_HOME}
-    # Schreibschutz für alles, was ctl (Docker-Socket) oder der Browser (root) ausführt
+    # Schreibschutz für alles, was ctl (Docker-Socket) oder der Browser (root) ausführt. Erschwert, schützt aber nicht
+    # vollständig: die Ordner liegen im Heimatordner, ein Agent kann einen übergeordneten Ordner umbenennen und neu
+    # anlegen; beim nächsten Start von ctl liest Docker dann den neuen. Gleiche Klasse wie ~/.bashrc (siehe README, Sicherheit).
     - ${POCKET_DIR}:${POCKET_DIR}:ro
     - ${BROWSER_DIR}/custom-services:${BROWSER_DIR}/custom-services:ro
 
