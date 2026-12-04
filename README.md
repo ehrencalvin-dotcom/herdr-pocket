@@ -195,14 +195,21 @@ Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit
 
 Updates are offered from releases, not from every commit. A release is made on purpose with [`.github/workflows/release.yml`](.github/workflows/release.yml) (*Actions > Release > Run workflow*, or `gh workflow run release.yml -f stufe=minor`; `stufe` is `minor`, `patch` or `major`). It takes the head of `main` only if the CI workflow passed for it and its image exists, tags it `vX.Y.Z` (the first release is `v1.0.0`), publishes a GitHub release with notes generated from the merged pull requests, and points the image tags `vX.Y.Z` and `latest` at that image. New installs pull `latest`, so they start on the latest release.
 
-The app checks GitHub every 30 minutes. Under *Settings > Update* you pick the channel:
+The app checks GitHub every 30 minutes and offers only the latest published release, with its version, date and release notes. There is no channel to pick and no list of commits. A version that is already newer than the latest release is never rolled back.
 
-- **Releases** (default): only the latest published release is offered, with its version, date and release notes. A version that is already newer than the latest release (for example after using the development channel) is never rolled back.
-- **Development**: every commit on `main` with green CI, as a list of commits. Meant for test installs.
-
-Without Docker, a checkout that does not follow `main` always behaves like the development channel for its own branch.
+Without Docker the app always runs from its own folder, `~/herdr-pocket` (a separate clone, never the folder you work in). `install-legacy.sh` creates it, and when it finds an existing unit that points at another folder it moves the unit's `WorkingDirectory` to `~/herdr-pocket` (set `HERDR_POCKET_APP_DIR` for another path). It refuses a folder that is a Git worktree or has further worktrees. Updates there fast-forward `main` to the latest release.
 
 A new version shows up as a dot on the settings tab and installs with one tap. The update goes through `ctl`: it remembers the image ID the app is running, pulls the new image, starts only the `app` container (agents keep running) and waits up to two minutes for its health check. If the new app is unhealthy or keeps restarting, `ctl` puts the old image back and starts it again. After a good update it takes the compose files and `ctl.sh` from the new image and deletes old images (it keeps the current and the previous one). The session server picks up the new image when you restart the agents in the app.
+
+### Testing a pull request
+
+Maintainers can try an open pull request on their own install without Docker. *Settings > PR testen* appears only if `gh` on the machine is logged in with push rights on the repository of the app. Everyone else, and every Docker install, does not see it.
+
+- **Switch:** the list shows open PRs with their test status (green, running, red, none). *Testen* is enabled only for PRs with green tests. The app first copies your data folder (`~/.config/herdr-app`, uploads over 200 MB are left out) to `~/.config/herdr-app.pr-backup`, checks out the PR head in the app folder and restarts. PRs from forks or from authors without write access are marked as foreign code: it runs with your sign-ins (Claude, GitHub, Telegram and so on).
+- **Banner:** while a PR runs, a bar at the top says *Testversion: PR #n*. It changes to *PR is closed* or *PR is merged* when that happens. *App-Ordner nicht auf Production* means the folder is neither on `main` nor on the tested PR.
+- **Back:** *Zurück zu Production* returns to the commit you left and restarts. You choose *Zurückspielen* (put the backup of your data back, changes made during the test are lost) or *Behalten* (keep the data as it is now).
+- **Automatic fallback:** `bin/pr-guard.sh` runs outside the app, set up by `bin/pr-guard-setup.sh` (called by `install-legacy.sh`) as a systemd drop-in on the app unit plus a timer. It counts starts and rolls back after three starts without a health report, or if the app is not healthy after three minutes: the folder goes back to `main`, the data from the backup is restored (the broken state is kept in `herdr-app.pr-broken`), and the app tells you with a push message (and Telegram, if set up) and in the update status. The guard is a copy under `~/.local/share/herdr-pocket`, so a tested PR cannot change it.
+- **Too old:** PRs that do not contain the guard script (opened before this feature) count as too old; update them on `main` first. A folder with several worktrees, or local changes, blocks switching.
 
 ## Security
 
