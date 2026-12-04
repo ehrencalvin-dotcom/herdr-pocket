@@ -58,6 +58,7 @@ import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { loadFeatures, saveFeatures, availability, answersState, setAnswers, usageState, setUsage, tipsState, setTips } from "./features.ts";
+import { cleanAgentName, nameKey } from "./agentnames.ts";
 
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number(process.env.PORT || 7683);
@@ -281,6 +282,14 @@ function runSentOf(a: Agent): Record<string, number> {
 let seen: Record<string, number> = readJson("seen.json", {});
 // Schlafende Agents: beendet, um RAM zu sparen, mit einem Tipp wieder aufzuwecken (siehe sleep.ts)
 let sleeping: Sleeper[] = readJson("sleeping.json", []);
+// Zuordnung zur Pane überlebt einen App-Neustart; schlafende Sitzungen tragen ihren Namen selbst.
+let agentNames: Record<string, { name: string; cwd: string }> = readJson("agent-names.json", {});
+const pendingAgentNames = new Set<string>();
+function saveAgentName(pane: string, cwd: string, name: string) {
+  agentNames[pane] = { name, cwd }; writeJson("agent-names.json", agentNames);
+}
+function forgetAgentName(pane: string) { delete agentNames[pane]; writeJson("agent-names.json", agentNames); }
+const agentName = (a: Agent) => agentNames[a.id]?.cwd === a.cwd ? agentNames[a.id].name : undefined;
 // Ausgeblendete oder erledigte verworfene Nachrichten (cache-tax), nach uuid des Verlaufseintrags
 let dismissedDrops: Record<string, number> = pruneDismissed(readJson("dropped.json", {}));
 function dropOf(a: Agent, i: SessionInfo | null) {
@@ -380,7 +389,7 @@ async function stateJson() {
     const tp = a.kind === "claude" && a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
-    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
+    return { ...a, name: agentName(a), title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
   }));
   return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
@@ -470,7 +479,7 @@ poller.addEventListener("status", (e: any) => {
 });
 
 // Rückgängig nach dem Beenden
-const undo = new Map<string, { info: any; exp: number }>();
+const undo = new Map<string, { info: any; name?: string; exp: number }>();
 
 // Schlafen legen: Claude beenden, Fenster schließen, Sitzung merken. Aufwecken startet "claude --resume" in einem neuen Tab.
 const viewed = new Map<string, number>(); // Chat zuletzt in der App geöffnet (Feed abgerufen)
@@ -483,13 +492,22 @@ async function putToSleep(a: Agent, auto: boolean) {
   if (!RESUME_KINDS.has(a.kind || "claude") || !a.sessionId) throw new ActionError(400, "Schlafen legen geht nur bei Agents mit bekannter Sitzung");
   const i = await session(a);
   const info = await actions.endAgent(a.id, false);
-  saveSleeping(addSleeper(sleeping, { sessionId: a.sessionId, kind: a.kind || "claude", cwd: info.cwd, project: a.project, title: plainTitle(a.title) || a.project, ws: info.ws, wsLabel: poller.snapshot.spaces.find(s => s.id === info.ws)?.label,
+  saveSleeping(addSleeper(sleeping, { sessionId: a.sessionId, kind: a.kind || "claude", cwd: info.cwd, project: a.project, name: agentName(a), title: plainTitle(a.title) || a.project, ws: info.ws, wsLabel: poller.snapshot.spaces.find(s => s.id === info.ws)?.label,
     model: i?.model ?? null, effort: i?.effort ?? null, mode: i?.mode ?? null, sleptAt: Date.now(), lastActive: i?.last || mtimeOf(a) || null, auto }));
+  forgetAgentName(a.id);
   activity.add({ s: "sleep", pane: a.id, project: a.project, w: LABEL.sleep, d: a.title });
   console.log((auto ? "Automatisch schlafen gelegt: " : "Schlafen gelegt: ") + a.project + " (" + a.sessionId + ")");
 }
 // Laufen Sitzungen wieder (aufgeweckt oder im Terminal fortgesetzt), raus aus der Liste
-poller.addEventListener("snapshot", () => saveSleeping(dropAwake(sleeping, poller.snapshot.agents.map(a => a.sessionId))));
+poller.addEventListener("snapshot", () => {
+  for (const a of poller.snapshot.agents) {
+    const name = agentName(a);
+    if (name) pendingAgentNames.delete(nameKey(name));
+    const sl = sleeping.find(s => s.sessionId === a.sessionId);
+    if (sl?.name) saveAgentName(a.id, a.cwd, sl.name);
+  }
+  saveSleeping(dropAwake(sleeping, poller.snapshot.agents.map(a => a.sessionId)));
+});
 // Neue Sitzung in derselben Pane (/clear): Pin wandert mit (siehe pins.ts)
 let paneSessions: PaneSessions = readJson("pane-sessions.json", {});
 poller.addEventListener("snapshot", () => {
@@ -685,10 +703,12 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/end$/))) {
     const a = agentOf(r[1]);
+    const name = a ? agentName(a) : undefined;
     const info = await actions.endAgent(r[1], !!(await body()).keepShell);
+    forgetAgentName(r[1]);
     if (a) activity.add({ s: "end", pane: a.id, project: a.project, w: LABEL.end, d: a.title });
     const token = crypto.randomUUID();
-    undo.set(token, { info, exp: Date.now() + 120000 });
+    undo.set(token, { info, name, exp: Date.now() + 120000 });
     return json({ undo: token });
   }
   // Hart neu starten: dieselbe Sitzung fortsetzen (fresh: neue Sitzung), Modell, Effort und Modus wie vorher
@@ -718,6 +738,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     waking.add(sid);
     try {
       const pane = await actions.resume({ cwd: sl.cwd, sessionId: sid, kind: sl.kind, pane: null, ws: sl.ws, wsLabel: sl.wsLabel }, sl);
+      if (sl.name) saveAgentName(pane, sl.cwd, sl.name);
       // Aufwecken zählt als Aktivität, sonst legt der nächste Durchlauf ihn gleich wieder schlafen
       viewed.set(pane, Date.now());
       saveSleeping(sleeping.filter(x => x.sessionId !== sid));
@@ -731,7 +752,10 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && (r = m(/^\/api\/undo\/([\w-]+)$/))) {
     const u = undo.get(r[1]); undo.delete(r[1]);
     if (!u || u.exp < Date.now()) return fail(410, "Rückgängig ist nicht mehr möglich");
-    return json({ pane: await actions.resume(u.info) });
+    if (u.name && (poller.snapshot.agents.some(a => nameKey(agentName(a) || "") === nameKey(u.name!)) || sleeping.some(a => a.name && nameKey(a.name) === nameKey(u.name!)))) return fail(409, "Diesen Agent-Namen gibt es schon");
+    const pane = await actions.resume(u.info);
+    if (u.name) saveAgentName(pane, u.info.cwd, u.name);
+    return json({ pane });
   }
   // Agent in der Shell starten; /claude bleibt für ältere Oberflächen
   if (req.method === "POST" && (r = m(/^\/api\/shells\/([^/]+)\/(claude|agent)$/))) {
@@ -1070,6 +1094,10 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "POST" && p === "/api/agents") {
     const b = await body();
+    const displayName = cleanAgentName(b.name);
+    if (!b.shell && !displayName) return fail(400, "Bitte einen Agent-Namen mit höchstens 60 Zeichen angeben");
+    const key = nameKey(displayName || "");
+    if (!b.shell && (pendingAgentNames.has(key) || poller.snapshot.agents.some(a => nameKey(agentName(a) || "") === key) || sleeping.some(a => a.name && nameKey(a.name) === key))) return fail(409, "Diesen Agent-Namen gibt es schon");
     let name = String(b.project || "");
     if (b.newProject) {
       try { name = createProject(PROJECTS_ROOT, String(b.newProject)); }
@@ -1087,8 +1115,18 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (b.codexModel || b.codexEffort) { model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined; }
       else if (model && CLAUDE_MODELS.some(x => x.id === model) && !catalogOf(modelCatalogs(), agent)?.models.some(x => x.id === model)) { model = undefined; effort = undefined; }
     }
-    const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent });
-    return json({ pane });
+    if (!b.shell) pendingAgentNames.add(key);
+    let started = false;
+    try {
+      const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent });
+      if (!b.shell && displayName) {
+        saveAgentName(pane, cwd, displayName); started = true;
+        // Der Poller kennt die neue Pane möglicherweise noch nicht.
+        setTimeout(() => pendingAgentNames.delete(key), 30_000);
+        scheduleState();
+      } else forgetAgentName(pane);
+      return json({ pane });
+    } finally { if (!started) pendingAgentNames.delete(key); }
   }
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git$/))) {
@@ -1193,7 +1231,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr") };
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), showSpaces: typeof b.showSpaces === "boolean" ? b.showSpaces : settings.showSpaces !== false };
     setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }

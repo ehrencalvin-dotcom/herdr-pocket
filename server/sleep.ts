@@ -3,7 +3,7 @@
 
 export type Candidate = { id: string; kind: string; status: string; sessionId: string | null; pinned: boolean; queue: number; lastActive: number | null; since: number };
 export type Sleeper = {
-  sessionId: string; kind?: string; cwd: string; project: string; title: string; ws: string; wsLabel?: string;
+  sessionId: string; kind?: string; cwd: string; project: string; title: string; ws: string; wsLabel?: string; name?: string;
   model: string | null; effort: string | null; mode: string | null;
   sleptAt: number; lastActive: number | null; auto: boolean;
 };
