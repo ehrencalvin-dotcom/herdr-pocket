@@ -2140,9 +2140,9 @@
       '<div class="field" id="wtBox"' + (projects.length ? "" : " hidden") + '><div class="wtrow"><span id="wtL">In eigenem Worktree (eigener Branch)</span><button type="button" class="switch" role="switch" data-wt aria-checked="false" aria-labelledby="wtL"></button></div>' +
         '<div class="newspace" id="wtNameBox"><input id="wtBranch" value="' + esc(wtSuggest()) + '" aria-label="Name des Branches" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner &lt;Projekt&gt;-&lt;Branch&gt; im Projektordner als git worktree an und startet den Agent dort. Einen vorhandenen Branch checkt er aus, sonst entsteht er neu vom aktuellen Stand.</div></div></div>' +
       '<div class="field"><label for="nws">Space (optional)</label><select id="nws">' +
-        '<option value=""' + (sp ? "" : " selected") + '>Ohne: eigener Space mit Projektnamen</option>' +
+        '<option value=""' + (sp ? "" : " selected") + '>Neuer Space (Projektname)</option>' +
         S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
-        '<option value="new">+ Neuer Space mit eigenem Namen …</option></select>' +
+        '<option value="new">+ Neuer Space, eigener Name …</option></select>' +
         '<div class="newspace" id="newSpaceBox"><input id="newSpaceName" placeholder="Name des neuen Space" autocomplete="off"></div></div>' +
       '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips() + '</div><div class="hint" id="kindHint">' + esc(kindHint(feat().kinds[0])) + '</div></div>' +
       '<div id="draftCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? "" : " hidden") + '>' + cfgFields(draft, "new-") + '</div>' +

@@ -4596,3 +4596,18 @@ test("Login: bei Sperre (429) nach dem Passwort das Code-Feld, das Passwort und 
   expect(bodies[1]).toEqual({ password: "mein passwort 1", code: "123456" });
   await w.happyDOM.abort(); w.close();
 });
+
+test("Start-Sheet: feste Einträge der Space-Auswahl passen aufs Handy (höchstens 30 Zeichen, auch englisch)", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector(".fab") as any).click();
+  for (let i = 0; i < 400 && !d.getElementById("nws"); i++) await tick(20);
+  const fixed = [...d.querySelectorAll('#nws option[value=""], #nws option[value="new"]')].map((o: any) => o.textContent.trim());
+  expect(fixed.length).toBe(2);
+  const en = (w as any).I18N_EN || {};
+  for (const t of fixed) {
+    expect(t.length).toBeLessThanOrEqual(30);
+    const e = en[t]; if (e) expect(e.length).toBeLessThanOrEqual(30);
+  }
+  await w.happyDOM.abort(); w.close();
+}, 15_000);
