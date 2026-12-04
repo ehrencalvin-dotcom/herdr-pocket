@@ -72,6 +72,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/git")) return J(GIT);
       if (u.pathname === "/api/snippets") { if (req.method === "PUT") SNIPS = body.snippets.map((x: any, i: number) => ({ id: x.id || "n" + i, title: x.title || x.text.slice(0, 60), text: x.text })); return J({ snippets: SNIPS }); }
       if (u.pathname === "/api/doctor") return J({ checks: [{ id: "herdr", level: "ok", text: "herdr läuft und antwortet" }, { id: "disk", level: "warn", text: "Noch 8 GB frei", hint: "Bald aufräumen, Chrome und Updates brauchen mehrere GB" }, { id: "tool:codex", level: "error", text: "codex ist nicht installiert", hint: "Einrichtungsassistent öffnen <b>" }] });
+      if (u.pathname.endsWith("/git/discard")) return body.path === "neu.md" ? Response.json({ error: "Konflikte bitte den Agent lösen lassen" }, { status: 409 }) : J({ ok: true });
       if (u.pathname.endsWith("/git/commit")) return body.message === "fail" ? Response.json({ error: "Nichts zu committen" }, { status: 409 }) : J({ ok: true, subject: body.message });
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
@@ -3860,4 +3861,40 @@ test("Service Worker: Freigabe mit Erlauben und Ablehnen direkt aus der Mitteilu
   expect(s.shown[0].actions).toEqual([{ action: "approve", title: "Allow" }, { action: "deny", title: "Deny" }]);
   await s.click({ pane: "w1:p1", hash: "h" }, "approve");
   expect(s.shown[1].title).toBe("Allowed");
+});
+
+test("Git: Datei verwerfen nur nach Rückfrage, danach lädt Git neu, Fehler als Toast", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(60);
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(80);
+  // Erst im aufgeklappten Diff
+  expect(d.querySelector('[data-gdiscard="src/a.ts"]')).toBeNull();
+  (d.querySelector('[data-gfile="src/a.ts"]') as any).click();
+  await tick(60);
+  calls.length = 0;
+  (d.querySelector('[data-gdiscard="src/a.ts"]') as any).click();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Änderungen an src/a.ts verwerfen?");
+  expect(d.querySelector("#sheetHost .hint")!.textContent).toBe("Das lässt sich nicht rückgängig machen.");
+  expect(calls.some(c => c.p.endsWith("/git/discard"))).toBe(false);
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Verwerfen") as any).click();
+  await tick(80);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/git/discard")).toEqual({ m: "POST", p: "/api/agents/w1:p2/git/discard", body: { path: "src/a.ts" } });
+  expect(calls.some(c => c.m === "GET" && c.p === "/api/agents/w1:p2/git")).toBe(true);
+  expect(d.querySelector("#toast")!.textContent).toBe("Änderung verworfen");
+  // Abbrechen schickt nichts, Fehler erscheint als Toast
+  (d.querySelector('[data-gfile="neu.md"]') as any).click();
+  await tick(60);
+  calls.length = 0;
+  (d.querySelector('[data-gdiscard="neu.md"]') as any).click();
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Abbrechen") as any).click();
+  await tick(30);
+  expect(calls.some(c => c.p.endsWith("/git/discard"))).toBe(false);
+  (d.querySelector('[data-gdiscard="neu.md"]') as any).click();
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Verwerfen") as any).click();
+  await tick(80);
+  expect(d.querySelector("#toast")!.textContent).toBe("Konflikte bitte den Agent lösen lassen");
+  await w.happyDOM.abort(); w.close();
 });

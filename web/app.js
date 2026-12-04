@@ -784,7 +784,7 @@
     h += s.files.map(f => {
       const d = gdiff[a.id + "\0" + f.path];
       return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>vorgemerkt</small>' : "") + CHEV + '</button>' +
-        (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div>' : "") + '</div>';
+        (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div><div class="gdact"><button type="button" class="btn ghost danger" data-gdiscard="' + esc(f.path) + '">Verwerfen</button></div>' : "") + '</div>';
     }).join("");
     if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span data-noi18n>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
     return h + '</div>';
@@ -2762,6 +2762,13 @@
       return;
     }
     if (snipClick(t)) return;
+    if (t.dataset.gdiscard != null) {
+      const id = state.agent, path = t.dataset.gdiscard; if (!id) return;
+      confirmSheet(T("Änderungen an {datei} verwerfen?", { datei: path }), "Das lässt sich nicht rückgängig machen.", [
+        { l: "Verwerfen", kind: "danger", act: () => act(() => API.post("/api/agents/" + enc(id) + "/git/discard", { path }), "Änderung verworfen").then(() => { delete gdiff[id + "\0" + path]; loadGit(id, true); }).catch(() => loadGit(id, true)) },
+        { l: "Abbrechen" }]);
+      return;
+    }
     if (t.hasAttribute("data-git-selfcommit")) { gitCommitSheet(state.agent); return; }
     if (t.hasAttribute("data-gc-send")) { gitCommitSend(t); return; }
     if (t.hasAttribute("data-git-commit")) { gitPrompt(COMMIT_PROMPT, "Auftrag zum Commit gesendet"); return; }
