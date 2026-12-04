@@ -336,12 +336,39 @@ if on AG_OPENCODE; then
   TODO+=("opencode mit dem lokalen Modell verbinden (~/.config/opencode/opencode.json, z. B. Ollama)")
 fi
 
+# app-dir-start (Hilfsfunktionen, von tests/install.test.sh per sed geladen)
+app_dir_for_unit() { # app_dir_for_unit unit-datei : WorkingDirectory der Unit, %h als $HOME, leer ohne Datei
+  local f=$1 d
+  [ -f "$f" ] || return 0
+  d=$(sed -n 's/^WorkingDirectory=//p' "$f" | head -1)
+  printf '%s\n' "${d//%h/$HOME}"
+}
+migrate_workdir() { # migrate_workdir unit-datei neuer-ordner : nur die Zeile WorkingDirectory= ersetzen, alte Zeile auf stdout
+  local f=$1 new=$2 old tmp
+  old=$(grep -m1 '^WorkingDirectory=' "$f") || return 1
+  tmp=$(mktemp "$f.XXXXXX") || return 1
+  awk -v n="WorkingDirectory=$new" 'BEGIN{d=0} /^WorkingDirectory=/ && !d {print n; d=1; next} {print}' "$f" > "$tmp" \
+    && cat "$tmp" > "$f"
+  rm -f "$tmp"
+  printf '%s\n' "$old"
+}
+# app-dir-end
+
 # ---------- App ----------
 step "App"
-if [ -f "$SRC/server/main.ts" ] && [ -f "$SRC/package.json" ]; then APP="$SRC"
+# Immer ein eigener Klon, nie der Ordner, aus dem das Skript gestartet wurde ($SRC): so kann PR testen
+# den App-Ordner umstellen, ohne ein Arbeitsverzeichnis des Betreibers anzufassen.
+APP="${HERDR_POCKET_APP_DIR:-$HOME/herdr-pocket}"
+REPO="${HERDR_POCKET_REPO_URL:-$REPO}"
+if [ -e "$APP/.git" ]; then
+  if [ -f "$APP/.git" ] || [ "$(git -C "$APP" worktree list 2>/dev/null | wc -l)" -gt 1 ]; then
+    die "$APP ist ein Git-Worktree oder hat weitere Worktrees. Bitte HERDR_POCKET_APP_DIR auf einen eigenen Ordner setzen (Vorgabe ~/herdr-pocket, nicht als Arbeitsordner nutzen) und install-legacy.sh erneut ausführen."
+  fi
+  git -C "$APP" fetch -q --tags origin
+  [ "$(git -C "$APP" rev-parse --abbrev-ref HEAD)" = main ] || git -C "$APP" checkout -q main
+  git -C "$APP" merge -q --ff-only origin/main || warn "App-Ordner $APP ließ sich nicht auf origin/main vorspulen (lokale Änderungen?)"
 else
-  APP="$HOME/herdr-pocket"
-  if [ -d "$APP/.git" ]; then git -C "$APP" pull --ff-only -q; else git clone -q "$REPO" "$APP"; fi
+  git clone -q "$REPO" "$APP"
 fi
 (cd "$APP" && bun install --frozen-lockfile >/dev/null) && ok "App in $APP, Pakete installiert"
 
@@ -673,6 +700,7 @@ if [ -n "${AI_KEY_NEW:-}" ]; then
   printf '%s' "$AI_KEY_NEW" | write_if_changed "$STATE/ai-key" 600 && ok "Schlüssel der Hintergrund-KI gespeichert" || true
 fi
 
+OLD_APP=$(app_dir_for_unit "$UNIT_DIR/$UNIT")
 {
   echo "[Unit]"
   echo "Description=herdr-pocket (Web-App für herdr)"
@@ -695,7 +723,13 @@ systemctl --user enable "$UNIT" >/dev/null 2>&1
 systemctl --user restart "$UNIT"
 for i in $(seq 1 20); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && break; sleep 1; done
 if curl -fsS -m 3 "http://$HOST:$PORT/api/health" >/dev/null 2>&1; then ok "App antwortet auf http://$HOST:$PORT/api/health"
-else warn "App antwortet nicht. Protokoll: journalctl --user -u $UNIT -n 50"; fi
+else
+  if [ -n "$OLD_APP" ] && [ "$OLD_APP" != "$APP" ]; then
+    # Umstellung auf den eigenen App-Ordner fehlgeschlagen: alten Ordner wieder eintragen
+    migrate_workdir "$UNIT_DIR/$UNIT" "$OLD_APP" >/dev/null && systemctl --user daemon-reload && systemctl --user restart "$UNIT"
+    warn "App antwortet nach der Umstellung auf $APP nicht, Unit zeigt wieder auf $OLD_APP. Protokoll: journalctl --user -u $UNIT -n 50"
+  else warn "App antwortet nicht. Protokoll: journalctl --user -u $UNIT -n 50"; fi
+fi
 
 # ---------- Zusammenfassung ----------
 step "Fertig"

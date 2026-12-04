@@ -13,7 +13,8 @@
 set -euo pipefail
 [ "${CI:-}" = true ] || [ "${HERDR_POCKET_E2E:-}" = 1 ] || { echo "Nur im CI oder mit HERDR_POCKET_E2E=1 (Wegwerf-Rechner)"; exit 2; }
 
-APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+APP="$HOME/herdr-pocket"   # der Installer legt immer einen eigenen Klon an, nie im Quellordner
 STATE="$HOME/.config/herdr-app"
 PORT=7683
 BASE="http://127.0.0.1:$PORT"
@@ -84,8 +85,16 @@ echo "  Antworten geschrieben"
 [ "${E2E_LOGIN:-}" = passwort ] && export APP_PW_NEW=e2e-passwort-123
 
 section "Installation (alle Bausteine)"
-GROQ_NEW=gsk_e2e_dummy bash "$APP/install-legacy.sh" --yes
+# Quelle des Klons: der ausgecheckte Stand (CI steht auf Feature-Branch oder losgelöst), als main in ein lokales Bare-Repo
+SEED=$(mktemp -d)/seed.git
+git init -q --bare -b main "$SEED"
+git -C "$SRC" push -q "$SEED" HEAD:refs/heads/main
+export HERDR_POCKET_REPO_URL="$SEED"
+GROQ_NEW=gsk_e2e_dummy bash "$SRC/install-legacy.sh" --yes
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:$PATH"
+section "Eigener App-Ordner"
+check "Unit zeigt auf ~/herdr-pocket" grep -qxF "WorkingDirectory=$APP" "$HOME/.config/systemd/user/$UNIT"
+check "App-Ordner ist ein eigener Klon" test -d "$APP/.git"
 
 if [ "${E2E_LOGIN:-}" = passwort ]; then
   section "Prüfen: Anmeldung mit Passwort"
@@ -185,7 +194,7 @@ IDEM_FILES=("$HOME/.config/systemd/user/$UNIT" "$F" "$HOME/.claude/CLAUDE.md" "$
 sum() { sha256sum "${IDEM_FILES[@]}" 2>/dev/null || true; }
 before=$(sum)
 cp "$STATE/install.conf" "$STATE/install.conf.vorher"
-bash "$APP/install-legacy.sh" --yes >/dev/null
+bash "$SRC/install-legacy.sh" --yes >/dev/null
 diff "$STATE/install.conf.vorher" "$STATE/install.conf" | sed 's/^/    conf: /' || true
 after=$(sum)
 [ "$before" = "$after" ] || { echo "  geändert:"; diff <(echo "$before") <(echo "$after") | sed 's/^/    /' || true; }
@@ -230,7 +239,7 @@ check "Zustand: ohne Codex und Telegram" sh -c "curl -fsS -H 'X-Herdr-App: 1' $B
 
 section "Abwählen im Assistenten (Browser, Firewall)"
 sed -i 's/^BROWSER=.*/BROWSER=n/; s/^FIREWALL=.*/FIREWALL=n/' "$STATE/install.conf"
-bash "$APP/install-legacy.sh" --yes
+bash "$SRC/install-legacy.sh" --yes
 check "Einstellungen aus der App bleiben (Codex, Telegram aus)" jq -e '(.kinds | index("codex")) == null and .telegram == false' "$F"
 check "Antwortknöpfe bleiben aus" sh -c "! grep -q herdr-pocket:antworten '$HOME/.claude/CLAUDE.md'"
 check "Chrome-Container gestoppt" sh -c "! sudo docker ps --format '{{.Names}}' | grep -qx browser"

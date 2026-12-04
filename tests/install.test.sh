@@ -331,4 +331,19 @@ if command -v setsid >/dev/null; then
   check "ohne Terminal: Meldung" out "Kein Terminal"
 fi
 
+# ---------- install-legacy.sh: App-Ordner der Units ----------
+eval "$(sed -n '/^# app-dir-start/,/^# app-dir-end/p' "$REPO/install-legacy.sh")"
+UT="$T/unit"
+printf '%s\n' '[Unit]' 'After=herdr.service' '[Service]' 'WorkingDirectory=%h/src/x' 'Environment="A=1"' 'Environment="B=2"' \
+  "ExecStartPre=/bin/sh -c 'test -f /x'" 'ExecStart=/bin/true' '[Install]' 'WantedBy=default.target' > "$UT"
+cp "$UT" "$UT.vorher"
+check "app_dir_for_unit: %h wird zu HOME" test "$(app_dir_for_unit "$UT")" = "$HOME/src/x"
+check "app_dir_for_unit: fehlende Datei gibt nichts" test -z "$(app_dir_for_unit "$T/gibt-es-nicht")"
+OLDLINE=$(migrate_workdir "$UT" "$HOME/herdr-pocket")
+check "migrate_workdir: alte Zeile auf stdout" test "$OLDLINE" = "WorkingDirectory=%h/src/x"
+check "migrate_workdir: neue Zeile" grep -qxF "WorkingDirectory=$HOME/herdr-pocket" "$UT"
+check "migrate_workdir: nur diese Zeile geändert" test -z "$(diff <(grep -v '^WorkingDirectory=' "$UT.vorher") <(grep -v '^WorkingDirectory=' "$UT"))"
+check "migrate_workdir: Zeilenzahl gleich" test "$(wc -l < "$UT")" = "$(wc -l < "$UT.vorher")"
+check "app_dir_for_unit nach Umstellung" test "$(app_dir_for_unit "$UT")" = "$HOME/herdr-pocket"
+
 exit $FAIL
