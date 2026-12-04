@@ -97,6 +97,7 @@
   const RANK = { blocked: 0, working: 1, done: 2, idle: 3 };
   const KEYMAP = { "Enter": "enter", "Esc": "esc", "Tab": "tab", "↑": "up", "↓": "down", "Strg+C": "ctrl+c", "Strg+D": "ctrl+d" };
   const CAPPED = /^(Strg\+C|\/clear)$/;
+  const MUTE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.7 3.9A6 6 0 0 1 18 9c0 3.3.7 5.4 1.5 6.7M6.3 6.3C6.1 7.1 6 8 6 9c0 4.6-1.5 6.9-2.4 8H17"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/><path d="m3 3 18 18"/></svg>';
   const PIN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.8V4h6v6.8l3 3.2v2H6v-2z"/></svg>';
   const CHEV = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>';
   const BACK = '<button type="button" class="iconbtn mobile-only" data-back title="Zurück"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg></button>';
@@ -294,7 +295,7 @@
       (inGroup ? "" : '<span class="proj" data-noi18n>' + esc(a.project) + '</span>') +
       '<span class="dot ' + esc(st) + '"></span>' +
       '<span class="title" id="' + cid + 't">' + (a.tip ? '<span class="tipmark" title="' + esc(I18N.t("Offener Tipp")) + '">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
-      '<span class="time">' + pinHTML(a) + '<span id="' + cid + 's">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span></span>' +
+      '<span class="time">' + (a.muted ? '<span class="mutemark" role="img" title="Mitteilungen aus" aria-label="Mitteilungen aus">' + MUTE_SVG + '</span>' : "") + pinHTML(a) + '<span id="' + cid + 's">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span></span>' +
       '<span class="meta" data-noi18n>' + esc(wsLabel(a.ws)) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
@@ -2749,6 +2750,8 @@
       const a = byId(state.agent); if (!a) return;
       confirmSheet(a.project, a.title, [
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
+        // Stumm: keine Push-Nachrichten für diesen Agent, er bleibt sonst wie er ist
+        { l: a.muted ? "Mitteilungen an" : "Mitteilungen aus", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/mute", { muted: !a.muted }), a.muted ? "Mitteilungen wieder an" : "Keine Mitteilungen mehr von diesem Agent").then(refreshState).catch(() => {}) },
         ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : canCfg(a) ? [{ l: "Modell, Effort", act: () => openCfg(a.id) }] : []),
         ...(RESUMABLE(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
         ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : " Modell und Effort bleiben."), [

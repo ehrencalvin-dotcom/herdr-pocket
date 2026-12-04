@@ -668,6 +668,8 @@ input, textarea, select { font-size: 16px !important; }
 
 /* Nadel zum Anheften auf jeder Karte */
 .card .time { display: inline-flex; align-items: center; gap: 2px; }
+.mutemark { display: inline-flex; color: var(--muted); margin-right: 4px; vertical-align: middle; }
+.mutemark svg { width: 13px; height: 13px; }
 .pintg { display: inline-flex; padding: 5px; margin: -5px 0 -5px -5px; border: 0; background: none; border-radius: 6px; color: var(--muted); cursor: pointer; }
 .pintg svg { width: 14px; height: 14px; }
 .pintg:hover { opacity: 1; color: var(--fg); }

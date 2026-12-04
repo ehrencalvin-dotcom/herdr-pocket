@@ -3639,3 +3639,38 @@ test("Git: Selbst committen mit eigener Nachricht, alle oder gewählte Dateien, 
   expect(d.querySelector("#sheetHost .sheet")).not.toBeNull();
   await w.happyDOM.abort(); w.close();
 });
+
+test("Stummschalten je Agent: Menüeintrag schickt muted, stumme Karte zeigt ein Symbol", async () => {
+  const w = await boot();
+  const d = w.document;
+  expect(d.querySelector('.card[data-card="w1:p2"] .mutemark')).toBeNull();
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-agent-menu]") as any).click();
+  const b = [...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Mitteilungen aus") as any;
+  expect(b).not.toBeUndefined();
+  calls.length = 0;
+  b.click();
+  await tick(60);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/mute")).toEqual({ m: "PUT", p: "/api/agents/w1:p2/mute", body: { muted: true } });
+  await w.happyDOM.abort(); w.close();
+  const a = STATE.agents[1] as any;
+  a.muted = true;
+  try {
+    const w2 = await boot();
+    const d2 = w2.document;
+    const mk = d2.querySelector('.card[data-card="w1:p2"] .mutemark') as any;
+    expect(mk).not.toBeNull();
+    expect(mk.getAttribute("title")).toBe("Mitteilungen aus");
+    expect(d2.querySelector('.card[data-card="w1:p1"] .mutemark')).toBeNull();
+    (d2.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d2.querySelector("[data-agent-menu]") as any).click();
+    const on = [...d2.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Mitteilungen an") as any;
+    calls.length = 0;
+    on.click();
+    await tick(60);
+    expect(calls.find(c => c.p === "/api/agents/w1:p2/mute")!.body).toEqual({ muted: false });
+    await w2.happyDOM.abort(); w2.close();
+  } finally { delete a.muted; }
+});
