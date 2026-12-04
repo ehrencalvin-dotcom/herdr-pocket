@@ -359,5 +359,12 @@ check "app_dir_problem: Ordner ohne Git ok" test -z "$(app_dir_problem "$G/gibt-
 git -C "$G/main" worktree add -q -b zweig "$G/linked"
 check "app_dir_problem: Hauptordner mit Worktree abgelehnt" test -n "$(app_dir_problem "$G/main")"
 check "app_dir_problem: verknüpfter Worktree abgelehnt" test -n "$(app_dir_problem "$G/linked")"
+# Laufender PR-Test: install-legacy.sh bricht vor dem App-Ordner ab
+PS="$T/prstate"; mkdir -p "$PS"
+check "pr_test_problem: ohne Marker nichts" test -z "$(pr_test_problem "$PS")"
+: > "$PS/pr-test.json"
+check "pr_test_problem: mit Marker Abbruchgrund" test "$(pr_test_problem "$PS")" = "Ein PR-Test läuft. Erst in der App zurück zu Production, dann install-legacy.sh erneut ausführen."
+pp=$(grep -n '^PR_PROBLEM=' "$REPO/install-legacy.sh" | cut -d: -f1); pf=$(grep -nF 'git -C "$APP" fetch' "$REPO/install-legacy.sh" | cut -d: -f1)
+check "install-legacy.sh: Abbruch vor dem Umstellen des App-Ordners" test -n "$pp" -a -n "$pf" -a "${pp:-0}" -lt "${pf:-0}"
 
 exit $FAIL

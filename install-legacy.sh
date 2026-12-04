@@ -360,6 +360,10 @@ app_dir_problem() { # app_dir_problem ordner : Hinweis, wenn der Ordner ein Git-
     printf '%s\n' "$d ist ein Git-Worktree oder hat weitere Worktrees. Bitte HERDR_POCKET_APP_DIR auf einen eigenen Ordner setzen (Vorgabe ~/herdr-pocket, nicht als Arbeitsordner nutzen) und install-legacy.sh erneut ausführen."
   fi
 }
+pr_test_problem() { # pr_test_problem zustandsordner : Hinweis, wenn gerade ein PR-Test läuft (Marker da), sonst nichts
+  [ -f "$1/pr-test.json" ] || return 0
+  printf '%s\n' "Ein PR-Test läuft. Erst in der App zurück zu Production, dann install-legacy.sh erneut ausführen."
+}
 # app-dir-end
 
 # ---------- App ----------
@@ -368,6 +372,8 @@ step "App"
 # den App-Ordner umstellen, ohne ein Arbeitsverzeichnis des Betreibers anzufassen.
 APP="${HERDR_POCKET_APP_DIR:-$HOME/herdr-pocket}"
 REPO="${HERDR_POCKET_REPO_URL:-$REPO}"   # Testhaken: die e2e-Tests klonen aus einem lokalen Repo statt von GitHub
+# Im PR-Test steht der App-Ordner auf dem PR: nicht auf main umstellen, sonst passen Code, Marker und Wächter nicht mehr
+PR_PROBLEM=$(pr_test_problem "$STATE"); [ -z "$PR_PROBLEM" ] || die "$PR_PROBLEM"
 if [ -e "$APP/.git" ]; then
   APP_PROBLEM=$(app_dir_problem "$APP"); [ -z "$APP_PROBLEM" ] || die "$APP_PROBLEM"
   git -C "$APP" fetch -q --tags origin
@@ -746,7 +752,8 @@ if [ -z "$MIGRATE_FAILED" ]; then
   echo "WantedBy=default.target"
 } | write_if_changed "$UNIT_DIR/$UNIT" 644 && { systemctl --user daemon-reload; ok "$UNIT geschrieben"; } || ok "$UNIT unverändert"
 # Wächter für PR-Tests: ExecStartPre-Drop-in für die Unit und Timer, Skript außerhalb des App-Ordners
-# Läuft gerade ein PR-Test (Marker da), kommt $APP aus dem PR: der darf den Wächter nicht ersetzen
+# Zweite Sicherung: oben bricht das Skript bei einem laufenden PR-Test schon ab. Taucht der Marker trotzdem auf
+# (PR-Test während des Laufs gestartet), stammt $APP/bin/pr-guard-setup.sh womöglich aus dem PR und darf den Wächter nicht ersetzen
 if [ -f "$STATE/pr-test.json" ]; then warn "PR-Test läuft, Wächter für PR-Tests bleibt wie er ist. Nach der Rückkehr zu Production install-legacy.sh erneut ausführen."
 elif bash "$APP/bin/pr-guard-setup.sh" "$UNIT" "$STATE" "$(command -v bun)" >/dev/null 2>&1; then ok "Wächter für PR-Tests eingerichtet"
 else warn "Wächter für PR-Tests ließ sich nicht einrichten (PR testen bleibt gesperrt): bash $APP/bin/pr-guard-setup.sh $UNIT $STATE $(command -v bun)"; fi
