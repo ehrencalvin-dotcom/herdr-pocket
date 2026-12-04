@@ -1,5 +1,9 @@
 // Englische Fassung der Oberflächentexte (Schlüssel: deutscher Text im Code), siehe i18n.js
 window.I18N_EN = {
+"Buchstabe ungültig": "Invalid letter",
+"Der Name der App hat sich geändert": "The app name has changed",
+"Icon ist kein PNG in der richtigen Größe": "The icon is not a PNG of the right size",
+"Icon zu groß": "Icon too large",
 " Commits hinter ": " commits behind ",
 " gibt es schon": " already exists",
 " nicht, zurück auf den vorigen Stand": ", back to the previous version",
