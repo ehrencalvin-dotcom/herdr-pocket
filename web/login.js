@@ -1,5 +1,8 @@
 // Login-Seite der eigenen Anmeldung: Passwort, danach Code aus der Authenticator-App; oder ein Passkey allein.
 (function () {
+  // Kein Zoom am Handy: Safari auf dem iPhone übergeht user-scalable=no im Viewport, die Pinch-Geste kommt als
+  // gesturestart/gesturechange und wird hier abgefangen. Der Browser-Tab zoomt mit eigenen Touch-Events, das bleibt.
+  for (const ev of ["gesturestart", "gesturechange"]) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
   const { t, apply } = window.I18N;
   apply();
   const $ = id => document.getElementById(id);
