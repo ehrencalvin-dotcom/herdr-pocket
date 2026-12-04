@@ -3841,6 +3841,33 @@ test("Zähler am App-Symbol: Anzahl wartender Agents bei jedem Zustand, null rä
   await w.happyDOM.abort(); w.close();
 });
 
+test("App-Kurzbefehle: Manifest nennt Wartende Agents und Neuer Agent mit Icon", async () => {
+  const m = JSON.parse(await Bun.file(join(WEB, "manifest.webmanifest")).text());
+  expect(m.shortcuts.map((x: any) => x.url)).toEqual(["/#waiting", "/#new"]);
+  expect(m.shortcuts.map((x: any) => x.name)).toEqual(["Waiting agents", "New agent"]);
+  for (const x of m.shortcuts) expect(x.icons[0].src).toBe("/icon-192.png");
+});
+
+test("App-Kurzbefehl #waiting filtert die Liste auf wartend, #new öffnet Neuer Agent", async () => {
+  let w = await boot(undefined, "/#waiting");
+  await tick(250);
+  let d = w.document;
+  expect(d.querySelector('[data-filter="blocked"]')!.getAttribute("aria-pressed")).toBe("true");
+  expect([...d.querySelectorAll("#listBody .card")].length).toBe(1);
+  expect(w.location.hash).toBe("");
+  // App war schon offen: Kurzbefehl ändert nur den Hash
+  w.location.hash = "#new";
+  await tick(250);
+  expect(d.querySelector('#sheetHost [aria-label="Neuer Agent"]')).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
+  w = await boot(undefined, "/#new");
+  await tick(250);
+  d = w.document;
+  expect(d.querySelector('#sheetHost [aria-label="Neuer Agent"]')).not.toBeNull();
+  expect(w.location.hash).toBe("");
+  await w.happyDOM.abort(); w.close();
+});
+
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
 function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
   const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];

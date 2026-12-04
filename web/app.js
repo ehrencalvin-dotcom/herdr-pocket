@@ -3421,6 +3421,23 @@
     navigator.serviceWorker.register("/sw.js").catch(() => {});
     navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.type === "open" && e.data.pane) openAgent(e.data.pane); });
   }
+  // App-Kurzbefehle (lange auf das App-Symbol drücken): #waiting zeigt nur wartende Agents, #new öffnet "Neuer Agent".
+  // Beim Start und, falls die App schon offen war, beim Wechsel des Hashes.
+  function shortcutHash() {
+    if (location.hash !== "#waiting" && location.hash !== "#new") return;
+    const sc = location.hash.slice(1);
+    setHash(location.pathname);
+    const ws = setInterval(() => {
+      if (!loaded) return;
+      clearInterval(ws);
+      if (sc === "new") { openSheet(); return; }
+      if (state.agent && !isDesk()) goBack();
+      state.filter = "blocked"; if (state.tab !== "agents") setTab("agents"); else renderList();
+    }, 100);
+    setTimeout(() => clearInterval(ws), 10000);
+  }
+  shortcutHash();
+  window.addEventListener("hashchange", shortcutHash);
   // Direkt-Link auf den Browser: #browser
   if (location.hash === "#browser") { const wb = setInterval(() => { if (loaded) { clearInterval(wb); openBrowser(); } }, 200); setTimeout(() => clearInterval(wb), 10000); }
   // Direkt-Link aus der Push-Nachricht: #agent-w8-p3

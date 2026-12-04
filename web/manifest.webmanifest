@@ -20,6 +20,34 @@
       "purpose": "any maskable"
     }
   ],
+  "shortcuts": [
+    {
+      "name": "Waiting agents",
+      "short_name": "Waiting",
+      "description": "Agents that are waiting for you",
+      "url": "/#waiting",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "New agent",
+      "short_name": "New agent",
+      "description": "Start a new agent",
+      "url": "/#new",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
   "share_target": {
     "action": "/share",
     "method": "POST",
