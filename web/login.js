@@ -11,7 +11,7 @@
   async function post(path, body) {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Herdr-App": "1" }, body: JSON.stringify(body || {}), credentials: "same-origin" });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(t(d.error || "Fehler {n}", { n: r.status })); e.status = r.status; throw e; }
+    if (!r.ok) { const e = new Error(t(d.error || "Fehler {n}", { n: r.status })); e.status = r.status; e.totp = d.totp; throw e; }
     return d;
   }
   const show = msg => { $("err").textContent = msg || ""; };
@@ -34,7 +34,7 @@
       done();
     } catch (err) {
       show(err.message);
-      if (err.status === 429) { ticket = ""; pwKept = $("pw").value; $("pwForm").hidden = true; $("codeForm").hidden = false; $("code").focus(); return; }
+      if (err.status === 429 && err.totp) { ticket = ""; pwKept = $("pw").value; $("pwForm").hidden = true; $("codeForm").hidden = false; $("code").focus(); return; }
       $("pw").select();
     }
   }));
@@ -43,7 +43,8 @@
     try { await post("/api/auth/login", ticket ? { ticket, code: $("code").value } : { password: pwKept, code: $("code").value }); pwKept = ""; done(); }
     catch (err) {
       show(err.message); $("code").value = "";
-      if (/abgelaufen|expired/i.test(err.message)) { $("codeForm").hidden = true; $("pwForm").hidden = false; }
+      // Abgelaufen, oder bei Sperre Passwort oder Code falsch: zurück zur Passworteingabe
+      if (/abgelaufen|expired/i.test(err.message) || (pwKept && err.status === 401)) { pwKept = ""; ticket = ""; $("codeForm").hidden = true; $("pwForm").hidden = false; $("pw").select(); }
     }
   }));
 

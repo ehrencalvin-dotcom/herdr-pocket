@@ -4579,7 +4579,7 @@ test("Login: bei Sperre (429) nach dem Passwort das Code-Feld, das Passwort und 
   (w as any).fetch = (p: string, o: any) => {
     if (p === "/api/auth/login") {
       const b = JSON.parse(o.body); bodies.push(b);
-      if (!b.code) return Promise.resolve({ ok: false, status: 429, json: async () => ({ error: "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal (mit Passkey oder Passwort und Code aus der Authenticator-App geht es sofort)" }) });
+      if (!b.code) return Promise.resolve({ ok: false, status: 429, json: async () => ({ error: "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal (mit Passkey oder Passwort und Code aus der Authenticator-App geht es sofort)", totp: true }) });
       return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
     }
     return Promise.resolve({ ok: true, json: async () => ({}) });
@@ -4646,4 +4646,41 @@ test("Später senden bei Codex: Knöpfe nach dem Zurücksetzen aus Codex' eigene
     expect(d.querySelector('#sheetHost [data-later="week"]')).toBeNull();
     await w.happyDOM.abort(); w.close();
   } finally { Object.assign(ag, was); st.usage = wasU; st.usageCodex = wasC; }
+});
+
+test("Login bei Sperre: ohne TOTP kein Code-Feld; Passwort oder Code falsch führt zurück zur Passworteingabe", async () => {
+  const mk = async (resp: (b: any) => any) => {
+    const w = new Window({ url: "http://127.0.0.1/login", settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
+    const html = (await Bun.file(join(WEB, "login.html")).text()).replace(/<script[^>]*><\/script>/g, "").replace(/<link[^>]*>/g, "");
+    w.document.write(html);
+    w.localStorage.setItem("herdr-lang", "de");
+    (w as any).fetch = (p: string, o: any) => p === "/api/auth/login" ? Promise.resolve(resp(JSON.parse(o.body))) : Promise.resolve({ ok: true, json: async () => ({}) });
+    (w as any).location.replace = () => {};
+    for (const f of ["lang-en.js", "i18n.js", "login.js"]) (w as any).eval(await Bun.file(join(WEB, f)).text());
+    return w;
+  };
+  const r = (status: number, j: any) => ({ ok: status < 300, status, json: async () => j });
+  // Ohne TOTP: Meldung, Passwortformular bleibt
+  let w = await mk(() => r(429, { error: "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal", totp: false }));
+  let d = w.document;
+  (d.getElementById("pw") as any).value = "pw 1234567";
+  d.getElementById("pwForm")!.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(20);
+  expect((d.getElementById("codeForm") as any).hidden).toBe(true);
+  expect((d.getElementById("pwForm") as any).hidden).toBe(false);
+  await w.happyDOM.abort(); w.close();
+  // Mit TOTP: Code-Feld, falsche Kombination führt zurück, Passwort neu eintippen
+  w = await mk(b => b.code ? r(401, { error: "Passwort oder Code stimmt nicht" }) : r(429, { error: "Zu viele Fehlversuche", totp: true }));
+  d = w.document;
+  (d.getElementById("pw") as any).value = "vertippt 123";
+  d.getElementById("pwForm")!.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(20);
+  expect((d.getElementById("codeForm") as any).hidden).toBe(false);
+  (d.getElementById("code") as any).value = "123456";
+  d.getElementById("codeForm")!.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(20);
+  expect((d.getElementById("pwForm") as any).hidden).toBe(false);
+  expect((d.getElementById("codeForm") as any).hidden).toBe(true);
+  expect(d.getElementById("err")!.textContent).toBe("Passwort oder Code stimmt nicht");
+  await w.happyDOM.abort(); w.close();
 });

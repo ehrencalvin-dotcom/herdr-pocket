@@ -54,7 +54,7 @@ const dev: ReturnType<typeof Bun.serve> = Bun.serve({
   port: 0, hostname: "127.0.0.1",
   fetch(req): Response {
     const u = new URL(req.url);
-    if (u.pathname === "/evil") { const h = new Headers({ "content-type": "text/html", "service-worker-allowed": "/" }); for (const c of ["herdr_session=x; Path=/", "__Host-herdr_s=y; Path=/; Secure", "CF_Authorization=z; Path=/", "eigen=1; Path=/"]) h.append("set-cookie", c); return new Response("ok", { headers: h }); }
+    if (u.pathname === "/evil") { const h = new Headers({ "content-type": "text/html", "service-worker-allowed": "/" }); for (const c of ["herdr_session=x; Path=/", "__Host-herdr_s=y; Path=/; Secure", "CF_Authorization=z; Path=/", "eigen=1; Path=/", "zwei=1; Domain=a; Domain=example.com; Path=/"]) h.append("set-cookie", c); return new Response("ok", { headers: h }); }
     if (u.pathname === "/sw.js") return new Response("self.onfetch=()=>{}", { headers: { "content-type": "text/javascript" } });
     if (u.pathname === "/go") return new Response(null, { status: 302, headers: { location: "/ziel" } });
     if (u.pathname === "/abs") return new Response(null, { status: 302, headers: { location: `http://localhost:${dev.port}/da` } });
@@ -95,6 +95,8 @@ test("proxyPreview: keine Cookies mit Namen der App oder von Access, kein Servic
   const c = r.headers.getSetCookie();
   expect(c.some(x => /^(__Host-)?herdr_(?!preview=)/i.test(x) || /^CF_/i.test(x))).toBe(false);
   expect(c).toContain("eigen=1; Path=/");
+  // Mehrere Domain-Attribute: alle weg (der Browser nähme das letzte, also die Elterndomain)
+  expect(c.find(x => x.startsWith("zwei="))).toBe("zwei=1; Path=/");
   expect(r.headers.get("service-worker-allowed")).toBeNull();
   const sw = await proxyPreview(new Request("https://app/sw.js", { headers: { "service-worker": "script" } }), P, "/sw.js", false, true);
   expect(sw.status).toBe(403);

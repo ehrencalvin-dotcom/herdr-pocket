@@ -106,7 +106,7 @@ export async function proxyPreview(req: Request, p: Preview, path: string, viaPr
   if (loc) { try { const u = new URL(loc); if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) && Number(u.port) === p.port) h.set("location", PREFIX + "/" + p.port + u.pathname + u.search); } catch {} }
   h.delete("set-cookie");
   // Cookies mit den Namen der App oder von Cloudflare Access darf der Dev-Server nicht setzen (Anmeldung überschreiben)
-  for (const c of res.headers.getSetCookie?.() ?? []) if (!/^\s*(__Host-|__Secure-)?(herdr_|CF_)/i.test(c)) h.append("set-cookie", c.replace(/;\s*domain=[^;]*/i, ""));
+  for (const c of res.headers.getSetCookie?.() ?? []) if (!/^\s*(__Host-|__Secure-)?(herdr_|CF_)/i.test(c)) h.append("set-cookie", c.replace(/;\s*domain=[^;]*/gi, ""));
   h.delete("service-worker-allowed");
   // Einbetten in der App erlauben (gleicher Origin)
   h.delete("x-frame-options");

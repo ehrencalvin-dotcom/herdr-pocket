@@ -7,7 +7,8 @@ import { join } from "path";
 import { createHmac, createHash, randomBytes, timingSafeEqual } from "crypto";
 import { LoginThrottle } from "./security.ts";
 
-export class AuthError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+// totp: bei Sperre (429), ob Passwort mit Code als Ausweg geht (die Anmeldeseite zeigt dann das Code-Feld)
+export class AuthError extends Error { constructor(public status: number, msg: string, public totp?: boolean) { super(msg); } }
 
 export type Passkey = { id: string; key: string; alg: number; name: string; created: number; used: number; count: number };
 type Store = { pass: string; totp?: { secret: string; last: number }; passkeys: Passkey[] };
@@ -107,7 +108,6 @@ async function verifySig(pk: Passkey, dataIn: Uint8Array, sigIn: Uint8Array): Pr
 
 // ---------- Konto ----------
 export class LocalAuth {
-  private challenges = new Map<string, number>();
   // Fehlversuche je Adresse (ein Angreifer sperrt den Besitzer nicht aus), dazu eine hohe globale Grenze
   private fails: LoginThrottle;
   private pendingTotp: { secret: string; at: number } | null = null;
@@ -150,32 +150,64 @@ export class LocalAuth {
     this.saveSessions(k && all[k] ? { [k]: all[k] } : {});
   }
 
-  // Gegen Durchprobieren: ab 20 Fehlversuchen einer Adresse in 15 Minuten ist für sie eine Viertelstunde Pause
+  // Gegen Durchprobieren: ab 10 Fehlversuchen einer Adresse (60 insgesamt) in 15 Minuten ist eine Viertelstunde Pause
   private failed(ip = "?") { this.fails.fail(ip); }
 
+  // TOTP-Code prüfen und sofort verbrauchen, ohne await dazwischen: zwei parallele Anfragen mit demselben Code
+  // bekommen so nicht beide eine Sitzung
+  private useCode(code: string): boolean {
+    const s = this.read();
+    if (!s?.totp) return false;
+    const k = totpMatch(s.totp.secret, String(code).replace(/\s/g, ""), this.now(), s.totp.last);
+    if (k < 0) return false;
+    s.totp.last = k; this.write(s);
+    return true;
+  }
+  private ticketOk(ticket: string): boolean {
+    const t = this.tickets.get(ticket);
+    return !!t && this.now() - t < CHALLENGE_MS;
+  }
+
   // Schritt 1: Passwort. Mit TOTP: ohne Code gibt es ein Ticket für Schritt 2, mit Code direkt die Sitzung.
-  // Bei aktiver Bremse geht nur noch Passwort und Code in einer Anfrage, nach fester Pause: beides zu erraten ist
-  // aussichtslos, und ein Angreifer kann den Besitzer so nicht mit Fehlversuchen aussperren
+  // Bei aktiver Bremse geht nur noch mit Code (zusammen mit Passwort oder dem Ticket aus Schritt 1), damit ein Angreifer
+  // den Besitzer nicht aussperren kann. Dann: ein Versuch nach dem anderen mit fester Pause, erst der Code (wird sofort
+  // verbraucht), dann das Passwort, und immer dieselbe Meldung. So verrät die Antwort nicht, ob das Passwort stimmte.
   blockedDelayMs = 2000;
+  private blockedQueue: Promise<unknown> = Promise.resolve();
+  private blockedWaiting = 0;
   async login(pw: string, code: string | undefined, ticket: string | undefined, ua: string, ip = "?"): Promise<{ token?: string; ticket?: string }> {
     const s = this.read(); if (!s) throw new AuthError(409, "Noch kein Passwort gesetzt");
     if (!this.fails.allowed(ip)) {
-      if (!s.totp || !code || ticket) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal (mit Passkey oder Passwort und Code aus der Authenticator-App geht es sofort)");
-      await new Promise(r => setTimeout(r, this.blockedDelayMs));
+      if (!s.totp) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal", false);
+      if (!code) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal (mit Passkey oder Passwort und Code aus der Authenticator-App geht es sofort)", true);
+      // Höchstens 10 warten: sonst füllt ein Angreifer die Schlange und der Besitzer wartet ewig (Passkey geht immer)
+      if (this.blockedWaiting >= 10) throw new AuthError(429, "Gerade viele Anmeldeversuche, bitte gleich noch einmal", true);
+      this.blockedWaiting++;
+      const run = this.blockedQueue.then(() => this.blockedLogin(pw, code, ticket, ua, ip)).finally(() => { this.blockedWaiting--; });
+      this.blockedQueue = run.catch(() => {});
+      return run;
     }
     let passed = false;
     if (ticket) {
-      const t = this.tickets.get(ticket);
-      passed = !!t && this.now() - t < CHALLENGE_MS;
+      passed = this.ticketOk(ticket);
       if (!passed) throw new AuthError(401, "Anmeldung abgelaufen, bitte Passwort noch einmal");
     } else passed = await Bun.password.verify(String(pw || ""), s.pass);
     if (!passed) { this.failed(ip); throw new AuthError(401, "Passwort stimmt nicht"); }
     if (s.totp) {
       if (!code) { const tk = b64u(randomBytes(24)); this.tickets.set(tk, this.now()); return { ticket: tk }; }
-      const k = totpMatch(s.totp.secret, String(code).replace(/\s/g, ""), this.now(), s.totp.last);
-      if (k < 0) { this.failed(ip); throw new AuthError(401, "Code stimmt nicht"); }
-      s.totp.last = k; this.write(s);
+      if (!this.useCode(code)) { this.failed(ip); throw new AuthError(401, "Code stimmt nicht"); }
     }
+    return this.finish(ticket, ua);
+  }
+  private async blockedLogin(pw: string, code: string, ticket: string | undefined, ua: string, ip: string): Promise<{ token?: string }> {
+    await new Promise(r => setTimeout(r, this.blockedDelayMs));
+    const wrong = () => { this.failed(ip); return new AuthError(401, "Passwort oder Code stimmt nicht"); };
+    if (!this.useCode(code)) throw wrong();
+    if (ticket) { if (!this.ticketOk(ticket)) throw wrong(); }
+    else if (!(await Bun.password.verify(String(pw || ""), this.read()!.pass))) throw wrong();
+    return this.finish(ticket, ua);
+  }
+  private finish(ticket: string | undefined, ua: string): { token: string } {
     if (ticket) this.tickets.delete(ticket);
     for (const [k, v] of this.tickets) if (this.now() - v > CHALLENGE_MS) this.tickets.delete(k);
     return { token: this.newSession(ua) };
@@ -227,20 +259,30 @@ export class LocalAuth {
   }
 
   // ---------- Passkeys ----------
+  // Zustandslos: Zeit und Zufall, signiert mit einem Schlüssel dieses Prozesses. Ohne Anmeldung abrufbar, also nichts
+  // dafür speichern: eine Flut kann so keine fremde Challenge verdrängen. Gemerkt werden nur verbrauchte (bis sie ablaufen).
+  private chKey = randomBytes(32);
+  private usedChallenges = new Map<string, number>();
+  private chMac(body: Uint8Array) { return createHmac("sha256", this.chKey).update(body).digest().subarray(0, 16); }
   challenge(): string {
-    const c = b64u(randomBytes(32)), t = this.now();
-    for (const [k, v] of this.challenges) if (t - v > CHALLENGE_MS) this.challenges.delete(k);
-    // Ohne Anmeldung abrufbar: höchstens 200 offene, die älteste fliegt
-    while (this.challenges.size >= 200) this.challenges.delete(this.challenges.keys().next().value!);
-    this.challenges.set(c, t);
-    return c;
+    const body = new Uint8Array(24);
+    new DataView(body.buffer).setFloat64(0, this.now());
+    body.set(randomBytes(16), 8);
+    const out = new Uint8Array(40); out.set(body); out.set(this.chMac(body), 24);
+    return b64u(out);
   }
-  openChallenges() { return this.challenges.size; }
+  // Offene Challenges liegen nicht mehr im Speicher (zustandslos); für Tests und Diagnose
+  openChallenges() { return 0; }
   private takeChallenge(json: Uint8Array): string {
-    let c = ""; try { c = JSON.parse(new TextDecoder().decode(json)).challenge; } catch {}
-    const t = this.challenges.get(c);
-    if (!t || this.now() - t > CHALLENGE_MS) throw new AuthError(400, "Passkey-Anfrage abgelaufen, bitte noch einmal");
-    this.challenges.delete(c);
+    let c = ""; try { c = String(JSON.parse(new TextDecoder().decode(json)).challenge || ""); } catch {}
+    const bad = () => new AuthError(400, "Passkey-Anfrage abgelaufen, bitte noch einmal");
+    let raw: Uint8Array; try { raw = unb64u(c); } catch { throw bad(); }
+    if (raw.length !== 40 || !timingSafeEqual(Buffer.from(raw.subarray(24)), Buffer.from(this.chMac(raw.subarray(0, 24))))) throw bad();
+    const t = new DataView(raw.buffer, raw.byteOffset, 8).getFloat64(0), now = this.now();
+    if (!(now - t >= 0 && now - t <= CHALLENGE_MS) || this.usedChallenges.has(c)) throw bad();
+    for (const [k, v] of this.usedChallenges) if (now - v > CHALLENGE_MS) this.usedChallenges.delete(k);
+    while (this.usedChallenges.size >= 50_000) this.usedChallenges.delete(this.usedChallenges.keys().next().value!);
+    this.usedChallenges.set(c, t);
     return c;
   }
   registerOptions() {

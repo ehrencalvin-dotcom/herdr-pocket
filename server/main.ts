@@ -366,7 +366,7 @@ async function loginRoute(req: Request, url: URL, ok: boolean, ip: string): Prom
     if (p === "/api/auth/passkey/options") return json({ challenge: LOCAL!.challenge(), rpId: LOCAL!.rpId, passkeys: LOCAL!.status().passkeys.length });
     if (p === "/api/auth/passkey/login") return withCookie(await LOCAL!.passkeyLogin(b, ua, ip));
     if (p === "/api/auth/logout") { LOCAL!.logout(req); return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json; charset=utf-8", "set-cookie": LOCAL!.clearCookie() } }); }
-  } catch (e) { if (e instanceof AuthError) return fail(e.status, e.message); throw e; }
+  } catch (e) { if (e instanceof AuthError) return e.totp === undefined ? fail(e.status, e.message) : json({ error: e.message, totp: e.totp }, e.status); throw e; }
   return null;
 }
 
