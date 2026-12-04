@@ -4988,11 +4988,14 @@ test("PR testen: Banner im Zustand PR-Test, Tipp öffnet den Bereich, Zurück fr
     const b = d.getElementById("prBanner") as any;
     expect(b.hidden).toBe(false);
     expect(b.textContent).toContain("Testversion: PR #26 KI-Standardmodelle");
-    (d.querySelector('[data-tab="list"], [data-tab="agents"]') as any)?.click();
+    (d.querySelector('.tabbar [data-tab="agents"]') as any)?.click();
     await tick(30);
+    expect(d.querySelector(".set")).toBeNull();
     b.click();
     await tick(50);
-    expect((d.querySelector('[data-tab="settings"]') as any).getAttribute("aria-selected") === "true" || !!d.getElementById("prWrap")).toBe(true);
+    expect(d.querySelector("#prWrap [data-pr-leave]")).not.toBeNull();
+    expect(d.getElementById("app")!.classList.contains("has-prbanner")).toBe(true);
+    expect(d.querySelector(".set")).not.toBeNull();
     calls.length = 0;
     (d.querySelector("[data-pr-leave]") as any).click();
     await tick(30);
@@ -5045,5 +5048,22 @@ test("Update fehlgeschlagen: Ausblenden schickt dismiss", async () => {
     await tick(50);
     expect(calls.some(c => c.p === "/api/update/failed/dismiss" && c.m === "POST")).toBe(true);
     expect(d.querySelector("#updGroup .updfail")).toBeNull();
+  });
+});
+
+test("PR testen: Banner reserviert Platz (Klasse am App-Element), Zurück auch ohne Berechtigung", async () => {
+  await withPr({ ...PRODUCTION }, { allowed: false }, async w => {
+    expect(w.document.getElementById("app")!.classList.contains("has-prbanner")).toBe(false);
+  });
+  await withPr({ state: "prtest", pr: { number: 26, title: "T", state: "open" }, available: false, blocker: null }, { allowed: false }, async w => {
+    const d = w.document;
+    expect(d.getElementById("app")!.classList.contains("has-prbanner")).toBe(true);
+    expect(d.querySelector("#prWrap [data-pr-row]")).toBeNull();
+    calls.length = 0;
+    (d.querySelector("[data-pr-leave]") as any).click();
+    await tick(30);
+    ([...d.querySelectorAll("#sheetHost [data-act]")][1] as any).click();
+    await tick(60);
+    expect(calls.find(c => c.p === "/api/prtest/leave")!.body).toEqual({ restore: false });
   });
 });

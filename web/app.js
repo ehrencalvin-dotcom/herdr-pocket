@@ -1739,21 +1739,21 @@
   let prt = null;
   const PR_CI = { ok: "Tests grün", pending: "Tests laufen", fail: "Tests rot", none: "keine Tests", unknown: "Testergebnis unbekannt" };
   function prSetHTML() {
-    if (!prt || !prt.allowed || (upd && upd.docker)) return "";
-    const u = upd || {}, busy = !!(u.busy || updApplying);
+    const u = upd || {};
+    if (u.docker) return "";
+    const allowed = !!(prt && prt.allowed);
     const active = u.state === "prtest" && u.pr ? u.pr.number : null;
-    const lock = u.lock || prt.lock;
+    // Zurück geht auch ohne Berechtigung, solange ein Marker da ist (Server prüft dann nicht gh)
+    const leave = active != null || (u.state === "unknown" && !!u.pr) || (u.state === "unknown" && allowed);
+    if (!allowed && !leave) return "";
+    const busy = !!(u.busy || updApplying);
+    const lock = u.lock || (prt && prt.lock);
     let h = '<div class="gh">PR testen</div><div class="group">';
-    if (lock) h += '<div class="row"><div class="lbl">' + esc(lock) + '</div></div>';
-    else if (prt.guard === false) h += '<div class="row"><div class="lbl">Der Wächter ist nicht eingerichtet. install-legacy.sh erneut ausführen.</div></div>';
-    if (active != null) {
-      const st = u.pr.state;
-      h += '<div class="row prrow active"><div class="lbl" data-noi18n>' + esc(T("Testversion: PR #{n} {title}", { n: active, title: u.pr.title || "" })) + '</div>' +
-        '<button type="button" class="btn" data-pr-leave' + (busy ? " disabled" : "") + '>Zurück zu Production</button></div>';
-    } else if (u.state === "unknown") {
-      h += '<div class="row prrow active"><div class="lbl">App-Ordner nicht auf Production</div><button type="button" class="btn" data-pr-leave' + (busy ? " disabled" : "") + '>Zurück zu Production</button></div>';
-    }
-    if (!lock) {
+    if (allowed && lock) h += '<div class="row"><div class="lbl">' + esc(lock) + '</div></div>';
+    else if (allowed && prt.guard === false) h += '<div class="row"><div class="lbl">Der Wächter ist nicht eingerichtet. install-legacy.sh erneut ausführen.</div></div>';
+    if (leave) h += '<div class="row prrow active"><div class="lbl" data-noi18n>' + esc(prBannerText()) + '</div>' +
+      '<button type="button" class="btn" data-pr-leave' + (busy ? " disabled" : "") + '>' + T("Zurück zu Production") + '</button></div>';
+    if (allowed && !lock) {
       const prs = prt.prs || [];
       if (!prs.length && active == null) h += '<div class="row"><div class="lbl">Keine offenen PRs</div></div>';
       for (const p of prs) {
@@ -1779,7 +1779,7 @@
   function paintPr() {
     const w = $("#prWrap"); if (w) w.innerHTML = prSetHTML();
     const b = $("#prBanner"), t = prBannerText();
-    if (b) { b.hidden = !t; $("#prBannerText").textContent = t; }
+    if (b) { b.hidden = !t; $("#prBannerText").textContent = t; app.classList.toggle("has-prbanner", !!t); }
   }
   function loadPr() { API.get("/api/prtest").then(v => { prt = v; paintPr(); }).catch(() => { prt = null; paintPr(); }); }
   function setUpd(v) {
