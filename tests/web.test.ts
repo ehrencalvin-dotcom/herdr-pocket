@@ -4040,3 +4040,32 @@ test("Später senden: langes Drücken am Senden-Knopf, nach dem Limit (nur Claud
     await w2.happyDOM.abort(); w2.close();
   } finally { st.usage = wasU; a2.queue = wasQ; }
 });
+
+test("Am Rechner weitermachen: Menüeintrag nur mit handoff, Befehl im Codeblock, Kopieren", async () => {
+  const a2 = STATE.agents[1] as any;
+  let w = await boot(), d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-agent-menu]") as any).click();
+  expect([...d.querySelectorAll("#sheetHost [data-act]")].some(x => x.textContent === "Am Rechner weitermachen")).toBe(false);
+  await w.happyDOM.abort(); w.close();
+  const cmd = "cd '/home/alex/src/idlegame' && claude --resume s2";
+  a2.handoff = cmd;
+  try {
+    let copied = "";
+    w = await boot(win => { Object.defineProperty(win.navigator, "clipboard", { value: { writeText: async (v: string) => { copied = v; } }, configurable: true }); }); d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector("[data-agent-menu]") as any).click();
+    ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Am Rechner weitermachen") as any).click();
+    await tick(20);
+    expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Am Rechner weitermachen");
+    const code = d.querySelector("#sheetHost pre[data-noi18n] code")!;
+    expect(code.textContent).toBe(cmd);
+    expect(d.querySelector("#sheetHost .hint")!.textContent).toBe("Vorher den Agent hier schlafen legen oder beenden, sonst arbeiten zwei Programme an derselben Sitzung.");
+    (d.querySelector("#sheetHost [data-handoff-copy]") as any).click();
+    await tick(20);
+    expect(copied).toBe(cmd);
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.handoff; }
+});

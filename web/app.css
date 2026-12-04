@@ -429,6 +429,7 @@ svg { display: block; }
 .tool .err { color: #d14343; font-weight: 600; flex: none; }
 .screenfeed { font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
 .newspace { display: none; }
+.codeblock.handoff { margin: 0; padding: 10px 12px; white-space: pre-wrap; word-break: break-all; font-family: var(--font-mono); font-size: 13px; background: var(--surface-2); border-radius: 10px; user-select: all; }
 .laterrow { display: flex; gap: 8px; align-items: center; }
 .laterrow input { flex: 1; min-width: 0; }
 .wtrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14.5px; }

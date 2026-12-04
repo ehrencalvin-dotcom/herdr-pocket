@@ -2771,6 +2771,15 @@
     catch (e) { clearTimeout(recWatch); rec = null; mark(false); toast("Diktieren ging nicht"); }
   }
 
+  // Am Rechner weitermachen: Befehl, der dieselbe Sitzung im Terminal fortsetzt (claude --resume, codex resume, opencode --session)
+  let handoffCmd = "";
+  function handoffSheet(a) {
+    handoffCmd = a.handoff || "";
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Am Rechner weitermachen"><div class="grab"></div><h2>Am Rechner weitermachen</h2>' +
+      '<pre class="codeblock handoff" data-noi18n><code>' + esc(handoffCmd) + '</code></pre>' +
+      '<div class="hint">Vorher den Agent hier schlafen legen oder beenden, sonst arbeiten zwei Programme an derselben Sitzung.</div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-handoff-copy style="flex:1">Kopieren</button><button type="button" class="btn" data-close-btn>Schließen</button></div></div></div>';
+  }
   // Tippen auf Code im Text (Befehle, Codes) kopiert ihn
   function copyText(v) {
     const ok = () => toast("Kopiert: " + (v.length > 30 ? v.slice(0, 30) + "…" : v));
@@ -2906,6 +2915,7 @@
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
         // Stumm: keine Push-Nachrichten für diesen Agent, er bleibt sonst wie er ist
         { l: a.muted ? "Mitteilungen an" : "Mitteilungen aus", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/mute", { muted: !a.muted }), a.muted ? "Mitteilungen wieder an" : "Keine Mitteilungen mehr von diesem Agent").then(refreshState).catch(() => {}) },
+        ...(a.handoff ? [{ l: "Am Rechner weitermachen", act: () => handoffSheet(a) }] : []),
         ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : canCfg(a) ? [{ l: "Modell, Effort", act: () => openCfg(a.id) }] : []),
         ...(RESUMABLE(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
         ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : " Modell und Effort bleiben."), [
@@ -3062,6 +3072,7 @@
     }
     if (t.hasAttribute("data-mic")) { dictate(t); return; }
     if (t.hasAttribute("data-send")) { if (laterFired) { laterFired = false; return; } send(); return; }
+    if (t.hasAttribute("data-handoff-copy")) { copyText(handoffCmd); return; }
     if (t.dataset.later) { laterPick(t.dataset.later); return; }
     if (t.hasAttribute("data-optimize")) { optimizeMsg(); return; }
     if (t.hasAttribute("data-optimize-undo")) {
