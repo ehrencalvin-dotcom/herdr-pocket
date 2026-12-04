@@ -381,6 +381,8 @@ fi
 PROJ_DIR=${PROJECTS/#\~/$HOME}
 mkdir -p "$PROJ_DIR" && ok "Projektordner $PROJ_DIR"
 ENV_LINES=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "HERDR_APP_PROJECTS=$PROJ_DIR" "PATH=$RUN_PATH")
+# Abweichender Zustandsordner: App und Wächter für PR-Tests müssen denselben Ordner sehen
+[ -n "${HERDR_APP_STATE:-}" ] && ENV_LINES+=("HERDR_APP_STATE=$STATE")
 case "$ACCESS:${LOGIN:-}" in
   lokal:*) ENV_LINES+=("HERDR_APP_DEV=1") ;;
   *:passwort)
@@ -744,7 +746,9 @@ if [ -z "$MIGRATE_FAILED" ]; then
   echo "WantedBy=default.target"
 } | write_if_changed "$UNIT_DIR/$UNIT" 644 && { systemctl --user daemon-reload; ok "$UNIT geschrieben"; } || ok "$UNIT unverändert"
 # Wächter für PR-Tests: ExecStartPre-Drop-in für die Unit und Timer, Skript außerhalb des App-Ordners
-if bash "$APP/bin/pr-guard-setup.sh" "$UNIT" "$STATE" "$(command -v bun)" >/dev/null 2>&1; then ok "Wächter für PR-Tests eingerichtet"
+# Läuft gerade ein PR-Test (Marker da), kommt $APP aus dem PR: der darf den Wächter nicht ersetzen
+if [ -f "$STATE/pr-test.json" ]; then warn "PR-Test läuft, Wächter für PR-Tests bleibt wie er ist. Nach der Rückkehr zu Production install-legacy.sh erneut ausführen."
+elif bash "$APP/bin/pr-guard-setup.sh" "$UNIT" "$STATE" "$(command -v bun)" >/dev/null 2>&1; then ok "Wächter für PR-Tests eingerichtet"
 else warn "Wächter für PR-Tests ließ sich nicht einrichten (PR testen bleibt gesperrt): bash $APP/bin/pr-guard-setup.sh $UNIT $STATE $(command -v bun)"; fi
 systemctl --user enable "$UNIT" >/dev/null 2>&1
 systemctl --user restart "$UNIT"

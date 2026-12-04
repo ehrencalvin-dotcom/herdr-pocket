@@ -26,7 +26,7 @@ printf '%s\n' 'Dez 04 10:00:01 host bun[1]: Fehler: "kaputt"' 'Dez 04 10:00:02 h
 S
 cat > "$T/bin/bun" <<S
 #!/bin/bash
-if [ "\${1:-}" = install ]; then echo "install \$* in \$PWD" >> "\$FAKE_LOG/bun.log"; exit 0; fi
+if [ "\${1:-}" = install ]; then echo "install \$* in \$PWD" >> "\$FAKE_LOG/bun.log"; exit "\${FAKE_BUN_INSTALL_RC:-0}"; fi
 exec "$REAL_BUN" "\$@"
 S
 chmod +x "$T/bin/systemctl" "$T/bin/journalctl" "$T/bin/bun"
@@ -94,6 +94,7 @@ check "pre 3: Grund 3 Startversuche" test "$(note reason)" = "3 Startversuche"
 check "pre 3: Nummer und Titel in der Rückfallnotiz" test "$(note number) $(note title)" = '26 Neue "Ansicht"'
 check "pre 3: Protokoll in der Rückfallnotiz" bash -c '[[ "$1" == *"Fehler: \"kaputt\""*"Main process exited"* ]]' _ "$(note log)"
 check "pre 3: Protokoll der Unit aus dem Marker" log_has journalctl.log "--user -u $UNITNAME -n 30"
+check "pre 3: codeReset true" test "$(note codeReset)" = true
 check "pre 3: Zeitpunkt in ms" test "$(note at)" -ge $(( $(now_ms) - 60000 ))
 check "pre: startet die Unit nicht selbst" not log_has systemctl.log "start"
 before=$(snap)
@@ -126,7 +127,39 @@ fresh; git -C "$APP" worktree add -q "$T/wt" main 2>/dev/null; marker false 2 "$
 "$GUARD" pre "$STATE" "$BUN" 2>/dev/null
 check "App-Ordner mit Worktree: HEAD unangetastet" head_is "$PRSHA"
 check "App-Ordner mit Worktree: Marker trotzdem weg, Notiz da" bash -c 'test ! -e "$1/pr-test.json" && test -f "$1/pr-rollback.json"' _ "$STATE"
+check "App-Ordner mit Worktree: codeReset false, im Grund erwähnt" test "$(note codeReset) $(note reason)" = "false 3 Startversuche (Code nicht zurückgesetzt)"
 git -C "$APP" worktree remove --force "$T/wt"
+
+# bun install scheitert: Rückfall der Daten trotzdem, Notiz sagt codeReset false
+fresh; marker false 2 "$(now_ms)"
+FAKE_BUN_INSTALL_RC=1 "$GUARD" pre "$STATE" "$BUN" 2>/dev/null
+check "bun install scheitert: Marker weg, Daten zurück" bash -c 'test ! -e "$1/pr-test.json" && test -f "$1/b"' _ "$STATE"
+check "bun install scheitert: codeReset false" test "$(note codeReset)" = false
+
+# Sicherung ohne uploads/ (zu groß): laufendes uploads/ kommt in den wiederhergestellten Stand
+fresh; mkdir -p "$STATE/uploads"; echo bild > "$STATE/uploads/u.png"; marker false 2 "$(now_ms)"
+"$GUARD" pre "$STATE" "$BUN" 2>/dev/null
+check "Sicherung ohne uploads: Rückfall" rolled_back
+check "Sicherung ohne uploads: uploads/ bleibt im Stand" test "$(cat "$STATE/uploads/u.png" 2>/dev/null)" = bild
+check "Sicherung ohne uploads: nicht in .pr-broken, kein Merkzeichen, kein .pr-restore" \
+  bash -c 'test ! -e "$1.pr-broken/uploads" && test -z "$(ls -A "$1" | grep pr-guard)" && test ! -e "$1.pr-restore"' _ "$STATE"
+# Sicherung mit uploads/: die gesicherten gelten, die laufenden landen in .pr-broken
+fresh; mkdir -p "$STATE/uploads" "$BACKUP/uploads"; echo neu > "$STATE/uploads/u.png"; echo alt > "$BACKUP/uploads/u.png"; marker false 2 "$(now_ms)"
+"$GUARD" pre "$STATE" "$BUN" 2>/dev/null
+check "Sicherung mit uploads: gesicherte zurück, laufende in .pr-broken" \
+  test "$(cat "$STATE/uploads/u.png") $(cat "$STATE.pr-broken/uploads/u.png")" = "alt neu"
+
+# Unterbrochener Rückfall zwischen den beiden mv: STATE_DIR fehlt, .pr-restore da
+fresh; marker false 2 "$(now_ms)"; mv "$STATE" "$STATE.pr-broken"; cp -a "$BACKUP" "$STATE.pr-restore"
+check "unterbrochen: pre Exit 0" "$GUARD" pre "$STATE" "$BUN" 2>/dev/null
+check "unterbrochen: Tausch zu Ende geführt, .pr-broken bleibt" \
+  bash -c 'test -f "$1/b" && test ! -e "$1.pr-restore" && test -f "$1.pr-broken/a" && test -f "$1.pr-broken/pr-test.json"' _ "$STATE"
+# Unterbrochen nach dem Mitnehmen von uploads/, vor dem Tausch: uploads/ zurück, .pr-restore weg
+fresh; cp -a "$BACKUP" "$STATE.pr-restore"; mkdir -p "$STATE.pr-restore/uploads"; echo bild > "$STATE.pr-restore/uploads/u.png"
+touch "$STATE.pr-restore/.pr-guard-live-uploads"
+"$GUARD" pre "$STATE" "$BUN" 2>/dev/null
+check "unterbrochen mit uploads: zurück im Stand, .pr-restore weg" \
+  bash -c 'test "$(cat "$1/uploads/u.png")" = bild && test ! -e "$1.pr-restore" && test -f "$1/a"' _ "$STATE"
 
 # ---------- tick ----------
 fresh; marker false 0 $(( $(now_ms) - 10000 ))
@@ -145,10 +178,31 @@ fresh; marker false 1 $(( $(now_ms) - 200000 ))
 check "tick vor 200 s: Rückfall" rolled_back
 check "tick vor 200 s: Grund keine Gesundmeldung" test "$(note reason)" = "keine Gesundmeldung nach 3 Minuten"
 check "tick: stop und start der Unit aus dem Marker, in dieser Reihenfolge" \
-  test "$(cat "$FAKE_LOG/systemctl.log")" = "$(printf '%s\n' "--user stop $UNITNAME" "--user start $UNITNAME")"
+  test "$(cat "$FAKE_LOG/systemctl.log")" = "$(printf '%s\n' "--user stop $UNITNAME" "--user reset-failed $UNITNAME" "--user start $UNITNAME")"
 before=$(snap); rm -f "$FAKE_LOG/systemctl.log"
 "$GUARD" tick "$STATE" "$BUN"
+check "tick: codeReset true" test "$(note codeReset)" = true
 check "tick nach Rückfall erneut: nichts geändert, kein systemctl" bash -c 'test "$1" = "$2" && test ! -e "$3"' _ "$(snap)" "$before" "$FAKE_LOG/systemctl.log"
+
+# Marker ohne switchedAt: tick wartet, statt sofort zurückzusetzen
+fresh; marker false 0 null
+before=$(snap)
+"$GUARD" tick "$STATE" "$BUN"
+check "tick ohne switchedAt: nichts geändert, kein systemctl" bash -c 'test "$1" = "$2" && test ! -e "$3"' _ "$(snap)" "$before" "$FAKE_LOG/systemctl.log"
+
+# Sperre belegt (pre mitten im Rückfall): tick gibt auf, statt parallel zu arbeiten
+if command -v flock >/dev/null; then
+  fresh; marker false 0 $(( $(now_ms) - 200000 ))
+  exec 8>>"$STATE.pr-guard.lock"; flock 8
+  before=$(snap)
+  PR_GUARD_LOCK_WAIT=1 "$GUARD" tick "$STATE" "$BUN" 2>/dev/null
+  check "tick bei belegter Sperre: nichts geändert, kein systemctl" bash -c 'test "$1" = "$2" && test ! -e "$3"' _ "$(snap)" "$before" "$FAKE_LOG/systemctl.log"
+  PR_GUARD_LOCK_WAIT=1 "$GUARD" pre "$STATE" "$BUN" 2>/dev/null
+  check "pre bei belegter Sperre: zählt nicht, Exit 0" test "$(attempts)" = 0
+  exec 8>&-
+  "$GUARD" tick "$STATE" "$BUN" 2>/dev/null
+  check "tick nach freigegebener Sperre: Rückfall" rolled_back
+fi
 
 # ---------- pr-guard-setup.sh ----------
 rm -rf "$FAKE_LOG"; mkdir -p "$FAKE_LOG"
