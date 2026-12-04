@@ -29,13 +29,13 @@
 herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr socket API on the same machine and serves a single-page app. Live updates go over a WebSocket.
 
 **Agents**
-- All agents across all herdr spaces, by status (waiting, working, done, ready) or grouped by project
+- All agents, by status (waiting, working, done, ready) or grouped by project
 - Sorted by the last real message, so the night's automatic restart does not reshuffle the list; new agents show up on top
 - "Done" turns into "ready" once you open the chat, and this is stored on the server, so it counts on every device
 - Pin agents to the top with the pin on each card or from the agent menu (stored on the server, works for sleeping agents too)
 - Idle agents go to sleep to save RAM (each Claude process holds about 300 MB): after a configurable time without a message (default 12 hours, or never) Claude is ended and the agent stays in the list as a dashed, greyed out card in its usual place. Tapping it resumes the session with `claude --resume` and the same model, effort and mode, in its old space. Pinned, working and waiting agents are never touched; you can also put an agent to sleep by hand from its menu
-- Start new agents: Claude Code, Codex or a local model via opencode, in an existing or new project and space; pick model and effort for Claude and for Codex (Codex models come from its own model list)
-- Change mode, model and effort per Claude session, model and effort per Codex session; end agents, close shells and spaces with undo
+- Start new agents: Claude Code, Codex or a local model via opencode, in an existing or new project (each project gets its own herdr space in the background); pick model and effort for Claude and for Codex (Codex models come from its own model list)
+- Change mode, model and effort per Claude session, model and effort per Codex session; end agents (with undo), close shells or stop a whole project
 
 **Approvals, questions and everything else that pops up in the terminal**
 - Allow or deny Claude Code permission prompts straight from the list

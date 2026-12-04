@@ -41,11 +41,13 @@ beforeAll(() => {
       const J = (d: any) => Response.json(d);
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname === "/api/update") return J(UPD);
+      if (u.pathname === "/api/app-icon") return J(req.method === "POST" ? { letter: body.letter, v: "neu1" } : { letter: ICON.letter, v: ICON.v });
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
       if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
         { engine: "codex", name: "Codex", hint: "", model: CODEX_MODELS.model, models: CODEX_MODELS.models.map(m => ({ id: m.slug, name: m.name, desc: m.desc, efforts: m.efforts, effort: m.effort })) },
         { engine: "opencode", name: "opencode", hint: "", model: "litellm/qwen", models: [{ id: "litellm/qwen", name: "Qwen lokal", desc: "litellm", efforts: [], effort: null }, { id: "ollama/llama", name: "Llama", desc: "ollama", efforts: [], effort: null }] }] });
       if (u.pathname === "/api/agents" && req.method === "POST") return J({ pane: "w1:p9" });
+      if (u.pathname === "/api/projects/close") return J({ closed: 2 });
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
@@ -153,6 +155,7 @@ const SEARCH = { truncated: false, sessions: [
   { sessionId: "s2", cwd: "/home/alex/src/idlegame", project: "idlegame", last: Date.now(), pane: "w1:p2", sleeping: false, hits: [{ role: "claude", at: 2, snippet: "Tunnel läuft" }] },
 ] };
 let withTip = false;
+let ICON = { letter: "W", v: "vorhanden" };
 let withAuth = false;
 let withPanel = false;
 let withSpinner = false;
@@ -1109,7 +1112,7 @@ test("Server schaltet den Browser ab: Tab wird verlassen", async () => {
   await w.happyDOM.abort(); w.close();
 });
 
-test("Desktop: Browser steht beschriftet neben Agents und Spaces und ist dort ausgewählt", async () => {
+test("Desktop: Browser steht beschriftet neben Agents und Projekten und ist dort ausgewählt", async () => {
   const w = await boot();
   const d = w.document;
   const seg = () => d.querySelector('#listSeg [data-tab="browser"]') as any;
@@ -2614,7 +2617,7 @@ test.skipIf(!process.env.I18N_SCAN)("Sammeln: deutsche Reste in der englischen O
   };
   const wait = (ms = 200) => new Promise(r => setTimeout(r, ms));
   try {
-    for (const view of ["agent", "settings", "jobs", "activity", "spaces"]) {
+    for (const view of ["agent", "settings", "jobs", "activity", "projects"]) {
       SEC.local = true;
       const w = await boot(); const d = w.document; await wait();
       if (view === "agent") (d.querySelector('[data-agent="w1:p1"]') as any).click();
@@ -2687,9 +2690,9 @@ test("Neuer Agent ohne Projekte: Namensfeld für das neue Projekt ist sofort sic
 test("Shell: Agent hier starten fragt nach der Art, Codex geht an /agent; nur ein Agent eingerichtet: direkt mit Namen", async () => {
   const w = await boot();
   const d = w.document;
-  // Shells stehen in der Ansicht Spaces, im Space selbst
-  (d.querySelector('#listSeg [data-tab="spaces"]') as any).click();
-  (d.querySelector('[data-space="w1"]') as any).click();
+  // Shells stehen in der Ansicht Projekte, im Projekt selbst
+  (d.querySelector('#listSeg [data-tab="projects"]') as any).click();
+  (d.querySelector('[data-project="/home/alex/src/ideen"]') as any).click();
   const b = d.querySelector('[data-agent-here="w1:p5"]') as any;
   expect(b.textContent).toBe("Agent hier starten");
   b.click();
@@ -2791,4 +2794,72 @@ test("Hintergrund-KI Codex: Verbessern startet mit Codex, jede andere KI wählba
     expect((d.getElementById("tPick") as any).querySelector("option[selected]").value.startsWith("codex|")).toBe(true);
     await w.happyDOM.abort(); w.close();
   } finally { st.ai = was; }
+});
+
+// Die App kennt nur Projekte und Agents; Spaces legt der Server im Hintergrund an (einer je Projekt)
+test("Projekte statt Spaces: Übersicht je Ordner, Projekt beenden, Start ohne Space-Auswahl, nirgends das Wort Space", async () => {
+  const w = await boot(); const d = w.document;
+  await new Promise(r => setTimeout(r, 100));
+  const noSpace = () => expect(d.body.textContent!.toLowerCase()).not.toMatch(/\bspaces?\b/);
+  expect(d.querySelector('[data-tab="spaces"]')).toBeNull();
+  (d.querySelector('#listSeg [data-tab="projects"]') as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  const names = [...d.querySelectorAll("[data-project] .nm")].map((x: any) => x.textContent).sort();
+  expect(names).toEqual(["ideen", "idlegame", "smarthome"]);
+  noSpace();
+  (d.querySelector('[data-project="/home/alex/src/smarthome"]') as any).click();
+  await new Promise(r => setTimeout(r, 30));
+  expect(d.querySelector("h2.space-h")!.textContent).toBe("smarthome");
+  expect(d.querySelector('[data-agent="w1:p1"]')).not.toBeNull();
+  expect(d.querySelector('[data-agent="w1:p2"]')).toBeNull();
+  noSpace();
+  // Projekt beenden: mit Rückfrage, dann an den Server
+  calls.length = 0;
+  (d.querySelector("[data-close-project]") as any).click();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toContain("smarthome");
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find((x: any) => x.textContent === "Projekt beenden") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.find(c => c.p === "/api/projects/close")?.body).toEqual({ dir: "/home/alex/src/smarthome" });
+  // Neuer Agent: keine Space-Auswahl, nichts zu Spaces an den Server
+  (d.querySelector("[data-new]") as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  expect(d.getElementById("nws")).toBeNull();
+  noSpace();
+  calls.length = 0;
+  (d.querySelector("[data-start]") as any).click();
+  await new Promise(r => setTimeout(r, 100));
+  const post = calls.find(c => c.m === "POST" && c.p === "/api/agents")!;
+  expect(post.body.ws).toBeUndefined();
+  expect(post.body.newSpace).toBeUndefined();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("App-Icons: die Seite zeichnet sie, wenn keine passenden gespeichert sind, und schickt sie dem Server", async () => {
+  // Gespeicherte Icons passen: nichts zeichnen, nichts schicken
+  let w = await boot();
+  await new Promise(r => setTimeout(r, 150));
+  expect(calls.some(c => c.p === "/api/app-icon" && c.m === "GET")).toBe(true);
+  expect(calls.some(c => c.p === "/api/app-icon" && c.m === "POST")).toBe(false);
+  await w.happyDOM.abort(); w.close();
+  // Keine passenden Icons: zeichnen (Canvas hier nachgebildet) und schicken
+  ICON = { letter: "M", v: "" };
+  try {
+    calls.length = 0;
+    w = await boot();
+    const drawn: any[] = [];
+    (w as any).HTMLCanvasElement.prototype.getContext = function () {
+      const c = this; return { fillRect() {}, fillText(t: string) { drawn.push({ t, size: c.width }); }, set fillStyle(_v: any) {}, set font(_v: any) {}, set textAlign(_v: any) {}, set textBaseline(_v: any) {} };
+    };
+    (w as any).HTMLCanvasElement.prototype.toDataURL = function () { return "data:image/png;base64,UE5H" + this.width; };
+    // Name speichern löst den Abgleich erneut aus
+    (w.document.querySelector('[data-tab="settings"]') as any).click();
+    await new Promise(r => setTimeout(r, 50));
+    (w.document.getElementById("sName") as any).value = "Meine Agents";
+    (w.document.querySelector("[data-name-save]") as any).click();
+    for (let i = 0; i < 50 && !calls.some(c => c.p === "/api/app-icon" && c.m === "POST"); i++) await new Promise(r => setTimeout(r, 20));
+    const post = calls.find(c => c.p === "/api/app-icon" && c.m === "POST");
+    expect(post?.body).toEqual({ letter: "M", png192: "UE5H192", png512: "UE5H512" });
+    expect(drawn).toEqual([{ t: "M", size: 192 }, { t: "M", size: 512 }]);
+    await w.happyDOM.abort(); w.close();
+  } finally { ICON = { letter: "W", v: "vorhanden" }; }
 });
