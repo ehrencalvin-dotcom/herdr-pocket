@@ -4371,6 +4371,13 @@ test("Englisch: neue Oberflächen (Worktree, Vorlagen, Systemzustand, Push-Detai
     expect(d.querySelector('[data-sw="detail"]')!.closest(".row")!.textContent).toContain("Show command and reply in the notification");
     expect(I.tr("Den Ordner idlegame-x gibt es schon")).toBe("The folder idlegame-x already exists");
     expect(I.tr("Datei ist nicht geändert: a/b.ts")).toBe("File is not changed: a/b.ts");
+    // Fehlermeldungen des Servers, auch zusammengesetzte
+    expect(I.tr("Der Code sieht nicht richtig aus")).toBe("The code does not look right");
+    expect(I.tr("Keine der gewählten Dateien ist geändert")).toBe("None of the selected files is changed");
+    expect(I.tr("Dieser Agent ist nicht eingerichtet")).toBe("This agent is not set up");
+    expect(I.tr("git status ging nicht: fatal: x")).toBe("git status failed: fatal: x");
+    expect(I.tr("Der Branch ist 3 Commits hinter origin/main. Erst den Agent zusammenführen lassen.")).toBe("The branch is 3 commits behind origin/main. Have the agent merge first.");
+    expect(I.tr("Wird noch von Aufträgen genutzt: Backup")).toBe("Still used by jobs: Backup");
     await w.happyDOM.abort(); w.close();
   } finally { LANG = "de"; }
 });
