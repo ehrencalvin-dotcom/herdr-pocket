@@ -3952,6 +3952,45 @@ test("Review: Kommentare bleiben bis zum Senden pro Agent erhalten; auf Englisch
   } finally { LANG = "de"; }
 });
 
+test("Agent-Menü: Verlauf als Markdown kopieren und teilen", async () => {
+  quickFeed = [{ t: "user", v: "Mach X" }, { t: "tool", k: "Bash", a: "ls -la\n  | grep `x`", s: "ok" }, { t: "text", v: "Erledigt **fett**" }, { t: "diff", f: "/home/alex/src/idlegame/a.ts", add: 1, del: 2, lines: ["@@ -1 +1 @@", "-a", "+b"] }, { t: "user", v: "Danke" }];
+  try {
+    let copied = "", shared: any = null;
+    const w = await boot(win => {
+      Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (v: string) => { copied = v; } } });
+      (win as any).navigator.share = async (o: any) => { shared = o; };
+    });
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    const item = (label: string) => [...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === label) as any;
+    (d.querySelector("[data-agent-menu]") as any).click();
+    item("Verlauf als Markdown kopieren").click();
+    await tick(60);
+    expect(copied.startsWith("# idlegame: Prio 1\n")).toBe(true);
+    expect(copied).toContain("- Agent: Claude (Sonnet 5.5)");
+    expect(copied).toContain("- Ordner: ~/src/idlegame");
+    expect(copied).toMatch(/- Datum: \S/);
+    expect(copied).toContain("## Du\n\nMach X\n\n## Claude\n\n- Werkzeug Bash: `` ls -la | grep `x` ``\n\nErledigt **fett**\n\n- Bearbeitet: a.ts (+1 −2)\n\n## Du\n\nDanke");
+    expect(d.getElementById("toast")!.textContent).toBe("Verlauf als Markdown kopiert");
+    (d.querySelector("[data-agent-menu]") as any).click();
+    item("Verlauf als Markdown teilen").click();
+    await tick(60);
+    expect(shared.title).toBe("idlegame: Prio 1");
+    expect(shared.text).toBe(copied.replace(/- Datum: .*/, shared.text.match(/- Datum: .*/)[0]));
+    await w.happyDOM.abort(); w.close();
+    // Ohne navigator.share kein Teilen im Menü
+    const w2 = await boot(win => { (win as any).navigator.share = undefined; });
+    (w2.document.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    (w2.document.querySelector("[data-agent-menu]") as any).click();
+    const labels = [...w2.document.querySelectorAll("#sheetHost button")].map((b: any) => b.textContent);
+    expect(labels).toContain("Verlauf als Markdown kopieren");
+    expect(labels).not.toContain("Verlauf als Markdown teilen");
+    await w2.happyDOM.abort(); w2.close();
+  } finally { quickFeed = null; }
+});
+
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
 function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
   const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];

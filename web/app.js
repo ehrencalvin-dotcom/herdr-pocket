@@ -945,6 +945,27 @@
     }
     return false;
   }
+  // Verlauf als Markdown (kopieren, teilen): Kopf mit Projekt, Agent und Datum, dann die Nachrichten im Wechsel,
+  // Werkzeuge, Befehle und Dateiänderungen knapp als Zeile
+  const chatTitle = a => a.project + (a.title && a.title !== a.project ? ": " + a.title : "");
+  async function chatMarkdown(a) {
+    if (!feeds[a.id]) await loadFeed(a.id);
+    const feed = (feeds[a.id] || {}).feed || [];
+    const code = v => { let s = String(v || "").replace(/\s+/g, " ").trim(); if (s.length > 200) s = s.slice(0, 199) + "…"; return s.includes("`") ? "`` " + s + " ``" : "`" + s + "`"; };
+    const who = kindName(a), model = a.model ? (isClaude(a) ? modelName(a.model) : engModelName(a.kind, a.model)) : "";
+    const out = ["# " + chatTitle(a), "", "- " + T("Agent") + ": " + who + (model ? " (" + model + ")" : ""), "- " + T("Ordner") + ": " + home(a.cwd), "- " + T("Datum") + ": " + new Date().toLocaleString(I18N.locale())];
+    let role = null;
+    const say = (r, text) => { if (r !== role) { out.push("", "## " + (r === "user" ? T("Du") : who)); role = r; } out.push("", text); };
+    for (const x of feed) {
+      if (x.t === "user") say("user", String(x.v || "").trim());
+      else if (x.t === "text") say("agent", String(x.v || "").trim());
+      else if (x.t === "tool") say("agent", "- " + T("Werkzeug") + " " + x.k + ": " + code(x.a));
+      else if (x.t === "bash") say("user", "- " + T("Befehl") + ": " + code(x.cmd));
+      else if (x.t === "diff") say("agent", "- " + T(/^@@ -0,0 /.test((x.lines || [])[0] || "") ? "Neu" : "Bearbeitet") + ": " + relPath(a, x.f) + " (+" + x.add + " −" + x.del + ")");
+      else if (x.t === "compact") say("agent", "- " + T("Verlauf zusammengefasst"));
+    }
+    return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+  }
   function gitPrompt(text, label) {
     const id = state.agent; if (!id) return;
     act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text }), label).then(() => { state.view = "chat"; renderMain(); loadFeed(id); }).catch(() => {});
@@ -2843,8 +2864,8 @@
       '<div class="btnrow"><button type="button" class="btn primary" data-handoff-copy style="flex:1">Kopieren</button><button type="button" class="btn" data-close-btn>Schließen</button></div></div></div>';
   }
   // Tippen auf Code im Text (Befehle, Codes) kopiert ihn
-  function copyText(v) {
-    const ok = () => toast("Kopiert: " + (v.length > 30 ? v.slice(0, 30) + "…" : v));
+  function copyText(v, okText) {
+    const ok = () => toast(okText || "Kopiert: " + (v.length > 30 ? v.slice(0, 30) + "…" : v));
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(ok, () => toast("Kopieren ging nicht"));
     else { const ta = document.createElement("textarea"); ta.value = v; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); ok(); } catch (_) { toast("Kopieren ging nicht"); } ta.remove(); }
   }
@@ -2983,6 +3004,8 @@
     if (t.hasAttribute("data-agent-menu")) {
       const a = byId(state.agent); if (!a) return;
       confirmSheet(a.project, a.title, [
+        { l: "Verlauf als Markdown kopieren", act: () => chatMarkdown(a).then(md => copyText(md, "Verlauf als Markdown kopiert")) },
+        ...(navigator.share ? [{ l: "Verlauf als Markdown teilen", act: () => chatMarkdown(a).then(md => navigator.share({ title: chatTitle(a), text: md })).catch(e => { if (e && e.name !== "AbortError") toast("Teilen ging nicht"); }) }] : []),
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
         // Stumm: keine Push-Nachrichten für diesen Agent, er bleibt sonst wie er ist
         { l: a.muted ? "Mitteilungen an" : "Mitteilungen aus", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/mute", { muted: !a.muted }), a.muted ? "Mitteilungen wieder an" : "Keine Mitteilungen mehr von diesem Agent").then(refreshState).catch(() => {}) },
