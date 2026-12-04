@@ -13,19 +13,33 @@ export type Engine = "claude" | "codex" | "opencode" | "openai";
 export type ModelOpt = { id: string; name: string; desc: string; efforts: string[]; effort: string | null };
 export type Catalog = { engine: Engine; name: string; models: ModelOpt[]; model: string | null; hint: string };
 export type Pick = { model?: string; effort?: string };
-export type GlobalModel = { engine: Engine; model: string };
+export type GlobalModel = { engine: Engine; model: string; effort?: string };
 export type ModelArea = "agent" | "optimize" | "job" | "talk";
 export type ModelDefaults = Partial<Record<"global" | ModelArea, GlobalModel>>;
 
+// Eingebaute letzte Stufe, wenn weder Bereich noch "Allgemein" etwas für Claude vorgeben:
+// Aufträge und Gespräche liefen schon immer auf dem schnelleren Sonnet (Aufträge mit mittlerem Effort).
+export const BUILTIN_DEFAULTS: Partial<Record<ModelArea, GlobalModel>> = {
+  job: { engine: "claude", model: "sonnet", effort: "medium" },
+  talk: { engine: "claude", model: "sonnet" },
+};
+
 // Explizite Ausnahmen bleiben erhalten; ein gemeinsamer Standard spart wiederholte Einstellungen.
+// Der Standard wird zur Vorgabe des Katalogs (Modell und, falls angegeben und gültig, Effort).
 export function withGlobalModel(cat: Catalog, global?: GlobalModel | null): Catalog {
-  return global?.engine === cat.engine && cat.models.some(m => m.id === global.model)
-    ? { ...cat, model: global.model } : cat;
+  if (global?.engine !== cat.engine || !cat.models.some(m => m.id === global.model)) return cat;
+  const eff = global.effort;
+  return { ...cat, model: global.model, models: eff ? cat.models.map(m => m.id === global.model && m.efforts.includes(eff) ? { ...m, effort: eff } : m) : cat.models };
 }
 
-export function defaultForArea(list: Catalog[], defaults: ModelDefaults | undefined, area: ModelArea): GlobalModel | undefined {
-  for (const candidate of [defaults?.[area], defaults?.global]) {
-    if (candidate && catalogOf(list, candidate.engine)?.models.some(m => m.id === candidate.model)) return candidate;
+// Vorgabe eines Bereichs: erst der Bereich, dann "Allgemein". Nur Modelle, die der Katalog noch kennt.
+// engine: nur Vorgaben dieser KI (für das Modell einer schon feststehenden KI; dann gilt zuletzt BUILTIN_DEFAULTS).
+// engines: nur Vorgaben, deren KI hier überhaupt in Frage kommt (für die Wahl der KI).
+export function defaultForArea(list: Catalog[], defaults: ModelDefaults | undefined, area: ModelArea, opts: { engine?: string; engines?: string[] } = {}): GlobalModel | undefined {
+  const cands = [defaults?.[area], defaults?.global, opts.engine ? BUILTIN_DEFAULTS[area] : undefined];
+  for (const c of cands) {
+    if (!c || (opts.engine && c.engine !== opts.engine) || (opts.engines && !opts.engines.includes(c.engine))) continue;
+    if (catalogOf(list, c.engine)?.models.some(m => m.id === c.model)) return c;
   }
   return undefined;
 }

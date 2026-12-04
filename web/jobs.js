@@ -10,7 +10,7 @@
   // Agents, die Aufträge ausführen können (wie JOB_ENGINES im Server), soweit eingerichtet
   const ENGINES = ["claude", "codex", "opencode"];
   const engines = () => ENGINES.filter(k => (F().kinds || ["claude"]).includes(k));
-  const defEngine = () => { const p = U().areaPick("job")?.engine || U().aiProv(); return engines().includes(p) ? p : engines()[0] || "claude"; };
+  const defEngine = () => { const p = U().areaPick("job", { engines: engines() })?.engine || U().aiProv(); return engines().includes(p) ? p : engines()[0] || "claude"; };
   const engName = k => (U().KIND_CHIP || {})[k] || k;
 
   function load() {
@@ -39,7 +39,7 @@
     return '<div class="jcard' + (j.enabled ? "" : " off") + '">' +
       '<div class="jtop"><div class="jname"><b data-noi18n>' + esc(j.name) + '</b><small>' + esc(I18N.tr(j.when)) + '<span data-noi18n>' + esc(j.enabled && j.next ? " · " + I18N.t("nächster Lauf {wann}", { wann: when(j.next) }) : j.enabled ? "" : " · " + I18N.t("pausiert")) + '</span></small></div>' +
         '<button type="button" class="switch" role="switch" aria-checked="' + !!j.enabled + '" data-job-toggle="' + esc(j.id) + '" title="' + (j.enabled ? "Pausieren" : "Aktivieren") + '"></button></div>' +
-      '<div class="jmeta"><span data-noi18n>' + esc(home(j.cwd)) + '</span> · ' + esc(engName(j.engine || "claude")) + ' · <span data-noi18n>' + esc(U().engModelName(j.engine || "claude", j.model)) + '</span>' + (j.effort ? ' · ' + esc(j.effort) : "") + (to ? ' · <span data-noi18n>' + esc(to) + '</span>' : "") + '</div>' +
+      '<div class="jmeta"><span data-noi18n>' + esc(home(j.cwd)) + '</span> · ' + esc(engName(j.engine || "claude")) + ' · ' + (j.model ? '<span data-noi18n>' + esc(U().engModelName(j.engine || "claude", j.model)) + '</span>' : '<span>Standardmodell</span>') + (j.effort ? ' · ' + esc(j.effort) : "") + (to ? ' · <span data-noi18n>' + esc(to) + '</span>' : "") + '</div>' +
       '<div class="jprompt" data-noi18n>' + esc(j.prompt.length > 160 ? j.prompt.slice(0, 160) + " …" : j.prompt) + '</div>' +
       '<div class="jfoot">' + state + '</div>' +
       (last && last.text && !j.running ? '<button type="button" class="jlast" data-job-runs="' + esc(j.id) + '" data-noi18n>' + esc((last.silent ? I18N.t("Nichts zugestellt:") + " " : "") + last.text.replace(/\s+/g, " ").slice(0, 200)) + '</button>' : "") +
@@ -176,7 +176,7 @@
   function save() {
     if (!ed || ed.saving) return;
     readForm();
-    const e = ed, p = e.model ? U().normPick(e.engine, e) : {}, body = { name: e.name, cwd: e.cwd, prompt: e.prompt, engine: e.engine, model: p.model || "", effort: p.effort || "", telegram: e.telegram, tgChat: e.tgChat || "", email: e.email, enabled: e.enabled, cron: cronOf(e) };
+    const e = ed, p = U().pickOf(e.engine, e), body = { name: e.name, cwd: e.cwd, prompt: e.prompt, engine: e.engine, model: p.model || "", effort: p.effort || "", telegram: e.telegram, tgChat: e.tgChat || "", email: e.email, enabled: e.enabled, cron: cronOf(e) };
     const req = e.id ? U().API.put("/api/jobs/" + encodeURIComponent(e.id), body) : U().API.post("/api/jobs", body);
     // Doppeltipp legt keinen zweiten Auftrag an
     e.saving = true; paintEditor();
@@ -212,7 +212,7 @@
     if (d.jkind) { readForm(); ed.kind = d.jkind; paintEditor(); return true; }
     if (d.jday) { readForm(); const n = Number(d.jday); ed.days = ed.days.includes(n) ? ed.days.filter(x => x !== n) : [...ed.days, n]; paintEditor(); return true; }
     if (d.jengine) { readForm(); if (ed.engine !== d.jengine) Object.assign(ed, { engine: d.jengine, model: "", effort: "" }); paintEditor(); return true; }
-    if (d.pick === "job") { readForm(); if (d.k === "model" && !d.val) Object.assign(ed, { model: "", effort: "" }); else Object.assign(ed, U().normPick(ed.engine, Object.assign({ model: ed.model, effort: ed.effort }, { [d.k]: d.val }))); paintEditor(); return true; }
+    if (d.pick === "job") { readForm(); if (d.k === "model" && !d.val) Object.assign(ed, { model: "", effort: "" }); else if (d.k === "effort" && !ed.model) ed.effort = d.val; else Object.assign(ed, U().normPick(ed.engine, Object.assign({ model: ed.model, effort: ed.effort }, { [d.k]: d.val }))); paintEditor(); return true; }
     if (t.hasAttribute("data-jtg")) { readForm(); ed.telegram = !ed.telegram; paintEditor(); return true; }
     if (t.hasAttribute("data-jsave")) { save(); return true; }
     if (t.hasAttribute("data-jopt")) { optimize(); return true; }

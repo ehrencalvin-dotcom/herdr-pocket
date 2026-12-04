@@ -234,7 +234,14 @@ actions.beforeClaude = () => { prepareClaude(homedir(), PROJECTS_ROOT); };
 // Abo-Verbrauch je Agent-Art (Senden nach dem Zurücksetzen, Warnung bei 80 und 95 Prozent)
 const USAGE_SRC = { claude: () => usageView(readJson("usage.json", null)), codex: () => (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 const modelCatalogs = () => catalogs({ kinds: FEATURES.kinds || [], home: homedir(), localModel: FEATURES.localModel, apiModel: aiSettings.baseUrl ? aiSettings.model : "" });
-const areaDefault = (area: ModelArea) => defaultForArea(modelCatalogs(), settings.modelDefaults, area);
+const areaDefault = (area: ModelArea, opts: { engine?: string; engines?: string[] } = {}) => defaultForArea(modelCatalogs(), settings.modelDefaults, area, opts);
+// Modell und Effort beim Start eines Agents (neuer Agent und "hier starten"): Ausdrückliches, sonst Vorgabe "Agenten"/"Allgemein"
+// dieser KI, für Claude zuletzt Opus mit hohem Effort
+const agentPick = (kind: string, model?: string, effort?: string) => {
+  if (!model) { const d = areaDefault("agent", { engine: kind }); if (d) { model = d.model; effort = effort || d.effort; } }
+  if (kind === "claude") { model = model || "opus"; effort = effort || "high"; }
+  return { model, effort };
+};
 actions.catalogs = modelCatalogs;
 
 // Aufräumen: angehängte Dateien und Bilder nach einer Frist (Vorgabe 30 Tage, 0 = nie), stündlich geprüft
@@ -289,13 +296,14 @@ jobs.check = (engine, model, effort) => {
   if (!jobEngines().includes(engine)) return "Dieser Agent ist hier nicht eingerichtet";
   const cat = catalogOf(modelCatalogs(), engine);
   if (!cat) return "Unbekannter Agent";
-  const r = pick(cat, { model, effort }, true);
+  // Ohne Modell wird der Effort an dem Modell geprüft, das dann läuft (Vorgabe für Aufträge)
+  const r = pick(model ? cat : withGlobalModel(cat, areaDefault("job", { engine: cat.engine })), { model, effort }, true);
   return typeof r === "string" ? r : { model: model ? r.model || "" : "", effort: effort ? r.effort || "" : "" };
 };
-jobs.defaultEngine = () => { const p = areaDefault("job")?.engine || aiProvider(); return p && jobEngines().includes(p) ? p : jobEngines()[0] || "claude"; };
+jobs.defaultEngine = () => { const p = areaDefault("job", { engines: jobEngines() })?.engine || aiProvider(); return p && jobEngines().includes(p) ? p : jobEngines()[0] || "claude"; };
 jobs.resolveModel = j => {
   const cat = catalogOf(modelCatalogs(), j.engine || "claude");
-  const r = cat && pick(withGlobalModel(cat, areaDefault("job")), { model: j.model || undefined, effort: j.effort || undefined }, false);
+  const r = cat && pick(withGlobalModel(cat, areaDefault("job", { engine: cat.engine })), { model: j.model || undefined, effort: j.effort || undefined }, false);
   return r && typeof r !== "string" ? { ...j, model: r.model || "", effort: r.effort || "" } : j;
 };
 jobs.runner = (j, prompt, timeoutMs) => {
@@ -303,7 +311,7 @@ jobs.runner = (j, prompt, timeoutMs) => {
   const sp: Spawn = (cmd, cwd, t) => jobSpawn(cmd, cwd, t, env);
   // Modell inzwischen nicht mehr in der Liste (z. B. von Codex abgekündigt): Vorgabe statt Fehlschlag
   const cat = catalogOf(modelCatalogs(), j.engine);
-  const r = cat ? pick(withGlobalModel(cat, areaDefault("job")), { model: j.model || undefined, effort: j.effort || undefined }, false) : { model: j.model || undefined, effort: j.effort || undefined };
+  const r = cat ? pick(withGlobalModel(cat, areaDefault("job", { engine: cat.engine })), { model: j.model || undefined, effort: j.effort || undefined }, false) : { model: j.model || undefined, effort: j.effort || undefined };
   const mo = typeof r === "string" ? {} : r;
   if (j.engine === "codex") return runCodexJob(sp, prompt, j.cwd, timeoutMs, mo);
   if (j.engine === "opencode") return runOpencodeJob(sp, prompt, j.cwd, timeoutMs, mo.model);
@@ -316,7 +324,7 @@ function aiModel(want: unknown, strict: boolean, engine?: string | null, area: M
   const p = engine || aiProvider(); if (!p) return "Kein KI-Anbieter eingerichtet";
   const cat = catalogOf(modelCatalogs(), p);
   if (!cat) return {};
-  return pick(withGlobalModel(cat, areaDefault(area)), { model: want ? String(want) : undefined }, strict);
+  return pick(withGlobalModel(cat, areaDefault(area, { engine: cat.engine })), { model: want ? String(want) : undefined }, strict);
 }
 const aiView = () => { const p = aiProvider(); return { ...aiSettings, hasKey: !!aiKey(STATE_DIR), effective: p, jobs: canRunJobs(FEATURES.kinds || []) }; };
 function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
@@ -852,8 +860,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const kind = r[2] === "claude" ? "claude" : String(b.agent || "");
     if (!(FEATURES.kinds || []).includes(kind)) return fail(400, "Dieser Agent ist nicht eingerichtet");
-    const def = areaDefault("agent");
-    await actions.agentHere(r[1], kind, { mode: b.mode, model: b.model || (def?.engine === kind ? def.model : undefined), effort: b.effort }); return json({ ok: true });
+    await actions.agentHere(r[1], kind, { mode: b.mode, ...agentPick(kind, b.model ? String(b.model) : undefined, b.effort ? String(b.effort) : undefined) }); return json({ ok: true });
   }
   if (req.method === "DELETE" && (r = m(/^\/api\/panes\/([^/]+)$/))) { await actions.closePane(r[1]); return json({ ok: true }); }
   if (req.method === "DELETE" && (r = m(/^\/api\/spaces\/([^/]+)$/))) { await actions.closeSpace(r[1]); return json({ ok: true }); }
@@ -956,6 +963,7 @@ async function route(req: Request, url: URL): Promise<Response> {
       const b = await body();
       // Gesprächsmodelle gegen den Katalog der jeweiligen KI prüfen
       for (const [e, v] of Object.entries(b.talkModels && typeof b.talkModels === "object" ? b.talkModels : {})) {
+        if (!v) continue;   // Leeren geht immer, auch für eine KI, die nicht mehr eingerichtet ist
         const cat = catalogOf(modelCatalogs(), e);
         if (!cat) return fail(400, "Diese KI ist hier nicht eingerichtet");
         if (v) { const r = pick(cat, { model: String(v) }, true); if (typeof r === "string") return fail(400, r); }
@@ -1267,10 +1275,7 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (b.codexModel || b.codexEffort) { model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined; }
       else if (model && CLAUDE_MODELS.some(x => x.id === model) && !catalogOf(modelCatalogs(), agent)?.models.some(x => x.id === model)) { model = undefined; effort = undefined; }
     }
-    const def = areaDefault("agent");
-    if (!model && def?.engine === agent) model = def.model;
-    if (agent === "claude" && !model) model = "opus";
-    if (agent === "claude" && !effort) effort = "high";
+    ({ model, effort } = agentPick(agent, model, effort));
     let pane;
     try { pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent }); }
     catch (e) { if (wt) await dropWorktree(exec, repoDir, wt).catch(() => {}); throw e; }
@@ -1442,14 +1447,22 @@ async function route(req: Request, url: URL): Promise<Response> {
     let modelDefaults = settings.modelDefaults;
     if (b.modelDefaults !== undefined) {
       if (!b.modelDefaults || typeof b.modelDefaults !== "object" || Array.isArray(b.modelDefaults)) return fail(400, "Modellvorgaben sind ungültig");
-      modelDefaults = {};
+      // Geprüft wird nur, was sich ändert: eine früher gültige Vorgabe, deren Modell inzwischen fehlt
+      // (Codex entfernt, API-Modell gewechselt), darf das Speichern anderer Einstellungen nicht blockieren.
+      // Sie bleibt stehen und wird beim Auflösen übersprungen (defaultForArea).
+      const prev: any = settings.modelDefaults || {}, next: any = {};
+      const allowed: Record<string, string[] | null> = { global: null, optimize: null, talk: null, agent: FEATURES.kinds || [], job: jobEngines() };
       for (const [area, value] of Object.entries(b.modelDefaults)) {
-        if (!["global", "agent", "optimize", "job", "talk"].includes(area)) return fail(400, "Unbekannter Modellbereich");
+        if (!(area in allowed)) return fail(400, "Unbekannter Modellbereich");
         if (value === null) continue;
-        const v = value as any, cat = typeof v?.engine === "string" ? catalogOf(modelCatalogs(), v.engine) : null;
+        const v = value as any, old = prev[area];
+        if (old && v?.engine === old.engine && v?.model === old.model) { next[area] = old; continue; }
+        const cat = typeof v?.engine === "string" ? catalogOf(modelCatalogs(), v.engine) : null;
         if (!cat || typeof v.model !== "string" || !cat.models.some(m => m.id === v.model)) return fail(400, "Unbekanntes Modell");
-        (modelDefaults as any)[area] = { engine: cat.engine, model: v.model };
+        if (allowed[area] && !allowed[area]!.includes(cat.engine)) return fail(400, "Diese KI kann das hier nicht");
+        next[area] = { engine: cat.engine, model: v.model };
       }
+      modelDefaults = next;
     }
     settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust, modelDefaults, updateChannel: b.updateChannel === "dev" || b.updateChannel === "release" ? b.updateChannel : settings.updateChannel };
 

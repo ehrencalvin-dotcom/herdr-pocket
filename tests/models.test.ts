@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { catalogs, catalogOf, pick, engineArgs, opencodeCatalog, codexCatalog, openaiCatalog, claudeCatalog, defaultForArea, withGlobalModel } from "../server/models.ts";
+import { catalogs, catalogOf, pick, engineArgs, opencodeCatalog, codexCatalog, openaiCatalog, claudeCatalog, defaultForArea, withGlobalModel, BUILTIN_DEFAULTS } from "../server/models.ts";
 
 function home() {
   const h = mkdtempSync(join(tmpdir(), "models-"));
@@ -74,4 +74,23 @@ test("Bereichsvorgabe vor allgemeiner Vorgabe, explizite Modellwahl vor beiden",
   expect(pick(cat, {}, true)).toEqual({ model: "gpt-6.2-sol", effort: "high" });
   expect(pick(cat, { model: "gpt-6-luna" }, true)).toEqual({ model: "gpt-6-luna", effort: "medium" });
   expect(defaultForArea(cats, { ...defaults, agent: { engine: "codex", model: "retired" } }, "agent")).toEqual(defaults.global);
+});
+
+test("Vorgabe passend zur KI: fremde Bereichsvorgabe verdeckt nicht den allgemeinen Standard, eingebaut zuletzt", () => {
+  const { h, cx } = home();
+  const cats = catalogs({ kinds: ["claude", "codex"], home: h, codexDir: cx });
+  const defaults = { global: { engine: "claude" as const, model: "haiku" }, job: { engine: "codex" as const, model: "gpt-6-luna" } };
+  // Modell einer feststehenden KI: nur Vorgaben dieser KI
+  expect(defaultForArea(cats, defaults, "job", { engine: "claude" })).toEqual(defaults.global);
+  expect(defaultForArea(cats, defaults, "job", { engine: "codex" })).toEqual(defaults.job);
+  // Ohne passende Vorgabe: eingebaut Sonnet für Aufträge und Gespräche, aber nur bei feststehender KI
+  expect(defaultForArea(cats, {}, "job", { engine: "claude" })).toEqual(BUILTIN_DEFAULTS.job);
+  expect(defaultForArea(cats, {}, "talk", { engine: "claude" })).toEqual(BUILTIN_DEFAULTS.talk);
+  expect(defaultForArea(cats, {}, "job")).toBeUndefined();
+  expect(defaultForArea(cats, {}, "agent", { engine: "claude" })).toBeUndefined();
+  // Wahl der KI: nur KIs, die in Frage kommen
+  expect(defaultForArea(cats, { global: { engine: "claude", model: "opus" }, job: { engine: "codex", model: "gpt-6-luna" } }, "job", { engines: ["claude"] })).toEqual({ engine: "claude", model: "opus" });
+  // Eingebauter Effort wird Vorgabe des Modells
+  expect(pick(withGlobalModel(catalogOf(cats, "claude")!, BUILTIN_DEFAULTS.job), {}, false)).toEqual({ model: "sonnet", effort: "medium" });
+  expect(pick(withGlobalModel(catalogOf(cats, "claude")!, BUILTIN_DEFAULTS.job), { effort: "high" }, false)).toEqual({ model: "sonnet", effort: "high" });
 });

@@ -2835,12 +2835,14 @@ test("Auftrag mit Codex oder opencode: Agent wählbar, Modelle und Effort aus de
   const P = '[data-pick="job"][data-eng="codex"]';
   expect([...d.querySelectorAll(P + '[data-k="model"]')].map((b: any) => b.dataset.val)).toEqual(["", "gpt-6.2-sol", "gpt-6-luna"]);
   expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("");
+  // Effort bei "Standardmodell": das Modell bleibt offen (Vorgabe beim Lauf), nur der Effort wird festgelegt
   (d.querySelector(P + '[data-k="effort"][data-val="high"]') as any).click();
+  expect(d.querySelector(P + '[data-k="model"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("");
   expect((d.getElementById("jName") as any).value).toBe("Codex-Lauf");
   calls.length = 0;
   (d.querySelector("[data-jsave]") as any).click();
   await new Promise(r => setTimeout(r, 40));
-  expect(calls.find(c => c.m === "POST" && c.p === "/api/jobs")!.body).toMatchObject({ name: "Codex-Lauf", engine: "codex", model: "gpt-6-luna", effort: "high" });
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/jobs")!.body).toMatchObject({ name: "Codex-Lauf", engine: "codex", model: "", effort: "high" });
   // opencode: Modelle des Anbieters, kein Effort
   (d.querySelector("[data-job-new]") as any).click();
   await new Promise(r => setTimeout(r, 80));

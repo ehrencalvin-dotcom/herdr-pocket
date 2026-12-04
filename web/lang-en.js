@@ -2,7 +2,8 @@
 window.I18N_EN = {
 "Modellvorgaben sind ungültig": "Model defaults are invalid",
 "Unbekannter Modellbereich": "Unknown model area",
-  
+"Diese KI kann das hier nicht": "This AI cannot do that here",
+
 "Releases gibt es nur mit GitHub als origin": "Releases only exist with GitHub as origin",
 "Das Image für diesen Release fehlt noch, das Update geht erst, wenn es gebaut ist": "The image for this release is not ready yet, the update works once it is built",
 "Neue Version verfügbar": "New version available",

@@ -193,6 +193,9 @@
   draft.eng = Object.assign({}, draft.eng);
   if (draft.cxModel && !draft.eng.codex) draft.eng.codex = { model: draft.cxModel, effort: draft.cxEffort };
   delete draft.cxModel; delete draft.cxEffort;
+  // Einmalig: Früher stand im Entwurf immer ein Modell (Claude "opus", andere KIs ihre Vorgabe), auch ohne bewusste Wahl.
+  // Damit "Standardmodell" (Einstellungen, KI-Standardmodelle) greift, diese Vorbelegung einmal leeren; danach bleibt jede Wahl.
+  if (draft.v !== 2) { if (draft.model === "opus") draft.model = ""; draft.eng = {}; draft.v = 2; store.set("newDraft", draft); }
 
   // ---------- Modellkatalog (eine Quelle für jede Modellwahl: neuer Agent, laufender Agent, Shell, Auftrag, Verbessern, Gespräch) ----------
   // Vom Server (/api/models, models.ts): je KI Modelle mit Effort-Stufen und Vorgabe. null = noch nicht geladen.
@@ -204,11 +207,19 @@
       .then(() => { mcLoading = null; mcHooks.forEach(f => { try { f(); } catch (_) {} }); return MC; }));
   }
   const catOf = e => (MC && MC.engines.find(c => c.engine === e)) || null;
-  function areaPick(area) {
-    const d = settings.modelDefaults || {};
-    for (const p of [d[area], d.global]) if (p && catOf(p.engine)?.models.some(m => m.id === p.model)) return p;
+  // Vorgabe eines Bereichs wie defaultForArea() im Server: erst der Bereich, dann "Allgemein".
+  // engine: nur Vorgaben dieser KI; engines: nur Vorgaben, deren KI hier in Frage kommt.
+  function areaPick(area, opts) {
+    const d = settings.modelDefaults || {}, o = opts || {};
+    for (const p of [d[area], d.global]) {
+      if (!p || (o.engine && p.engine !== o.engine) || (o.engines && !o.engines.includes(p.engine))) continue;
+      if (catOf(p.engine)?.models.some(m => m.id === p.model)) return p;
+    }
     return null;
   }
+  // Was beim Start bzw. Speichern mitgeht: mit Modell die geprüfte Wahl, mit "Standardmodell" nur ein ausdrücklicher Effort
+  // (das Modell bestimmt der Server beim Start bzw. bei jedem Lauf aus den Vorgaben)
+  function pickOf(e, sel) { return sel && sel.model ? normPick(e, sel) : { effort: sel && sel.effort || undefined }; }
   function modelDefaultsHTML() {
     if (!MC) { loadModels().then(() => { const el = $("#modelDefaultsGroup"); if (el) el.innerHTML = modelDefaultsHTML(); }); return '<div class="row">Lade Modelle …</div>'; }
     const ds = settings.modelDefaults || {};
@@ -233,7 +244,9 @@
     if (!MC) { loadModels(); return '<div class="hint">Lade Modelle …</div>'; }
     const c = catOf(e);
     if (!c || !c.models.length) return '<div class="hint">' + esc(c ? c.hint : "Für diese KI sind keine Modelle bekannt. Es gilt ihre Vorgabe.") + '</div>';
-    const p = normPick(e, sel), m = c.models.find(x => x.id === p.model);
+    // "Standardmodell": Effort-Stufen des Modells, das dann tatsächlich läuft (Vorgabe des Bereichs, sonst des Katalogs)
+    const area = ctx === "job" ? "job" : ctx === "new" ? "agent" : null, def = area && !(sel && sel.model) ? areaPick(area, { engine: e }) : null;
+    const p = normPick(e, def ? { model: def.model, effort: sel && sel.effort } : sel), m = c.models.find(x => x.id === p.model);
     const btn = (k, v, on, inner) => '<button type="button" data-pick="' + ctx + '" data-eng="' + esc(e) + '" data-k="' + k + '" data-val="' + esc(v) + '" aria-pressed="' + on + '">' + inner + '</button>';
     const gid = "pk-" + ctx;
     return '<div class="field" role="group" aria-labelledby="' + gid + 'm"><label id="' + gid + 'm">Modell</label><div class="radios">' + ((ctx === "job" || ctx === "new") ? btn("model", "", !sel?.model, '<span class="r"></span><span><b>Standardmodell</b></span>') : "") + c.models.map(x => btn("model", x.id, !!sel?.model && x.id === p.model || ctx === "cfg" && x.id === p.model, '<span class="r"></span><span><b data-noi18n>' + esc(x.name) + '</b>' + (x.id === c.model && c.models.length > 1 ? ' <small class="muted">Vorgabe</small>' : "") + (x.desc ? '<small' + (e === "claude" ? "" : " data-noi18n") + '>' + esc(x.desc) + '</small>' : "") + '</span>')).join("") + '</div></div>' +
@@ -2211,8 +2224,7 @@
   const wtSuggest = () => { const d = new Date(), z = n => String(n).padStart(2, "0"); return "agent/" + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + "-" + z(d.getHours()) + z(d.getMinutes()); };
   async function openSheet() {
     await loadModels();
-    if (areaPick("agent")) { draft.model = ""; draft.eng = {}; }
-    const preferred = areaPick("agent")?.engine, initialKind = feat().kinds.includes(preferred) ? preferred : feat().kinds[0];
+    const preferred = areaPick("agent", { engines: feat().kinds })?.engine, initialKind = feat().kinds.includes(preferred) ? preferred : feat().kinds[0];
     if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Projekt vorbelegen: das gerade geöffnete Projekt oder das des offenen Agents
     const here = state.list === "projects" && state.project ? projName(state.project) : (byId(state.agent) ? projName(projDir(byId(state.agent))) : "");
@@ -2845,7 +2857,7 @@
     toast("Starte " + (KIND_NAME[kind] || "Agent") + " …");
     const body = { agent: kind };
     if (kind === "claude") Object.assign(body, { mode: draft.mode, model: draft.model, effort: draft.effort });
-    if (kind !== "claude") { await loadModels(); const p = draft.eng[kind]?.model ? normPick(kind, draft.eng[kind]) : {}; Object.assign(body, { model: p.model, effort: p.effort }); }
+    if (kind !== "claude") { await loadModels(); const p = pickOf(kind, draft.eng[kind]); Object.assign(body, { model: p.model, effort: p.effort }); }
     try {
       await API.post("/api/shells/" + enc(id) + "/agent", body);
       state.shell = null;
@@ -2882,7 +2894,7 @@
     const body = { agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
     // Modell und Effort gehören zum gewählten Agent: bei Claude die Claude-Wahl samt Modus, sonst die der Engine
     if (wt) body.worktree = wt;
-    if (kind !== "claude" && kind !== "shell") { const p = draft.eng[kind]?.model ? normPick(kind, draft.eng[kind]) : {}; draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
+    if (kind !== "claude" && kind !== "shell") { const p = pickOf(kind, draft.eng[kind]); draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
     store.set("newDraft", draft);
     closeSheet(); toast("Starte …");
     try {
@@ -3173,7 +3185,9 @@
     if (t.hasAttribute("data-cfg")) { openCfg(); return; }
     if (t.dataset.pick === "new") {
       // Anderes Modell: bisheriger Effort bleibt, wenn das neue Modell ihn kennt, sonst dessen Vorgabe
-      const e = t.dataset.eng; draft.eng[e] = t.dataset.k === "model" && !t.dataset.val ? {} : normPick(e, Object.assign(normPick(e, draft.eng[e]), { [t.dataset.k]: t.dataset.val }));
+      // "Standardmodell" gewählt: Modell bleibt leer, ein Effort-Tipp setzt nur den Effort
+      const e = t.dataset.eng, cur = draft.eng[e] || {};
+      draft.eng[e] = t.dataset.k === "model" && !t.dataset.val ? {} : t.dataset.k === "effort" && !cur.model ? { effort: t.dataset.val } : normPick(e, Object.assign(normPick(e, cur), { [t.dataset.k]: t.dataset.val }));
       $("#engCfg").innerHTML = pickFields("new", e, draft.eng[e]); return;
     }
     if (t.dataset.pick === "cfg") {
@@ -3660,7 +3674,7 @@
   // Name und Abo der Hintergrund-KI (Aufträge, Live-Gespräch): Claude, Codex oder eigene API
   const aiName = () => ({ claude: "Claude", codex: "Codex" })[aiProv()] || "die KI";
   const aiPlan = () => ({ claude: "dein Claude-Abo", codex: "dein ChatGPT-Abo", opencode: "deine lokale KI", openai: "deine eigene API" })[aiProv()] || "deine Hintergrund-KI";
-  window.HerdrUI = { API, esc, modal: openModal, focusSel, voice: () => ("speechSynthesis" in window ? appVoice() : null), features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, areaPick, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  window.HerdrUI = { API, esc, modal: openModal, focusSel, voice: () => ("speechSynthesis" in window ? appVoice() : null), features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, areaPick, normPick, pickOf, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
