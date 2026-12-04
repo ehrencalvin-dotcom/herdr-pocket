@@ -127,3 +127,13 @@ test("checkReleaseImage: Release ohne fertiges Image wird nicht angeboten", asyn
   expect(u).toMatchObject({ behind: 2, ci: "pending" });
   expect(blocker(u)).toContain("Image");
 });
+
+// CI-Befund: Ordner ohne GitHub als origin (eigener Spiegel, Installationstest) kennt keine Releases
+test("channelFor: ohne GitHub als origin gilt Entwicklung mit Hinweis", async () => {
+  const { channelFor } = await import("../server/release.ts");
+  const r = channelFor("release", null, "main", false);
+  expect(r.channel).toBe("dev");
+  expect(r.note).toContain("GitHub");
+  expect(channelFor("release", null, "main", true)).toEqual({ channel: "release" });
+  expect(channelFor("release", "image", null, false)).toEqual({ channel: "release" });
+});

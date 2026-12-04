@@ -90,8 +90,10 @@ export async function checkReleaseGit(exec: Exec, root: string, f: typeof fetch 
 
 // Kanal: "release" (Standard) oder "dev" (jeder grüne Stand von main, wie früher). Ohne Docker folgt der App-Ordner
 // einem Zweig; Releases gibt es nur auf main, auf anderen Zweigen bleibt es beim bisherigen Verhalten.
-export function channelFor(setting: string | undefined, docker: "image" | "dev" | null, branch: string | null): { channel: "release" | "dev"; note?: string } {
+// Releases liegen auf GitHub: ein Ordner mit anderem origin (eigener Spiegel) bleibt ebenfalls beim bisherigen Verhalten.
+export function channelFor(setting: string | undefined, docker: "image" | "dev" | null, branch: string | null, github = true): { channel: "release" | "dev"; note?: string } {
   const want = setting === "dev" ? "dev" : "release";
   if (!docker && branch && branch !== "main") return { channel: "dev", note: "Releases gibt es nur auf main, dieser Ordner folgt " + branch };
+  if (!docker && !github) return { channel: "dev", note: "Releases gibt es nur mit GitHub als origin" };
   return { channel: want };
 }

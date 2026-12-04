@@ -155,9 +155,12 @@ let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, update
 const updateView = () => ({ ...(update || {}), error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
 // Kanal "release" (Standard): nur veröffentlichte Releases; "dev": jeder grüne Stand von main (server/release.ts)
 async function checkNow(): Promise<UpdateInfo> {
-  let branch: string | null = null;
-  if (!DOCKER) { const r = await exec(["git", "-C", APP_ROOT, "rev-parse", "--abbrev-ref", "HEAD"], { timeoutMs: 10_000 }); branch = r.code === 0 ? r.out.trim() : null; }
-  const { channel, note } = channelFor(settings.updateChannel, DOCKER, branch);
+  let branch: string | null = null, github = true;
+  if (!DOCKER) {
+    const r = await exec(["git", "-C", APP_ROOT, "rev-parse", "--abbrev-ref", "HEAD"], { timeoutMs: 10_000 }); branch = r.code === 0 ? r.out.trim() : null;
+    const o = await exec(["git", "-C", APP_ROOT, "remote", "get-url", "origin"], { timeoutMs: 10_000 }); github = o.code === 0 && !!githubRepo(o.out.trim());
+  }
+  const { channel, note } = channelFor(settings.updateChannel, DOCKER, branch, github);
   const u = channel === "release"
     ? (DOCKER === "image" ? await checkReleaseImage(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkReleaseGit(exec, APP_ROOT))
     : (DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT));
