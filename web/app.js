@@ -1989,6 +1989,7 @@
   // Katalog geladen: offene Wähler neu zeichnen
   mcHooks.push(() => { const b = $("#engCfg"); if (b && newKind && newKind !== "claude" && newKind !== "shell") b.innerHTML = pickFields("new", newKind, draft.eng[newKind]); });
   mcHooks.push(() => { if (state.tab === "agent" || state.agent) renderMain(); });
+  const wtSuggest = () => { const d = new Date(), z = n => String(n).padStart(2, "0"); return "agent/" + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + "-" + z(d.getHours()) + z(d.getMinutes()); };
   async function openSheet() {
     if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Space nur vorbelegen, wenn man gerade in einem steckt; sonst "ohne"
@@ -1999,6 +2000,9 @@
       '<div class="field"><label for="np">Projekt</label><select id="np">' + projects.map(p => '<option' + (p === pp ? " selected" : "") + '>' + esc(p) + '</option>').join("") + '<option value="__new__">+ Neues Projekt …</option></select>' +
         // Noch kein Projekt: "+ Neues Projekt" ist schon gewählt, ohne Wechsel kommt kein change-Ereignis, also Feld gleich zeigen
         '<div class="newspace' + (projects.length ? "" : " on") + '" id="newProjectBox"><input id="newProjectName" placeholder="Name des Projekts, z. B. mein-tool" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner ' + esc(projRoot) + '/&lt;Name&gt; an. Erlaubt: Buchstaben, Ziffern, Punkt, - und _.</div></div></div>' +
+      // Eigener Worktree: nur für bestehende Projekte (ein neues Projekt hat noch kein Repository)
+      '<div class="field" id="wtBox"' + (projects.length ? "" : " hidden") + '><div class="wtrow"><span id="wtL">In eigenem Worktree (eigener Branch)</span><button type="button" class="switch" role="switch" data-wt aria-checked="false" aria-labelledby="wtL"></button></div>' +
+        '<div class="newspace" id="wtNameBox"><input id="wtBranch" value="' + esc(wtSuggest()) + '" aria-label="Name des Branches" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner &lt;Projekt&gt;-&lt;Branch&gt; im Projektordner als git worktree an und startet den Agent dort. Einen vorhandenen Branch checkt er aus, sonst entsteht er neu vom aktuellen Stand.</div></div></div>' +
       '<div class="field"><label for="nws">Space (optional)</label><select id="nws">' +
         '<option value=""' + (sp ? "" : " selected") + '>Ohne: eigener Space mit Projektnamen</option>' +
         S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
@@ -2599,8 +2603,13 @@
     if ($("#np").value === "__new__" && !np) { toast("Name für das neue Projekt fehlt"); return; }
     if (np && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(np)) { toast("Projektname: nur Buchstaben, Ziffern, Punkt, - und _"); return; }
     if (np && projects.includes(np)) { toast("Projekt „" + np + "“ gibt es schon"); return; }
+    const wtOn = !np && $("#np").value !== "__new__" && !!document.querySelector('[data-wt][aria-checked="true"]');
+    const wt = wtOn ? $("#wtBranch").value.trim() : "";
+    if (wtOn && !wt) { toast("Name für den Branch fehlt"); return; }
+    if (wt && (wt.length > 100 || wt.startsWith("-") || !/^[A-Za-z0-9._\/-]+$/.test(wt))) { toast("Branch-Name ungültig"); return; }
     const body = { agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
     // Modell und Effort gehören zum gewählten Agent: bei Claude die Claude-Wahl samt Modus, sonst die der Engine
+    if (wt) body.worktree = wt;
     if (kind !== "claude" && kind !== "shell") { const p = normPick(kind, draft.eng[kind]); draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
     if (wsv === "new") {
       body.newSpace = $("#newSpaceName").value.trim();
@@ -2612,7 +2621,9 @@
     try {
       const r = await API.post("/api/agents", body);
       if (np) projects = [];
-      toast(kind === "shell" ? "Shell geöffnet" : "Agent gestartet");
+      // Neuer Worktree-Ordner: Projektliste gleich neu laden, damit er beim nächsten Mal zur Wahl steht
+      if (r.worktree) API.get("/api/projects").then(x => { projects = x.projects; projRoot = x.shown || x.root || projRoot; }).catch(() => { projects = []; });
+      toast(r.worktree ? T(kind === "shell" ? "Shell geöffnet in {ordner}" : "Agent gestartet in {ordner}", { ordner: r.worktree }) : kind === "shell" ? "Shell geöffnet" : "Agent gestartet");
       setTimeout(() => (kind === "shell" ? openShell(r.pane) : byId(r.pane) ? openAgent(r.pane) : null), 1500);
     } catch (e) { toast(e.message); }
   }
@@ -3070,6 +3081,12 @@
       }
       return;
     }
+    if (t.hasAttribute("data-wt")) {
+      const on = t.getAttribute("aria-checked") !== "true";
+      t.setAttribute("aria-checked", String(on)); $("#wtNameBox").classList.toggle("on", on);
+      if (on) $("#wtBranch").focus();
+      return;
+    }
     if (t.hasAttribute("data-start")) { startNew(); return; }
     if (t.hasAttribute("data-close-btn") || (t.hasAttribute("data-close") && e.target === t)) { closeSheet(); return; }
   });
@@ -3351,6 +3368,7 @@
     if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
     if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { store.set("opt", splitPick(e.target.value)); return; }
     if (e.target && e.target.matches && e.target.matches("[data-talkpick]")) { const p = splitPick(e.target.value); integ.tts.talkEngine = p.engine; integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [p.engine]: p.model }); saveTtsSet({ talkEngine: p.engine, talkModels: { [p.engine]: p.model } }).catch(err => toast(err.message)); return; }
+    if (e.target.id === "np") { const wb = $("#wtBox"); if (wb) wb.hidden = e.target.value === "__new__"; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }
   });

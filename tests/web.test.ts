@@ -50,7 +50,7 @@ beforeAll(() => {
       if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
         { engine: "codex", name: "Codex", hint: "", model: CODEX_MODELS.model, models: CODEX_MODELS.models.map(m => ({ id: m.slug, name: m.name, desc: m.desc, efforts: m.efforts, effort: m.effort })) },
         { engine: "opencode", name: "opencode", hint: "", model: "litellm/qwen", models: [{ id: "litellm/qwen", name: "Qwen lokal", desc: "litellm", efforts: [], effort: null }, { id: "ollama/llama", name: "Llama", desc: "ollama", efforts: [], effort: null }] }] });
-      if (u.pathname === "/api/agents" && req.method === "POST") return J({ pane: "w1:p9" });
+      if (u.pathname === "/api/agents" && req.method === "POST") return body && body.worktree === "dup" ? Response.json({ error: "Den Ordner idlegame-dup gibt es schon" }, { status: 409 }) : J({ pane: "w1:p9", ...(body && body.worktree ? { worktree: "idlegame-" + body.worktree.replace(/\//g, "-") } : {}) });
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
@@ -3897,4 +3897,77 @@ test("Git: Datei verwerfen nur nach Rückfrage, danach lädt Git neu, Fehler als
   await tick(80);
   expect(d.querySelector("#toast")!.textContent).toBe("Konflikte bitte den Agent lösen lassen");
   await w.happyDOM.abort(); w.close();
+});
+
+test("Neuer Agent in eigenem Worktree: Schalter nur bei bestehendem Projekt, Branch geht als worktree mit, Projekte neu laden", async () => {
+  const w = await boot(); const d = w.document;
+  (d.querySelector("[data-new]") as any).click();
+  await tick(150);
+  const box = d.getElementById("wtBox") as any, sw = d.querySelector("[data-wt]") as any;
+  expect(box.hidden).toBe(false);
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(d.getElementById("wtNameBox")!.classList.contains("on")).toBe(false);
+  // Neues Projekt: kein Worktree
+  const np = d.getElementById("np") as any;
+  np.value = "__new__"; np.dispatchEvent(new w.Event("change", { bubbles: true }));
+  expect(box.hidden).toBe(true);
+  np.value = "idlegame"; np.dispatchEvent(new w.Event("change", { bubbles: true }));
+  expect(box.hidden).toBe(false);
+  // Ohne Schalter: kein worktree im Auftrag
+  calls.length = 0;
+  (d.querySelector("[data-start]") as any).click();
+  await tick(100);
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/agents")!.body.worktree).toBeUndefined();
+  // Mit Schalter: Vorschlag agent/<datum-uhrzeit>, eigener Name geht mit
+  (d.querySelector("[data-new]") as any).click();
+  await tick(150);
+  (d.querySelector("[data-wt]") as any).click();
+  expect(d.querySelector("[data-wt]")!.getAttribute("aria-checked")).toBe("true");
+  expect(d.getElementById("wtNameBox")!.classList.contains("on")).toBe(true);
+  const br = d.getElementById("wtBranch") as any;
+  expect(br.value).toMatch(/^agent\/\d{8}-\d{4}$/);
+  // Ungültiger Name: Hinweis statt Anfrage
+  br.value = "-kaputt name";
+  calls.length = 0;
+  (d.querySelector("[data-start]") as any).click();
+  await tick(60);
+  expect(calls.some(c => c.m === "POST" && c.p === "/api/agents")).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Branch-Name ungültig");
+  br.value = "feat/login";
+  (d.querySelector("[data-start]") as any).click();
+  await tick(120);
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/agents")!.body).toMatchObject({ project: "idlegame", worktree: "feat/login" });
+  expect(d.querySelector("#toast")!.textContent).toBe("Agent gestartet in idlegame-feat-login");
+  expect(calls.some(c => c.m === "GET" && c.p === "/api/projects")).toBe(true);
+  // Fehler vom Server als Toast
+  (d.querySelector("[data-new]") as any).click();
+  await tick(150);
+  (d.querySelector("[data-wt]") as any).click();
+  (d.getElementById("wtBranch") as any).value = "dup";
+  (d.querySelector("[data-start]") as any).click();
+  await tick(120);
+  expect(d.querySelector("#toast")!.textContent).toBe("Den Ordner idlegame-dup gibt es schon");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Englisch: neue Oberflächen (Worktree, Vorlagen, Systemzustand, Push-Details) ganz übersetzt", async () => {
+  LANG = "en";
+  try {
+    const w = await boot(); const d = w.document, I = (w as any).I18N;
+    (d.querySelector("[data-new]") as any).click();
+    await tick(150);
+    I.apply();
+    expect(d.getElementById("wtL")!.textContent).toBe("In its own worktree (own branch)");
+    expect(d.querySelector("#wtNameBox .hint")!.textContent).toContain("Creates the folder <project>-<branch>");
+    (d.querySelector("[data-close-btn]") as any).click();
+    (d.querySelector('[data-tab="settings"]') as any).click();
+    await tick(200);
+    I.apply();
+    const g = d.getElementById("doctorGroup")!;
+    expect(g.querySelector("[data-doctor-run]")!.textContent).toBe("Check again");
+    expect(d.querySelector('[data-sw="detail"]')!.closest(".row")!.textContent).toContain("Show command and reply in the notification");
+    expect(I.tr("Den Ordner idlegame-x gibt es schon")).toBe("The folder idlegame-x already exists");
+    expect(I.tr("Datei ist nicht geändert: a/b.ts")).toBe("File is not changed: a/b.ts");
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
 });
