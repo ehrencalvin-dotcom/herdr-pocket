@@ -3960,7 +3960,8 @@ test("Review: Kommentare gehören zu Pane und festem Ordner, fremde und alte wer
     "w1:p7": [RV("neu", "/home/alex/src/weg", now - day), RV("uralt", "/home/alex/src/weg", now - 8 * day)],
   };
   const a2 = STATE.agents[1] as any;
-  a2.home = "/home/alex/src/idlegame";
+  // Agent sitzt fest in idlegame, sein Befehl läuft gerade in einem Unterordner
+  a2.home = "/home/alex/src/idlegame"; a2.cwd = "/home/alex/src/idlegame/web";
   try {
     const w = await boot(w => { w.localStorage.setItem("herdr:reviews", JSON.stringify(seed)); });
     const d = w.document;
@@ -3974,9 +3975,11 @@ test("Review: Kommentare gehören zu Pane und festem Ordner, fremde und alte wer
     (d.querySelector('[data-view="changes"]') as any).click();
     await tick(150);
     expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (2)");
+    // Pfad relativ zum festen Ordner, nicht zum wandernden cwd
     await rvComment(w, d.querySelector('.changes .diff:not(.gdiff) [data-rvk="+"]'), "x".repeat(5000));
     const mine = saved()["w1:p2"];
     expect(mine.length).toBe(3);
+    expect(mine[2].f).toBe("a.ts");
     expect(mine[2].home).toBe("/home/alex/src/idlegame");
     expect(mine[2].text.length).toBe(4000);
     expect(typeof mine[2].at).toBe("number");

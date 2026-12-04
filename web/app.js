@@ -740,7 +740,7 @@
   const paneHome = a => (a && (a.home || a.cwd)) || "";
   const reviewOf = id => { const a = id && byId(id), h = paneHome(a); return a && h && Array.isArray(reviews[id]) ? reviews[id].filter(c => c.home === h) : []; };
   const reviewCount = () => Object.values(reviews).reduce((n, l) => n + (Array.isArray(l) ? l.length : 0), 0);
-  const relPath = (a, f) => f.startsWith(a.cwd + "/") ? f.slice(a.cwd.length + 1) : home(f);
+  const relPath = (a, f) => { const h = paneHome(a); return h && f.startsWith(h + "/") ? f.slice(h.length + 1) : home(f); };
   // list: die Kommentare, die zum jetzigen Agent der Pane gehören; die übrigen Einträge der Pane bleiben unberührt
   function saveReviews(id, list) {
     const h = paneHome(byId(id));
@@ -980,7 +980,7 @@
     const feed = (feeds[a.id] || {}).feed || [];
     const code = v => { let s = String(v || "").replace(/\s+/g, " ").trim(); if (s.length > 200) s = s.slice(0, 199) + "…"; return s.includes("`") ? "`` " + s + " ``" : "`" + s + "`"; };
     const who = kindName(a), model = a.model ? (isClaude(a) ? modelName(a.model) : engModelName(a.kind, a.model)) : "";
-    const out = ["# " + chatTitle(a), "", "- " + T("Agent") + ": " + who + (model ? " (" + model + ")" : ""), "- " + T("Ordner") + ": " + home(a.cwd), "- " + T("Datum") + ": " + new Date().toLocaleString(I18N.locale())];
+    const out = ["# " + chatTitle(a), "", "- " + T("Agent") + ": " + who + (model ? " (" + model + ")" : ""), "- " + T("Ordner") + ": " + home(paneHome(a)), "- " + T("Datum") + ": " + new Date().toLocaleString(I18N.locale())];
     let role = null;
     const say = (r, text) => { if (r !== role) { out.push("", "## " + (r === "user" ? T("Du") : who)); role = r; } out.push("", text); };
     for (const x of feed) {
