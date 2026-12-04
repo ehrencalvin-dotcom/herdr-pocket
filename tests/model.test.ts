@@ -76,3 +76,15 @@ test("Selbst nach Fragen sehen: hochgescrolltes Werkzeug oder Codex ohne Sitzung
   expect(lookForQuestion({ status: "blocked", kind: "codex", sessionId: null } as any, false)).toBe(false);
   expect(lookForQuestion({ status: "working", kind: "codex", sessionId: null } as any, true)).toBe(false);
 });
+
+test("Poller verwirft eine gemeldete Sitzung, die nicht zum Fenster passt, und sucht über die Ersatzsuche", async () => {
+  const fake = async (m: string) => m === "pane.list" ? { panes: [(panes as any[])[0]] } : { workspaces };
+  const p = new Poller(fake as any);
+  p.sessionCheck = a => a.sessionId !== "88b41975-b299-4bd4-b86a-551c9756486e";
+  p.sessionFallback = () => "richtige-sitzung";
+  await p.tick();
+  expect(p.snapshot.agents[0].sessionId).toBe("richtige-sitzung");
+  p.sessionCheck = () => true;
+  await p.tick();
+  expect(p.snapshot.agents[0].sessionId).toBe("88b41975-b299-4bd4-b86a-551c9756486e");
+});
