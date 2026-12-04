@@ -16,7 +16,7 @@ function gh(o: { checks?: any[]; image?: boolean } = {}) {
     if (url.includes("/repos/o/r/compare/" + A + "..." + B)) return j({ ahead_by: 2, commits: [
       { sha: "c".repeat(40), commit: { message: "eins\n\nText", committer: { date: "2026-12-03T10:00:00Z" } } },
       { sha: B, commit: { message: "zwei", committer: { date: "2026-12-03T11:00:00Z" } } }] });
-    if (url.includes("/repos/o/r/commits/" + B + "/check-runs")) return j({ check_runs: o.checks ?? [{ status: "completed", conclusion: "success" }] });
+    if (url.includes("/repos/o/r/actions/runs?head_sha=" + B)) return j({ workflow_runs: (o.checks ?? [{ status: "completed", conclusion: "success" }]).map((c: any) => ({ path: ".github/workflows/ci.yml", created_at: "2026-12-04T10:00:00Z", ...c })) });
     if (url.startsWith("https://ghcr.io/token")) return j({ token: "t" });
     if (url === "https://ghcr.io/v2/o/r/manifests/" + imageTag(B)) return new Response("", { status: o.image === false ? 404 : 200 });
     return new Response("nicht gefunden " + url, { status: 404 });

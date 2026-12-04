@@ -25,7 +25,7 @@ export function writeJson(name: string, value: unknown, dir = STATE_DIR) {
 // sleepHours: untätige Agents nach so vielen Stunden schlafen legen (0 = aus), siehe sleep.ts
 // lang: Sprache der Push-Nachrichten und Mails (die Oberfläche merkt sich die Sprache je Gerät)
 // name: Name der App (oben links, Titel des Tabs, Push), für alle Geräte gleich
-export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean; detail?: boolean }; quiet: boolean; sleepHours: number; lang: "en" | "de"; name: string; autoTrust?: boolean };
+export type Settings = { notify: { blocked: boolean; done: boolean; working: boolean; detail?: boolean }; quiet: boolean; sleepHours: number; lang: "en" | "de"; name: string; autoTrust?: boolean; updateChannel?: "release" | "dev" };
 // autoTrust: Frage "Diesem Ordner vertrauen?" von Claude Code selbst beantworten. Aus: die Frage schützt vor Hooks und
 // MCP-Servern aus fremden Repos, deshalb erscheint sie standardmäßig als Karte in der App.
 export const DEFAULT_SETTINGS: Settings = { notify: { blocked: true, done: true, working: false }, quiet: true, sleepHours: 12, lang: "en", name: "herdr" };

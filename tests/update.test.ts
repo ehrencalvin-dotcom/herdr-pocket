@@ -75,3 +75,27 @@ test("smokeTest: die App startet wirklich und liefert Seite und Health", async (
   writeFileSync(join(bad, "package.json"), "{}");
   expect(await smokeTest(bad, process.execPath, 5000)).toContain("startet nicht");
 }, 40000);
+
+// Nur der Workflow CI zählt; Läufe von Release und Image am selben Commit machen ihn weder rot noch "laufend"
+test("ciOf: nur der Workflow CI zählt, Release und Image nicht", async () => {
+  const { ciOf } = await import("../server/update.ts");
+  const runs = (ci: any) => (async (u: any) => {
+    expect(String(u)).toContain("/repos/o/r/actions/runs?head_sha=abc&event=push");
+    return new Response(JSON.stringify({ workflow_runs: [
+      ...(ci ? [{ path: ".github/workflows/ci.yml", status: ci[0], conclusion: ci[1], created_at: "2026-12-04T10:00:00Z" }] : []),
+      { path: ".github/workflows/release.yml", status: "in_progress", conclusion: null, created_at: "2026-12-04T11:00:00Z" },
+      { path: ".github/workflows/image.yml", status: "completed", conclusion: "failure", created_at: "2026-12-04T11:00:00Z" },
+    ] }));
+  }) as typeof fetch;
+  expect(await ciOf(runs(["completed", "success"]), "o/r", "abc")).toBe("ok");
+  expect(await ciOf(runs(["in_progress", null]), "o/r", "abc")).toBe("pending");
+  expect(await ciOf(runs(["completed", "failure"]), "o/r", "abc")).toBe("fail");
+  expect(await ciOf(runs(null), "o/r", "abc")).toBe("none");
+  expect(await ciOf((async () => { throw new Error("offline"); }) as any, "o/r", "abc")).toBe("unknown");
+  // neuester CI-Lauf gilt (erneut gestartet und grün)
+  const two = (async () => new Response(JSON.stringify({ workflow_runs: [
+    { path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", created_at: "2026-12-04T09:00:00Z" },
+    { path: ".github/workflows/ci.yml", status: "completed", conclusion: "success", created_at: "2026-12-04T10:00:00Z" },
+  ] }))) as any;
+  expect(await ciOf(two, "o/r", "abc")).toBe("ok");
+});

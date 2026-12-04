@@ -1684,12 +1684,27 @@
     if (!u) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
     const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString(I18N.locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
     const cur = u.current ? u.current.slice(0, 7) : "?";
-    let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.docker === "image" ? " (Image)" : u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
+    const rel = u.channel === "release";
+    // Im Kanal Releases zählt die Version; ein Stand ohne Release-Tag heißt Entwicklungsstand
+    const inst = rel ? (u.version ? esc(u.version) : T("Entwicklungsstand {sha}", { sha: cur })) : esc(cur) + (u.docker === "image" ? " (Image)" : u.branch ? " (" + esc(u.branch) + ")" : "");
+    let h = '<div class="row"><div class="lbl">' + (u.available ? (rel ? "Neue Version verfügbar" : "Neuer Stand verfügbar") : "Aktuell") + '<small>Installiert: ' + inst + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
       '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
+    // Kanal: Releases (Standard) oder Entwicklung (jeder grüne Stand von main); ohne Wahl, wenn der Ordner nicht main folgt
+    if (u.note) h += '<div class="row"><div class="lbl">Kanal: Entwicklung<small>' + esc(u.note) + '</small></div></div>';
+    else if (u.channel && u.docker !== "dev") h += '<div class="row col"><div class="lbl">Kanal<small>Releases: nur veröffentlichte Versionen. Entwicklung: jeder getestete Stand, für Testinstallationen.</small></div>' +
+      '<div class="segw">' + [["release", "Releases"], ["dev", "Entwicklung"]].map(([v, l]) => '<button type="button" data-upd-channel="' + v + '" aria-pressed="' + (u.channel === v) + '">' + l + '</button>').join("") + '</div></div>';
     // Letztes Update ließ die App nicht starten, der Server ist zurück auf den vorigen Stand (Satz kommt vom Server)
     if (u.failed) h += '<div class="row updfail"><div class="lbl">Update fehlgeschlagen<small>' + esc(u.failed) + '</small></div></div>';
     if (u.error) h += '<div class="row"><div class="lbl">Prüfen ging nicht<small>' + esc(u.error) + '</small></div></div>';
     if (u.docker === "dev") h += '<div class="row"><div class="lbl">Entwicklungsmodus<small>Die App läuft aus dem eingehängten Quellordner, aktualisiert wird dort über git.</small></div></div>';
+    else if (rel && u.available && u.release) {
+      const r = u.release, date = r.at ? new Date(r.at).toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
+      h += '<div class="row col"><div class="lbl" data-noi18n>' + esc(T("Version {v}", { v: r.tag })) + '<small>' + esc(date) + (webUrl(r.url) ? ' · <a href="' + esc(webUrl(r.url)) + '" target="_blank" rel="noopener">' + esc(T("Auf GitHub ansehen")) + '</a>' : "") + '</small></div>' +
+        (r.notes ? '<div class="relnotes msg-text">' + mdText(String(r.notes).slice(0, 6000)) + '</div>' : "") +
+        (u.blocker ? '<div class="hint">' + esc(u.blocker) + '</div>' : "") +
+        '<button type="button" class="btn primary" data-upd-apply' + (u.blocker || u.busy || updApplying ? " disabled" : "") + '>' + (u.busy || updApplying ? "Aktualisiere …" : "Jetzt aktualisieren") + '</button></div>';
+    }
+    else if (rel && u.blocker && (u.newer || !u.release)) h += '<div class="row"><div class="lbl">' + esc(u.blocker) + '</div></div>';
     else if (u.available) {
       h += '<div class="row col"><div class="lbl">' + u.behind + (u.behind === 1 ? " neuer Commit" : " neue Commits") + '<small>' +
         (webUrl(u.ciUrl) ? '<a href="' + esc(webUrl(u.ciUrl)) + '" target="_blank" rel="noopener">' + esc(CI_TXT[u.ci] || "") + '</a>' : esc(CI_TXT[u.ci] || "")) + '</small></div>' +
@@ -3307,6 +3322,15 @@
         saveFeat({ kinds: on ? [...cur, kind] : cur.filter(x => x !== kind) });
       } else saveFeat({ [k]: on });
       t.setAttribute("aria-checked", String(on));
+      return;
+    }
+    if (t.dataset.updChannel) {
+      const v = t.dataset.updChannel;
+      if (settings.updateChannel === v || (!settings.updateChannel && v === "release")) return;
+      settings.updateChannel = v;
+      document.querySelectorAll("[data-upd-channel]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.updChannel === v)));
+      // Der Server prüft nach dem Wechsel neu und schickt das Ergebnis per WebSocket
+      API.put("/api/settings", settings).then(() => setTimeout(loadUpd, 1500)).catch(err => toast(err.message));
       return;
     }
     if (t.dataset.sw) {

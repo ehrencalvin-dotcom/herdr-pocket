@@ -1,4 +1,5 @@
-# Nach grüner CI auf main: Image für amd64 und arm64 auf eigenen Runnern bauen, als sha-<commit> und latest nach GHCR.
+# Nach grüner CI auf main: Image für amd64 und arm64 auf eigenen Runnern bauen, als sha-<commit> nach GHCR.
+# latest und vX.Y.Z setzt nur der Release-Workflow (release.yml), damit neue Installationen den letzten Release bekommen.
 # Die App bietet ein Update erst an, wenn dieses Image da ist (server/dockerops.ts).
 name: Image
 
@@ -43,7 +44,7 @@ jobs:
           docker push "$IMG:sha-$SHA-${{ matrix.arch }}"
 
   manifest:
-    name: sha und latest
+    name: sha
     needs: build
     runs-on: ubuntu-24.04
     steps:
@@ -55,4 +56,4 @@ jobs:
       - name: Gemeinsames Manifest
         run: |
           SHA=$(git rev-parse HEAD); IMG=$(echo "$IMAGE" | tr 'A-Z' 'a-z')
-          docker buildx imagetools create -t "$IMG:sha-$SHA" -t "$IMG:latest" "$IMG:sha-$SHA-amd64" "$IMG:sha-$SHA-arm64"
+          docker buildx imagetools create -t "$IMG:sha-$SHA" "$IMG:sha-$SHA-amd64" "$IMG:sha-$SHA-arm64"
