@@ -24,6 +24,7 @@ const CODEX_MODELS = { model: "gpt-6-luna", effort: null, models: [
 ] };
 let srv: any;
 let SNIPS: any[] = [];
+let ACT: any[] = [];
 let runsentMock: Record<string, number> = {};
 let UPD: any = { available: true, blocker: null, busy: false, branch: "main", current: "aaaaaaa1111", latest: "bbbbbbb2222", behind: 2, ahead: 0, dirty: false, ci: "ok", ciUrl: "https://github.com/x/y/commit/b", checkedAt: Date.now(), commits: [{ sha: "bbbbbbb2222", at: 0, subject: "Neue Funktion" }, { sha: "ccccccc3333", at: 0, subject: "Fehler behoben" }] };
 const FEAT = { features: { kinds: ["claude"], localModel: "", telegram: true, mail: false, search: true, gh: true, browser: true }, avail: { claude: true, codex: false, opencode: true, rg: true, gh: true, browser: false, mailMcp: false }, answers: { state: "aus", agents: { claude: "aus", opencode: "aus" } }, usage: "fremd", tips: false };   // was der Server als gesendet kennt (geräteübergreifend)
@@ -84,7 +85,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/file")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/Rechnung_März.pdf" }); }
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
       if (u.pathname === "/api/transcribe") return J({ text: "Hallo aus Groq" });
-      if (u.pathname === "/api/activity") return J({ entries: [] });
+      if (u.pathname === "/api/activity") return J({ entries: ACT });
       if (u.pathname === "/api/settings/voice" && req.method === "GET") return J(VOICE);
       if (u.pathname === "/api/settings/voice" && req.method === "PUT") return J({ ...VOICE, baseUrl: body.baseUrl, model: body.model, language: body.language, keyHint: body.key ? "sk-n…9999" : VOICE.keyHint, keySource: body.key ? "app" : VOICE.keySource });
       if (u.pathname === "/api/settings/voice/test") return J({ ok: true, ms: 231 });
@@ -4068,4 +4069,45 @@ test("Am Rechner weitermachen: Menüeintrag nur mit handoff, Befehl im Codeblock
     expect(copied).toBe(cmd);
     await w.happyDOM.abort(); w.close();
   } finally { delete a2.handoff; }
+});
+
+test("Aktivität: neue Arten Commit, Mitteilung, Beantwortet mit Farbe, unbekannte Art ohne Absturz, Export-Link, Englisch", async () => {
+  const t = Date.now();
+  ACT = [
+    { t, s: "commit", pane: "w1:p2", project: "idlegame", w: "Commit", d: "Login <b> fertig" },
+    { t, s: "commit", pane: "w1:p2", project: "idlegame", w: "Änderung verworfen", d: "src/a.ts" },
+    { t, s: "notify", pane: "w1:p2", project: "idlegame", w: "Mitteilung vom Agent", d: "Bin fertig" },
+    { t, s: "answer", pane: "w1:p1", project: "smarthome", w: "Beantwortet", d: "Option 2 gewählt" },
+    { t, s: "answer", pane: "w1:p1", project: "smarthome", w: "Beantwortet", d: "Abgelehnt" },
+    { t, s: "irgendwas", pane: "w1:p1", project: "smarthome", w: "Neu", d: "" },
+  ];
+  try {
+    for (const lang of ["de", "en"]) {
+      LANG = lang;
+      const w = await boot(); const d = w.document, I = (w as any).I18N;
+      (d.querySelector('.tabbar [data-tab="activity"]') as any).click();
+      await tick(80);
+      I.apply();
+      const items = [...d.querySelectorAll("#p-main .tl-item")] as any[];
+      expect(items.length).toBe(6);
+      expect(items.map(x => x.querySelector(".dot").className)).toEqual(["dot done", "dot done", "dot working", "dot blocked", "dot blocked", "dot idle"]);
+      const a = d.querySelector('#p-main a[href="/api/activity/export"]') as any;
+      expect(a).not.toBeNull();
+      expect(a.hasAttribute("download")).toBe(true);
+      // Commit-Betreff bleibt Inhalt
+      expect(items[0].querySelector(".what div").textContent).toBe("Login <b> fertig");
+      if (lang === "en") {
+        expect(a.textContent).toBe("Export");
+        expect(items[1].textContent).toContain("Change discarded");
+        expect(items[2].textContent).toContain("Message from the agent");
+        expect(items[3].querySelector(".what div").textContent).toBe("Option 2 chosen");
+        expect(items[3].textContent).toContain("Answered");
+        expect(items[4].querySelector(".what div").textContent).toBe("Denied");
+      } else {
+        expect(a.textContent).toBe("Exportieren");
+        expect(items[3].querySelector(".what div").textContent).toBe("Option 2 gewählt");
+      }
+      await w.happyDOM.abort(); w.close();
+    }
+  } finally { ACT = []; LANG = "de"; }
 });

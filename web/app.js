@@ -1300,13 +1300,15 @@
       '</div>';
   }
 
+  const TL_DOT = { blocked: "blocked", done: "done", working: "working", idle: "idle", end: "idle", sleep: "idle", push: "done", update: "done", commit: "done", notify: "working", answer: "blocked" };
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + esc(e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b data-noi18n>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div data-noi18n>' + esc(e.d) + '</div></span></button>').join("");
+    // Farbe je Art: wie verwandte Einträge, Unbekanntes grau. Bei „Beantwortet“ ist d ein App-Text (übersetzen), sonst Inhalt.
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + esc(TL_DOT[e.s] || "idle") + '"></span><span class="what"><b data-noi18n>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div data-noi18n>' + esc(e.s === "answer" ? I18N.tr(String(e.d || "")) : e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
-    return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>' + (v === "costs" ? "Kosten" : "zuletzt") + '</span></div></div>' +
+    return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>' + (v === "costs" ? "Kosten" : "zuletzt") + '</span></div>' + (v === "costs" ? "" : '<a class="actexp" href="/api/activity/export" download title="Aktivität als JSONL herunterladen">Exportieren</a>') + '</div>' +
       '<div class="gutter actseg"><div class="segw"><button type="button" data-actview="tl" aria-pressed="' + (v !== "costs") + '">Zeitleiste</button><button type="button" data-actview="costs" aria-pressed="' + (v === "costs") + '">Kosten</button></div></div>' +
       '<div class="scroll gutter">' + (v === "costs" ? costsHTML() : '<div class="tl">' + tlHTML() + '</div>') + '</div>';
   }
