@@ -229,7 +229,7 @@ const tick = (ms = 60) => new Promise(r => setTimeout(r, ms));
 let LANG = "de";
 let noProjects = false;
 async function boot(pre?: (w: any) => void, path = "/") {
-  const w = new Window({ url: `http://127.0.0.1:${srv.port}${path}`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
+  const w = new Window({ url: `http://127.0.0.1:${srv.port}${path}`, width: 390, height: 844, settings: { disableCSSFileLoading: true, enableIframePageLoading: true, enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
   (w as any).WebSocket = FakeWS;
   (w as any).matchMedia = (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} });
   // Skripte selbst auswerten: happy-dom würde sie sonst synchron vom Testserver im selben Prozess laden
@@ -852,7 +852,7 @@ test("Offenes Terminal-Menü (/mcp) erscheint im Chat, Knöpfe schicken Pfeil, E
     expect(card.querySelector("pre").textContent).toBe("Manage MCP servers\n❯ 1. higgsfield");
     calls.length = 0;
     for (const k of ["down", "enter", "esc"]) (card.querySelector('[data-pkey="' + k + '"]') as any).click();
-    await new Promise(r => setTimeout(r, 50));
+    for (let i = 0; i < 100 && calls.filter(c => c.p === "/api/panes/w1:p2/keys").length < 3; i++) await new Promise(r => setTimeout(r, 20));
     expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body.keys)).toEqual([["down"], ["enter"], ["esc"]]);
     await w.happyDOM.abort(); w.close();
   } finally { withPanel = false; }
@@ -1541,6 +1541,8 @@ async function openBrowserTouch() {
   await new Promise(r => setTimeout(r, 20));
   (d.querySelector('.tabbar [data-tab="browser"]') as any).click();
   await new Promise(r => setTimeout(r, 50));
+  // happy-dom lädt den Rahmen asynchron: warten, bis sein Dokument da ist
+  for (let i = 0; i < 100 && !(d.querySelector("#browserFrame iframe") as any)?.contentDocument; i++) await new Promise(r => setTimeout(r, 20));
   return w;
 }
 
@@ -3409,6 +3411,17 @@ test("Listenkarten: keine Knöpfe im Knopf, Nadel und Freigabe sind echte Knöpf
 
 // ---------- Dialoge ----------
 const keyDown = (w: any, el: any, k: string, shift = false) => el.dispatchEvent(new w.KeyboardEvent("keydown", { key: k, shiftKey: shift, bubbles: true, cancelable: true }));
+test("Sheets bleiben modal, auch nachdem die Speicherbereinigung lief (Beobachter darf nicht verschwinden)", async () => {
+  const w = await boot();
+  const d = w.document;
+  for (let i = 0; i < 3; i++) { Bun.gc(true); await tick(10); }
+  (d.querySelector(".fab") as any).click();
+  for (let i = 0; i < 100 && !d.querySelector('#sheetHost [role="dialog"][aria-modal="true"]'); i++) await tick(20);
+  expect(d.querySelector('#sheetHost [role="dialog"]')!.getAttribute("aria-modal")).toBe("true");
+  expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Sheets: Fokus hinein, Hintergrund inert, Escape schließt und gibt den Fokus zurück", async () => {
   const w = await boot();
   const d = w.document;

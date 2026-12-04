@@ -2253,7 +2253,10 @@
     else if (d) focusInto(host);
     else if (sheetRelease) { const r = sheetRelease; sheetRelease = null; r(); }
   }
-  new MutationObserver(sheetChanged).observe($("#sheetHost"), { childList: true });
+  // Beobachter festhalten: ohne Referenz darf die Speicherbereinigung ihn einsammeln (happy-dom tut das, Browser nicht)
+  const sheetObserver = new MutationObserver(sheetChanged);
+  sheetObserver.observe($("#sheetHost"), { childList: true });
+  $("#sheetHost")._observer = sheetObserver;
 
   // Fehler melden oder Idee vorschlagen: Formular, dann Vorschau des geschwärzten Texts, dann senden (gh) oder GitHub-Seite öffnen
   const newReport = kind => ({ kind, title: "", text: "", diag: kind !== "idea", prev: null, busy: false });

@@ -101,7 +101,8 @@
     const start = () => {
       walk(document.body);
       document.title = tr(document.title);
-      new MutationObserver(list => {
+      // Festgehalten am body: ohne Referenz darf die Speicherbereinigung den Beobachter einsammeln
+      document.body._i18nObserver = new MutationObserver(list => {
         // Fehler bei einem Knoten dürfen die übrigen Änderungen nicht liegen lassen
         for (const m of list) {
           try {
@@ -110,7 +111,8 @@
             else m.addedNodes.forEach(walk);
           } catch (e) { console.error("i18n:", e && e.message); }
         }
-      }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+      });
+      document.body._i18nObserver.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
     };
     if (document.body) start(); else document.addEventListener("DOMContentLoaded", start);
   }
