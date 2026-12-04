@@ -10,7 +10,7 @@
   // Agents, die Aufträge ausführen können (wie JOB_ENGINES im Server), soweit eingerichtet
   const ENGINES = ["claude", "codex", "opencode"];
   const engines = () => ENGINES.filter(k => (F().kinds || ["claude"]).includes(k));
-  const defEngine = () => { const p = U().aiProv(); return engines().includes(p) ? p : engines()[0] || "claude"; };
+  const defEngine = () => { const p = U().areaPick("job")?.engine || U().aiProv(); return engines().includes(p) ? p : engines()[0] || "claude"; };
   const engName = k => (U().KIND_CHIP || {})[k] || k;
 
   function load() {
@@ -88,8 +88,7 @@
     await U().loadModels(true);
     ed = j ? { id: copy ? null : j.id, copy: !!copy, name: copy ? j.name + " (Kopie)" : j.name, cwd: j.cwd, prompt: j.prompt, engine: j.engine || "claude", model: j.model, effort: j.effort, telegram: j.telegram, tgChat: j.tgChat || "", email: j.email, enabled: j.enabled, ...fromCron(j.cron) }
       : { id: null, name: "", cwd: "", prompt: "", engine: defEngine(), model: "", effort: "", telegram: !!(data && data.telegram), tgChat: "", email: "", enabled: true, kind: "daily", time: "07:00", days: [1], minute: 0, cron: "0 7 * * *" };
-    if (!j && ed.engine === "claude") Object.assign(ed, { model: "sonnet", effort: "medium" });
-    Object.assign(ed, U().normPick(ed.engine, ed));
+    if (ed.model) Object.assign(ed, U().normPick(ed.engine, ed));
     ed.projects = pr.projects; ed.root = pr.root; ed.optBusy = false; ed.promptBefore = null;
     paintEditor();
   }
@@ -177,7 +176,7 @@
   function save() {
     if (!ed || ed.saving) return;
     readForm();
-    const e = ed, p = U().normPick(e.engine, e), body = { name: e.name, cwd: e.cwd, prompt: e.prompt, engine: e.engine, model: p.model || "", effort: p.effort || "", telegram: e.telegram, tgChat: e.tgChat || "", email: e.email, enabled: e.enabled, cron: cronOf(e) };
+    const e = ed, p = e.model ? U().normPick(e.engine, e) : {}, body = { name: e.name, cwd: e.cwd, prompt: e.prompt, engine: e.engine, model: p.model || "", effort: p.effort || "", telegram: e.telegram, tgChat: e.tgChat || "", email: e.email, enabled: e.enabled, cron: cronOf(e) };
     const req = e.id ? U().API.put("/api/jobs/" + encodeURIComponent(e.id), body) : U().API.post("/api/jobs", body);
     // Doppeltipp legt keinen zweiten Auftrag an
     e.saving = true; paintEditor();
@@ -212,8 +211,8 @@
     if (!ed) return false;
     if (d.jkind) { readForm(); ed.kind = d.jkind; paintEditor(); return true; }
     if (d.jday) { readForm(); const n = Number(d.jday); ed.days = ed.days.includes(n) ? ed.days.filter(x => x !== n) : [...ed.days, n]; paintEditor(); return true; }
-    if (d.jengine) { readForm(); if (ed.engine !== d.jengine) Object.assign(ed, { engine: d.jengine }, U().normPick(d.jengine, {})); paintEditor(); return true; }
-    if (d.pick === "job") { readForm(); Object.assign(ed, U().normPick(ed.engine, Object.assign({ model: ed.model, effort: ed.effort }, { [d.k]: d.val }))); paintEditor(); return true; }
+    if (d.jengine) { readForm(); if (ed.engine !== d.jengine) Object.assign(ed, { engine: d.jengine, model: "", effort: "" }); paintEditor(); return true; }
+    if (d.pick === "job") { readForm(); if (d.k === "model" && !d.val) Object.assign(ed, { model: "", effort: "" }); else Object.assign(ed, U().normPick(ed.engine, Object.assign({ model: ed.model, effort: ed.effort }, { [d.k]: d.val }))); paintEditor(); return true; }
     if (t.hasAttribute("data-jtg")) { readForm(); ed.telegram = !ed.telegram; paintEditor(); return true; }
     if (t.hasAttribute("data-jsave")) { save(); return true; }
     if (t.hasAttribute("data-jopt")) { optimize(); return true; }

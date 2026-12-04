@@ -189,7 +189,7 @@
   let optBusy = null, optUndo = null;
   let armed = null, armT, toastT, undoT, undoFn = null, pending = [], cfgAgent = null;
   // Zuletzt gewählte Einstellungen beim neuen Agent: Claude (mode, model, effort) und je weiterer Engine (eng.codex, eng.opencode)
-  const draft = Object.assign({ mode: "auto", model: "opus", effort: "high" }, store.get("newDraft", {}));
+  const draft = Object.assign({ mode: "auto", model: "", effort: "high" }, store.get("newDraft", {}));
   draft.eng = Object.assign({}, draft.eng);
   if (draft.cxModel && !draft.eng.codex) draft.eng.codex = { model: draft.cxModel, effort: draft.cxEffort };
   delete draft.cxModel; delete draft.cxEffort;
@@ -204,6 +204,20 @@
       .then(() => { mcLoading = null; mcHooks.forEach(f => { try { f(); } catch (_) {} }); return MC; }));
   }
   const catOf = e => (MC && MC.engines.find(c => c.engine === e)) || null;
+  function areaPick(area) {
+    const d = settings.modelDefaults || {};
+    for (const p of [d[area], d.global]) if (p && catOf(p.engine)?.models.some(m => m.id === p.model)) return p;
+    return null;
+  }
+  function modelDefaultsHTML() {
+    if (!MC) { loadModels().then(() => { const el = $("#modelDefaultsGroup"); if (el) el.innerHTML = modelDefaultsHTML(); }); return '<div class="row">Lade Modelle …</div>'; }
+    const ds = settings.modelDefaults || {};
+    return [["global", "Allgemein"], ["agent", "Agenten"], ["optimize", "Optimieren"], ["job", "Aufträge"], ["talk", "Gespräche"]].map(([key, label]) => {
+      const current = ds[key], value = current ? current.engine + "|" + current.model : "";
+      const available = MC.engines.filter(c => key !== "agent" && key !== "job" || feat().kinds.includes(c.engine));
+      return '<div class="row"><div class="field"><label for="md-' + key + '">' + label + '</label><select id="md-' + key + '" data-model-default="' + key + '"><option value="">' + (key === "global" ? "Vorgabe des Anbieters" : "Allgemeiner Standard") + '</option>' + available.map(c => '<optgroup label="' + esc(c.name) + '">' + c.models.map(m => '<option value="' + esc(c.engine + "|" + m.id) + '"' + (value === c.engine + "|" + m.id ? " selected" : "") + ' data-noi18n>' + esc(m.name) + '</option>').join("") + '</optgroup>').join("") + '</select></div></div>';
+    }).join("");
+  }
   // Gültige Wahl für die Engine: Unbekanntes durch die Vorgabe ersetzt, Effort passend zum Modell (wie pick() im Server)
   function normPick(e, sel) {
     const c = catOf(e), out = { model: sel && sel.model || undefined, effort: sel && sel.effort || undefined };
@@ -222,7 +236,7 @@
     const p = normPick(e, sel), m = c.models.find(x => x.id === p.model);
     const btn = (k, v, on, inner) => '<button type="button" data-pick="' + ctx + '" data-eng="' + esc(e) + '" data-k="' + k + '" data-val="' + esc(v) + '" aria-pressed="' + on + '">' + inner + '</button>';
     const gid = "pk-" + ctx;
-    return '<div class="field" role="group" aria-labelledby="' + gid + 'm"><label id="' + gid + 'm">Modell</label><div class="radios">' + c.models.map(x => btn("model", x.id, x.id === p.model, '<span class="r"></span><span><b data-noi18n>' + esc(x.name) + '</b>' + (x.id === c.model && c.models.length > 1 ? ' <small class="muted">Vorgabe</small>' : "") + (x.desc ? '<small' + (e === "claude" ? "" : " data-noi18n") + '>' + esc(x.desc) + '</small>' : "") + '</span>')).join("") + '</div></div>' +
+    return '<div class="field" role="group" aria-labelledby="' + gid + 'm"><label id="' + gid + 'm">Modell</label><div class="radios">' + ((ctx === "job" || ctx === "new") ? btn("model", "", !sel?.model, '<span class="r"></span><span><b>Standardmodell</b></span>') : "") + c.models.map(x => btn("model", x.id, !!sel?.model && x.id === p.model || ctx === "cfg" && x.id === p.model, '<span class="r"></span><span><b data-noi18n>' + esc(x.name) + '</b>' + (x.id === c.model && c.models.length > 1 ? ' <small class="muted">Vorgabe</small>' : "") + (x.desc ? '<small' + (e === "claude" ? "" : " data-noi18n") + '>' + esc(x.desc) + '</small>' : "") + '</span>')).join("") + '</div></div>' +
       (m.efforts.length ? '<div class="field" role="group" aria-labelledby="' + gid + 'e"><label id="' + gid + 'e">Effort</label><div class="segw">' + m.efforts.map(x => btn("effort", x, x === p.effort, esc(EFF[x] || x))).join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>' : "");
   }
   // KI und Modell für einen Aufruf (Verbessern, Gespräch): jede eingerichtete KI mit jedem ihrer Modelle wählbar.
@@ -239,7 +253,7 @@
     if (!MC) { loadModels(); return ""; }
     const list = MC.engines.filter(c => c.models.length);
     if (list.reduce((n, c) => n + c.models.length, 0) < 2) return "";
-    return '<select class="optsel" ' + attr + (id ? ' id="' + id + '"' : "") + ' aria-label="' + esc(label) + '"' + (busy ? " disabled" : "") + '>' + list.map(c =>
+    return '<select class="optsel" ' + attr + (id ? ' id="' + id + '"' : "") + ' aria-label="' + esc(label) + '"' + (busy ? " disabled" : "") + '><option value=""' + (!cur || !cur.engine ? " selected" : "") + '>Standardmodell</option>' + list.map(c =>
       '<optgroup label="' + esc(AI_NAME[c.engine] || c.name) + '">' + c.models.map(x => '<option value="' + esc(c.engine + "|" + x.id) + '"' + (c.engine === cur.engine && x.id === cur.model ? " selected" : "") + ' data-noi18n>' + esc(x.name) + (x.id === c.model && c.models.length > 1 ? " " + T("(Vorgabe)") : "") + '</option>').join("") + '</optgroup>').join("") + '</select>';
   }
   const splitPick = v => { const i = String(v).indexOf("|"); return { engine: v.slice(0, i), model: v.slice(i + 1) }; };
@@ -247,8 +261,7 @@
   function optPick() {
     const saved = store.get("opt", null);
     if (saved) return engPick(saved);
-    const e = aiProv();
-    return engPick({ engine: e, model: store.get("optModel:" + e, e === "claude" ? store.get("optModel", "opus") : "") });
+    return {};
   }
   const optSelect = (id, busy) => engSelect("data-optmodel", id, optPick(), busy, "KI und Modell zum Verbessern");
 
@@ -1544,8 +1557,8 @@
   }
   // Nur Agents anbieten, die auf dem Rechner eingerichtet sind; die Shell geht immer
   const KIND_CHIP = { claude: "Claude Code", codex: "Codex", opencode: "Lokale KI" };
-  function kindChips() {
-    return [...feat().kinds, "shell"].map((k, i) => '<button type="button" aria-pressed="' + (i === 0) + '" data-chip data-kind="' + esc(k) + '">' + esc(KIND_CHIP[k] || (k === "shell" ? "Shell" : k)) + '</button>').join("");
+  function kindChips(selected) {
+    return [...feat().kinds, "shell"].map(k => '<button type="button" aria-pressed="' + (k === selected) + '" data-chip data-kind="' + esc(k) + '">' + esc(KIND_CHIP[k] || (k === "shell" ? "Shell" : k)) + '</button>').join("");
   }
   function kindHint(k) {
     const m = feat().localModel;
@@ -1579,6 +1592,7 @@
       '<div class="group" id="mailGroup">' + mailSetHTML() + '</div>' +
       '<div class="gh">Hintergrund-KI</div>' +
       '<div class="group" id="aiGroup">' + aiSetHTML() + '</div>' +
+      '<div class="gh">KI-Standardmodelle</div><div class="group" id="modelDefaultsGroup">' + modelDefaultsHTML() + '</div>' +
       '<div class="gh">Funktionen</div>' +
       '<div class="group" id="featGroup">' + featSetHTML() + '</div>' +
       '<div class="gh">Agents</div>' +
@@ -1738,6 +1752,7 @@
   // Modell fürs Gespräch: aus dem Katalog der Hintergrund-KI, je KI gemerkt; nur bei mehr als einem Modell
   // KI und Modell fürs Gespräch: jede eingerichtete KI wählbar, ohne Wahl die Hintergrund-KI; Modell je KI gemerkt
   function talkPick(v) {
+    if (!v.talkEngine && !v.talkModel && !Object.keys(v.talkModels || {}).length) return {};
     const e = v.talkEngine && catOf(v.talkEngine) ? v.talkEngine : aiProv();
     return engPick({ engine: e, model: (v.talkModels || {})[e] || (e === "claude" ? v.talkModel : "") });
   }
@@ -2149,7 +2164,7 @@
     const m = MODE[c.mode] || MODE.default;
     const gid = "cf-" + (pre || "x");
     return '<div class="field" role="group" aria-labelledby="' + gid + 'o"><label id="' + gid + 'o">Modus</label><div class="segw">' + MODES.map(x => '<button type="button" data-set="' + pre + 'mode" data-val="' + x.v + '" aria-pressed="' + (c.mode === x.v) + '">' + esc(x.s) + '</button>').join("") + '</div><div class="hint">' + esc(m.d) + '</div></div>' +
-      '<div class="field" role="group" aria-labelledby="' + gid + 'm"><label id="' + gid + 'm">Modell</label><div class="radios">' + MODELS.map(x => '<button type="button" data-set="' + pre + 'model" data-val="' + x.v + '" aria-pressed="' + (c.model === x.v) + '"><span class="r"></span><span><b>' + esc(x.n) + '</b>' + (x.d ? '<small>' + esc(x.d) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
+      '<div class="field" role="group" aria-labelledby="' + gid + 'm"><label id="' + gid + 'm">Modell</label><div class="radios">' + (pre ? '<button type="button" data-set="' + pre + 'model" data-val="" aria-pressed="' + !c.model + '"><span class="r"></span><span><b>Standardmodell</b></span></button>' : "") + MODELS.map(x => '<button type="button" data-set="' + pre + 'model" data-val="' + x.v + '" aria-pressed="' + (c.model === x.v) + '"><span class="r"></span><span><b>' + esc(x.n) + '</b>' + (x.d ? '<small>' + esc(x.d) + '</small>' : "") + '</span></button>').join("") + '</div></div>' +
       '<div class="field" role="group" aria-labelledby="' + gid + 'e"><label id="' + gid + 'e">Effort</label><div class="segw">' + EFFORTS.map(e => '<button type="button" data-set="' + pre + 'effort" data-val="' + e[0] + '" aria-pressed="' + (c.effort === e[0]) + '">' + esc(e[1]) + '</button>').join("") + '</div><div class="hint">Mehr Effort heißt gründlicher, aber langsamer und teurer.</div></div>';
   }
   // Laufender Agent ohne Claude (Codex, opencode): ein Tipp auf Modell oder Effort setzt die Sitzung mit den neuen Werten fort
@@ -2180,6 +2195,9 @@
   mcHooks.push(() => { if (state.tab === "agent" || state.agent) renderMain(); });
   const wtSuggest = () => { const d = new Date(), z = n => String(n).padStart(2, "0"); return "agent/" + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + "-" + z(d.getHours()) + z(d.getMinutes()); };
   async function openSheet() {
+    await loadModels();
+    if (areaPick("agent")) { draft.model = ""; draft.eng = {}; }
+    const preferred = areaPick("agent")?.engine, initialKind = feat().kinds.includes(preferred) ? preferred : feat().kinds[0];
     if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Projekt vorbelegen: das gerade geöffnete Projekt oder das des offenen Agents
     const here = state.list === "projects" && state.project ? projName(state.project) : (byId(state.agent) ? projName(projDir(byId(state.agent))) : "");
@@ -2191,12 +2209,12 @@
       // Eigener Worktree: nur für bestehende Projekte (ein neues Projekt hat noch kein Repository)
       '<div class="field" id="wtBox"' + (projects.length ? "" : " hidden") + '><div class="wtrow"><span id="wtL">In eigenem Worktree (eigener Branch)</span><button type="button" class="switch" role="switch" data-wt aria-checked="false" aria-labelledby="wtL"></button></div>' +
         '<div class="newspace" id="wtNameBox"><input id="wtBranch" value="' + esc(wtSuggest()) + '" aria-label="Name des Branches" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner &lt;Projekt&gt;-&lt;Branch&gt; im Projektordner als git worktree an und startet den Agent dort. Einen vorhandenen Branch checkt er aus, sonst entsteht er neu vom aktuellen Stand.</div></div></div>' +
-      '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips() + '</div><div class="hint" id="kindHint">' + esc(kindHint(feat().kinds[0])) + '</div></div>' +
-      '<div id="draftCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? "" : " hidden") + '>' + cfgFields(draft, "new-") + '</div>' +
-      '<div id="engCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? " hidden" : "") + '>' + (feat().kinds[0] === "claude" ? "" : pickFields("new", feat().kinds[0], draft.eng[feat().kinds[0]])) + '</div>' +
+      '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips(initialKind) + '</div><div class="hint" id="kindHint">' + esc(kindHint(initialKind)) + '</div></div>' +
+      '<div id="draftCfg" style="display:grid;gap:14px"' + (initialKind === "claude" ? "" : " hidden") + '>' + cfgFields(draft, "new-") + '</div>' +
+      '<div id="engCfg" style="display:grid;gap:14px"' + (initialKind === "claude" ? " hidden" : "") + '>' + (initialKind === "claude" ? "" : pickFields("new", initialKind, draft.eng[initialKind])) + '</div>' +
       '<div class="field" id="firstMsg"><label for="nt">Erste Nachricht (optional)</label><textarea id="nt" rows="3" placeholder="Was soll der Agent tun?"></textarea></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-start style="flex:1">Starten</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
-    newKind = feat().kinds[0];
+    newKind = initialKind;
     loadModels(true);
   }
   // Verbrauch: Zahlen kurz in der Sprache der App ("241,7 Mio" oder "241.7M", "818k"), Kosten in US-Dollar wie in der API-Preisliste
@@ -2812,7 +2830,7 @@
     toast("Starte " + (KIND_NAME[kind] || "Agent") + " …");
     const body = { agent: kind };
     if (kind === "claude") Object.assign(body, { mode: draft.mode, model: draft.model, effort: draft.effort });
-    if (kind !== "claude") { await loadModels(); const p = normPick(kind, draft.eng[kind]); Object.assign(body, { model: p.model, effort: p.effort }); }
+    if (kind !== "claude") { await loadModels(); const p = draft.eng[kind]?.model ? normPick(kind, draft.eng[kind]) : {}; Object.assign(body, { model: p.model, effort: p.effort }); }
     try {
       await API.post("/api/shells/" + enc(id) + "/agent", body);
       state.shell = null;
@@ -2849,7 +2867,7 @@
     const body = { agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
     // Modell und Effort gehören zum gewählten Agent: bei Claude die Claude-Wahl samt Modus, sonst die der Engine
     if (wt) body.worktree = wt;
-    if (kind !== "claude" && kind !== "shell") { const p = normPick(kind, draft.eng[kind]); draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
+    if (kind !== "claude" && kind !== "shell") { const p = draft.eng[kind]?.model ? normPick(kind, draft.eng[kind]) : {}; draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
     store.set("newDraft", draft);
     closeSheet(); toast("Starte …");
     try {
@@ -3140,7 +3158,7 @@
     if (t.hasAttribute("data-cfg")) { openCfg(); return; }
     if (t.dataset.pick === "new") {
       // Anderes Modell: bisheriger Effort bleibt, wenn das neue Modell ihn kennt, sonst dessen Vorgabe
-      const e = t.dataset.eng; draft.eng[e] = normPick(e, Object.assign(normPick(e, draft.eng[e]), { [t.dataset.k]: t.dataset.val }));
+      const e = t.dataset.eng; draft.eng[e] = t.dataset.k === "model" && !t.dataset.val ? {} : normPick(e, Object.assign(normPick(e, draft.eng[e]), { [t.dataset.k]: t.dataset.val }));
       $("#engCfg").innerHTML = pickFields("new", e, draft.eng[e]); return;
     }
     if (t.dataset.pick === "cfg") {
@@ -3618,7 +3636,7 @@
   // Name und Abo der Hintergrund-KI (Aufträge, Live-Gespräch): Claude, Codex oder eigene API
   const aiName = () => ({ claude: "Claude", codex: "Codex" })[aiProv()] || "die KI";
   const aiPlan = () => ({ claude: "dein Claude-Abo", codex: "dein ChatGPT-Abo", opencode: "deine lokale KI", openai: "deine eigene API" })[aiProv()] || "deine Hintergrund-KI";
-  window.HerdrUI = { API, esc, modal: openModal, focusSel, voice: () => ("speechSynthesis" in window ? appVoice() : null), features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
+  window.HerdrUI = { API, esc, modal: openModal, focusSel, voice: () => ("speechSynthesis" in window ? appVoice() : null), features: feat, toast, mdText, usd, aiName, aiPlan, aiProv, loadModels, catOf, areaPick, normPick, pickFields, engModelName, optSelect, optPick, KIND_CHIP, rerender: () => { if (state.tab === "jobs") renderMain(); }, agent: id => byId(id), feedOf: id => feeds[id] };
   setInterval(() => { if (document.visibilityState === "visible") loadBrief(); }, 5 * 60_000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadBrief(); });
   if ("serviceWorker" in navigator) {
@@ -3654,9 +3672,17 @@
   // Aufgeklappte Erklärung beim Neuzeichnen offen lassen
   document.addEventListener("toggle", e => { const d = e.target; if (d && d.dataset && d.dataset.tipx) tipOpen[d.dataset.tipx] = d.open; }, true);
   document.addEventListener("change", e => {
+    if (e.target?.dataset?.modelDefault) {
+      const key = e.target.dataset.modelDefault, defs = { ...(settings.modelDefaults || {}) };
+      if (e.target.value) defs[key] = splitPick(e.target.value); else delete defs[key];
+      API.put("/api/settings", { ...settings, modelDefaults: defs }).then(s => { settings = s; toast("Gespeichert"); }, err => { toast(err.message); const el = $("#modelDefaultsGroup"); if (el) el.innerHTML = modelDefaultsHTML(); }); return;
+    }
     if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
-    if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { store.set("opt", splitPick(e.target.value)); return; }
-    if (e.target && e.target.matches && e.target.matches("[data-talkpick]")) { const p = splitPick(e.target.value); integ.tts.talkEngine = p.engine; integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [p.engine]: p.model }); saveTtsSet({ talkEngine: p.engine, talkModels: { [p.engine]: p.model } }).catch(err => toast(err.message)); return; }
+    if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { store.set("opt", e.target.value ? splitPick(e.target.value) : null); return; }
+    if (e.target && e.target.matches && e.target.matches("[data-talkpick]")) {
+      if (!e.target.value) { const clear = Object.fromEntries(Object.keys(integ.tts.talkModels || {}).map(k => [k, ""])); saveTtsSet({ talkEngine: "", talkModel: "", talkModels: clear }).catch(err => toast(err.message)); return; }
+      const p = splitPick(e.target.value); integ.tts.talkEngine = p.engine; integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [p.engine]: p.model }); saveTtsSet({ talkEngine: p.engine, talkModels: { [p.engine]: p.model } }).catch(err => toast(err.message)); return;
+    }
     if (e.target.id === "np") { const wb = $("#wtBox"); if (wb) wb.hidden = e.target.value === "__new__"; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
   });
