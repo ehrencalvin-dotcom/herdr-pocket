@@ -1784,6 +1784,7 @@
   function loadPr() { API.get("/api/prtest").then(v => { prt = v; paintPr(); }).catch(() => { prt = null; paintPr(); }); }
   function setUpd(v) {
     upd = v;
+    if (v && v.boot && bootSeen == null) bootSeen = v.boot;
     const ready = !!(v && v.available && !v.blocker);
     document.querySelectorAll('[data-tab="settings"]').forEach(b => b.classList.toggle("upd", ready));
     const g = $("#updGroup"); if (g) g.innerHTML = updSetHTML();
@@ -1793,11 +1794,13 @@
   function loadUpd() { API.get("/api/update").then(v => { setUpd(v); if (!v.docker) loadPr(); }).catch(() => {}); }
   // Im PR-Test: einmal melden, dass die Oberfläche fertig geladen hat (erste Darstellung da und /api/update sagt prtest).
   // Erst damit und nach einer Minute Laufzeit gilt der PR als gesund; sonst setzt der Wächter nach 3 Minuten zurück.
-  let aliveSent = false;
+  // Nur eine Seite, die vom laufenden Serverprozess geladen wurde, meldet: ein alter Tab sieht nach dem Neustart
+  // eine andere Startkennung (boot) als beim Laden und schweigt.
+  let aliveSent = false, bootSeen = null;
   function prAlive() {
-    if (aliveSent || !loaded || !upd || upd.state !== "prtest") return;
+    if (aliveSent || !loaded || !upd || upd.state !== "prtest" || !upd.boot || upd.boot !== bootSeen) return;
     aliveSent = true;
-    API.post("/api/prtest/alive").catch(() => { aliveSent = false; });
+    API.post("/api/prtest/alive", { boot: upd.boot }).catch(() => { aliveSent = false; });
   }
   // Fortschritt wie beim Update: Anfrage, Neustart abwarten, Seite neu laden
   async function restartFlow(call, busyText, doneText, failText) {

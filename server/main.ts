@@ -71,7 +71,7 @@ import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { checkReleaseImage, checkReleaseGit, channelFor } from "./release.ts";
-import { appState, checkPrUpdate, canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, readMarker, worktreeLock, viewState, isHealthy, switchGate, HEALTHY_AFTER, PR_CHANGED, type AppState } from "./prtest.ts";
+import { appState, checkPrUpdate, canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, readMarker, worktreeLock, viewState, isHealthy, aliveFromThisBoot, switchGate, HEALTHY_AFTER, PR_CHANGED, type AppState } from "./prtest.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
 import { BrowserPower, PowerError } from "./browserpower.ts";
@@ -156,12 +156,14 @@ let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, update
 let appSt: AppState | null = null;   // Zustand des App-Ordners aus der letzten Prüfung (nur ohne Docker)
 // Gesundmeldung im PR-Test: eine Minute Laufzeit und einmal fertig geladene Oberfläche, was zuletzt eintritt, meldet
 const STARTED_AT = Date.now();
+const BOOT_ID = crypto.randomUUID();   // Startkennung dieses Prozesses, geht mit /api/update an die Seite
 let uiAlive = false;
+// Während eines Wechsels oder Zurück (updateBusy) nie gesund melden: der Marker gehört dann schon dem neuen Stand.
 function tryHealthy() {
-  if (DOCKER || !isHealthy(STARTED_AT, Date.now(), uiAlive) || !readMarker(STATE_DIR)) return;
-  void appState(exec, APP_ROOT, STATE_DIR).then(s => { if (s.kind === "prtest") markHealthy(STATE_DIR); }).catch(e => console.error("Gesundmeldung:", e));
+  if (DOCKER || updateBusy || !isHealthy(STARTED_AT, Date.now(), uiAlive) || !readMarker(STATE_DIR)) return;
+  void appState(exec, APP_ROOT, STATE_DIR).then(s => { if (s.kind === "prtest" && !updateBusy) markHealthy(STATE_DIR); }).catch(e => console.error("Gesundmeldung:", e));
 }
-const updateView = () => ({ ...(update || {}), state: viewState(DOCKER, appSt), lock: appSt?.lock ?? null, pr: appSt?.marker ? { number: appSt.marker.number, title: appSt.marker.title, state: update?.pr?.number === appSt.marker.number ? update.pr.state : undefined } : null, error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
+const updateView = () => ({ ...(update || {}), boot: BOOT_ID, state: viewState(DOCKER, appSt), lock: appSt?.lock ?? null, pr: appSt?.marker ? { number: appSt.marker.number, title: appSt.marker.title, state: update?.pr?.number === appSt.marker.number ? update.pr.state : undefined } : null, error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
 // Updates kommen nur aus Releases (server/release.ts). Ohne Docker zuerst der Zustand des App-Ordners: nur auf main
 // gibt es Updates, auf einem fremden Zweig oder im PR-Test wird nicht geholt.
 async function checkNow(): Promise<UpdateInfo> {
@@ -1159,7 +1161,8 @@ async function route(req: Request, url: URL): Promise<Response> {
     // Die Oberfläche hat im PR-Test einmal fertig geladen: zusammen mit einer Minute Laufzeit heißt das gesund.
     // Keine PR-Berechtigung nötig (Anmeldung wie überall in der App), wirkt nur mit Marker im Zustand PR-Test.
     if (req.method === "POST" && p === "/api/prtest/alive") {
-      if (!readMarker(STATE_DIR)) return json({ ok: false });
+      const b = await req.json().catch(() => ({})) as { boot?: unknown };
+      if (!aliveFromThisBoot(b.boot, BOOT_ID) || !readMarker(STATE_DIR)) return json({ ok: false });
       const st = await appState(exec, APP_ROOT, STATE_DIR);
       if (st.kind !== "prtest") return json({ ok: false });
       uiAlive = true;

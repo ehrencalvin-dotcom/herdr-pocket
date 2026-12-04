@@ -312,6 +312,11 @@ export const HEALTHY_AFTER = 60_000;
 export function isHealthy(startedAt: number, now: number, uiAlive: boolean): boolean {
   return uiAlive && now - startedAt >= HEALTHY_AFTER;
 }
+// Die Meldung zählt nur von einer Seite, die von DIESEM Serverprozess geladen wurde: sie schickt die Startkennung mit,
+// die sie in ihrer ersten /api/update-Antwort gesehen hat. Ein schon offener Tab der alten Version kennt nur die alte.
+export function aliveFromThisBoot(sent: unknown, boot: string): boolean {
+  return typeof sent === "string" && sent !== "" && sent === boot;
+}
 
 // Zustand für /api/update: im Docker-Betrieb immer Production; ohne Docker erst, wenn der App-Ordner geprüft ist
 // (bis dahin undefined: kein Banner, aber auch keine Behauptung, es sei Production)

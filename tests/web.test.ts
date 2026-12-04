@@ -5072,7 +5072,7 @@ test("PR testen: Banner reserviert Platz (Klasse am App-Element), Zurück auch o
 test("PR testen: nach dem ersten Laden meldet die Oberfläche einmal alive, nur im Zustand PR-Test", async () => {
   const wu = UPD;
   try {
-    for (const [upd, want] of [[{ state: "prtest", pr: { number: 26, title: "T", state: "open" }, available: false, blocker: null }, 1], [PRODUCTION, 0], [{ state: undefined, pr: null }, 0]] as const) {
+    for (const [upd, want] of [[{ boot: "b1", state: "prtest", pr: { number: 26, title: "T", state: "open" }, available: false, blocker: null }, 1], [{ ...PRODUCTION, boot: "b1" }, 0], [{ boot: "b1", state: undefined, pr: null }, 0]] as const) {
       UPD = { ...wu, ...upd };
       calls.length = 0;
       const w = await boot();
@@ -5083,8 +5083,25 @@ test("PR testen: nach dem ersten Laden meldet die Oberfläche einmal alive, nur 
       await tick(60);
       const alive = calls.filter(c => c.p === "/api/prtest/alive");
       expect(alive.length).toBe(want);
-      if (want) expect(alive[0].m).toBe("POST");
+      if (want) { expect(alive[0].m).toBe("POST"); expect(alive[0].body).toEqual({ boot: "b1" }); }
       await w.happyDOM.abort(); w.close();
     }
+  } finally { UPD = wu; }
+});
+
+test("PR testen: ein schon offener Tab meldet nach dem Neustart in den PR kein alive (andere Startkennung)", async () => {
+  const wu = UPD;
+  try {
+    UPD = { ...wu, ...PRODUCTION, boot: "alt" };
+    calls.length = 0;
+    const w = await boot();
+    await tick(120);
+    // Neustart: der neue Prozess meldet prtest mit neuer Startkennung, die alte Seite hört es per WebSocket
+    UPD = { ...wu, boot: "neu", state: "prtest", pr: { number: 26, title: "T", state: "open" }, available: false, blocker: null };
+    FakeWS.last!.push({ type: "update", data: UPD });
+    FakeWS.last!.push({ type: "state", data: STATE });
+    await tick(120);
+    expect(calls.filter(c => c.p === "/api/prtest/alive").length).toBe(0);
+    await w.happyDOM.abort(); w.close();
   } finally { UPD = wu; }
 });

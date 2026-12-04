@@ -60,7 +60,7 @@ test("worktreeLock: weitere Worktrees oder selbst verknüpft sperren", async () 
 
 // ---------- Task 4: Berechtigung, PR-Liste, Wechsel und Rückkehr ----------
 import { existsSync, mkdirSync, readFileSync as rf, statSync, readdirSync } from "fs";
-import { canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, isHealthy, viewState, switchGate, GUARD_MISSING } from "../server/prtest.ts";
+import { canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, isHealthy, aliveFromThisBoot, viewState, switchGate, GUARD_MISSING } from "../server/prtest.ts";
 import { UpdateError } from "../server/update.ts";
 import { CHECK_STATE } from "../server/git.ts";
 
@@ -456,4 +456,12 @@ test("checkPrUpdate: geschlossener und gemergter PR", async () => {
     expect(blocker({ ...({} as any), pr: { number: 7, title: "", state: want }, behind: 0 })).toContain(want === "merged" ? "gemergt" : "geschlossen");
   }
   await expect(checkPrUpdate(ghExec({ "pr view 7": { code: 1, out: "" } }), x.app, "o/r", m)).rejects.toThrow("gh pr view");
+});
+
+test("aliveFromThisBoot: nur die Startkennung des laufenden Prozesses zählt", () => {
+  expect(aliveFromThisBoot("b2", "b2")).toBe(true);
+  expect(aliveFromThisBoot("b1", "b2")).toBe(false);
+  expect(aliveFromThisBoot(undefined, "b2")).toBe(false);
+  expect(aliveFromThisBoot("", "")).toBe(false);
+  expect(aliveFromThisBoot(42, "42")).toBe(false);
 });
