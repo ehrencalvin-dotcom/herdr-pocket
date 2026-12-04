@@ -1,5 +1,7 @@
-// Claude Code beim ersten Start ohne Rückfragen: Nach der Anmeldung über die App ("claude auth login") fehlen die
-// abgeschlossene Einrichtung und das Theme, dann zeigt Claude im Fenster erst die Theme-Auswahl. Dazu kommt für jeden
+// Claude Code beim ersten Start ohne Rückfragen: Nach der Anmeldung über die App ("claude auth login") fehlt die
+// abgeschlossene Einrichtung, dann zeigt Claude im Fenster erst die Theme-Auswahl. hasCompletedOnboarding reicht;
+// ein Theme schreibt Claude beim Start nicht zurück, es hier zu setzen hieße, die Datei vor jedem Start neu zu schreiben
+// (während laufende Sitzungen sie ebenfalls schreiben). Dazu kommt für jeden
 // neuen Projektordner die Vertrauensfrage. Vertrauen erbt Claude vom übergeordneten Ordner, also reicht der Ordner
 // mit den Projekten. Nur fehlende Angaben werden ergänzt; eine Datei, die sich nicht lesen lässt, bleibt unberührt.
 import { readFileSync, writeFileSync, renameSync, chmodSync } from "fs";
@@ -12,7 +14,6 @@ export function prepareClaude(home: string, projectsRoot: string): boolean {
   if (!d || typeof d !== "object" || Array.isArray(d)) return false;
   let changed = false;
   if (d.hasCompletedOnboarding !== true) { d.hasCompletedOnboarding = true; changed = true; }
-  if (!d.theme) { d.theme = "dark"; changed = true; }
   if (projectsRoot) {
     if (!d.projects || typeof d.projects !== "object") d.projects = {};
     const p = d.projects[projectsRoot] && typeof d.projects[projectsRoot] === "object" ? d.projects[projectsRoot] : (d.projects[projectsRoot] = {});
