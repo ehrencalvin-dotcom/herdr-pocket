@@ -74,7 +74,7 @@ export async function telegramChatTitle(token: string, id: string, fetchFn: type
 export const TTS_DEFAULT = {
   baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "marin",
   instructions: "Sprich natürlich, warm und zügig, wie in einem lockeren Gespräch auf Deutsch.",
-  talkModel: "sonnet",
+  talkModel: "",
   // Modell fürs Gespräch je Hintergrund-KI (claude, codex, opencode); talkModel bleibt für Claude (ältere Einstellungen)
   talkModels: {} as Record<string, string>,
   // KI fürs Gespräch: "" = die Hintergrund-KI, sonst claude, codex, opencode oder openai (eigene API)
@@ -112,8 +112,8 @@ export function saveTts(dir: string, b: Record<string, unknown>) {
   const tms: Record<string, string> = { ...(cur.talkModels || {}) };
   if (b.talkModel !== undefined) {
     const tm = String(b.talkModel);
-    if (!TALK_MODELS.includes(tm)) throw new IntegError("Unbekanntes Modell für das Gespräch");
-    tms.claude = tm;
+    if (tm && !TALK_MODELS.includes(tm)) throw new IntegError("Unbekanntes Modell für das Gespräch");
+    if (tm) tms.claude = tm; else delete tms.claude;
   }
   const inTm = b.talkModels && typeof b.talkModels === "object" ? b.talkModels as Record<string, unknown> : {};
   for (const [e, v] of Object.entries(inTm)) {
@@ -122,7 +122,7 @@ export function saveTts(dir: string, b: Record<string, unknown>) {
     if (m && !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$/.test(m)) throw new IntegError("Unbekanntes Modell für das Gespräch");
     if (m) tms[e] = m; else delete tms[e];
   }
-  const talkModel = tms.claude && TALK_MODELS.includes(tms.claude) ? tms.claude : cur.talkModel;
+  const talkModel = b.talkModel === "" ? "" : tms.claude && TALK_MODELS.includes(tms.claude) ? tms.claude : cur.talkModel;
   const talkEngine = String(b.talkEngine ?? cur.talkEngine ?? "");
   if (talkEngine && !TALK_ENGINES.includes(talkEngine)) throw new IntegError("Unbekannte KI für das Gespräch");
   writeJson("tts.json", { baseUrl, model, voice, instructions, talkModel, talkModels: tms, talkEngine }, dir);

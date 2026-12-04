@@ -18,7 +18,7 @@ import { Activity, LABEL, answerLabel, toJsonl } from "./activity.ts";
 import { readSession, transcriptPath, type SessionInfo } from "./transcript.ts";
 import { readAgentLog, agentLogMtime, searchCodex, searchOpencode, agentSessionExists, codexSessionFallback, codexSessionFits, codexUsage } from "./agentlogs.ts";
 import { codexModels } from "./codexmodels.ts";
-import { catalogs, catalogOf, pick, CLAUDE_MODELS } from "./models.ts";
+import { catalogs, catalogOf, pick, CLAUDE_MODELS, defaultForArea, withGlobalModel, type ModelArea, type ModelDefaults } from "./models.ts";
 import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
@@ -214,11 +214,13 @@ const poller = new Poller();
 poller.sessionCheck = a => a.kind !== "codex" || codexSessionFits(a.sessionId!, [a.cwd, a.home]);
 poller.sessionFallback = (a, all) => (a.kind === "codex" && (FEATURES.kinds || []).includes("codex") ? codexSessionFallback(a, all) : null);
 const actions = new Actions(undefined as any, () => poller.snapshot);
+let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
 actions.beforeClaude = () => { prepareClaude(homedir(), PROJECTS_ROOT); };
 // Ein Modellkatalog für alle Stellen, an denen ein Modell gewählt wird (models.ts)
 // Abo-Verbrauch je Agent-Art (Senden nach dem Zurücksetzen, Warnung bei 80 und 95 Prozent)
 const USAGE_SRC = { claude: () => usageView(readJson("usage.json", null)), codex: () => (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 const modelCatalogs = () => catalogs({ kinds: FEATURES.kinds || [], home: homedir(), localModel: FEATURES.localModel, apiModel: aiSettings.baseUrl ? aiSettings.model : "" });
+const areaDefault = (area: ModelArea) => defaultForArea(modelCatalogs(), settings.modelDefaults, area);
 actions.catalogs = modelCatalogs;
 
 // Aufräumen: angehängte Dateien und Bilder nach einer Frist (Vorgabe 30 Tage, 0 = nie), stündlich geprüft
@@ -259,8 +261,8 @@ setInterval(() => jobs.tick(), 30_000);
 let aiSettings = loadAi(STATE_DIR);
 const aiProvider = () => pickProvider(aiSettings, FEATURES.kinds || ["claude"]);
 // KI für einen Aufruf: ausdrücklich gewählt (Verbessern, Gespräch), sonst die Hintergrund-KI. Nur, was eingerichtet ist (Katalog).
-const aiEngine = (want?: unknown): Provider | string => {
-  const e = want ? String(want) : aiProvider();
+const aiEngine = (want?: unknown, area: ModelArea = "optimize"): Provider | string => {
+  const e = want ? String(want) : areaDefault(area)?.engine || aiProvider();
   if (!e) return "Kein KI-Anbieter eingerichtet";
   return catalogOf(modelCatalogs(), e) ? e as Provider : "Diese KI ist hier nicht eingerichtet";
 };
@@ -274,15 +276,20 @@ jobs.check = (engine, model, effort) => {
   const cat = catalogOf(modelCatalogs(), engine);
   if (!cat) return "Unbekannter Agent";
   const r = pick(cat, { model, effort }, true);
-  return typeof r === "string" ? r : { model: r.model || "", effort: r.effort || "" };
+  return typeof r === "string" ? r : { model: model ? r.model || "" : "", effort: effort ? r.effort || "" : "" };
 };
-jobs.defaultEngine = () => { const p = aiProvider(); return p && jobEngines().includes(p) ? p : jobEngines()[0] || "claude"; };
+jobs.defaultEngine = () => { const p = areaDefault("job")?.engine || aiProvider(); return p && jobEngines().includes(p) ? p : jobEngines()[0] || "claude"; };
+jobs.resolveModel = j => {
+  const cat = catalogOf(modelCatalogs(), j.engine || "claude");
+  const r = cat && pick(withGlobalModel(cat, areaDefault("job")), { model: j.model || undefined, effort: j.effort || undefined }, false);
+  return r && typeof r !== "string" ? { ...j, model: r.model || "", effort: r.effort || "" } : j;
+};
 jobs.runner = (j, prompt, timeoutMs) => {
   const env: Record<string, string> = jobChat(j) ? { HERDR_TELEGRAM_CHAT: jobChat(j) } : {};
   const sp: Spawn = (cmd, cwd, t) => jobSpawn(cmd, cwd, t, env);
   // Modell inzwischen nicht mehr in der Liste (z. B. von Codex abgekündigt): Vorgabe statt Fehlschlag
   const cat = catalogOf(modelCatalogs(), j.engine);
-  const r = cat ? pick(cat, { model: j.model || undefined, effort: j.effort || undefined }, false) : { model: j.model || undefined, effort: j.effort || undefined };
+  const r = cat ? pick(withGlobalModel(cat, areaDefault("job")), { model: j.model || undefined, effort: j.effort || undefined }, false) : { model: j.model || undefined, effort: j.effort || undefined };
   const mo = typeof r === "string" ? {} : r;
   if (j.engine === "codex") return runCodexJob(sp, prompt, j.cwd, timeoutMs, mo);
   if (j.engine === "opencode") return runOpencodeJob(sp, prompt, j.cwd, timeoutMs, mo.model);
@@ -291,11 +298,11 @@ jobs.runner = (j, prompt, timeoutMs) => {
 // Ältere Aufträge liefen über die Hintergrund-KI (Claude oder Codex): einmal so festschreiben
 jobs.migrate(() => (aiProvider() === "codex" && jobEngines().includes("codex") ? "codex" : "claude"));
 // Modell der Hintergrund-KI aus ihrem Katalog: strict für Auswahlen der Oberfläche, sonst Vorgabe statt Unbekanntem
-function aiModel(want: unknown, strict: boolean, engine?: string | null): { model?: string; effort?: string } | string {
+function aiModel(want: unknown, strict: boolean, engine?: string | null, area: ModelArea = "optimize"): { model?: string; effort?: string } | string {
   const p = engine || aiProvider(); if (!p) return "Kein KI-Anbieter eingerichtet";
   const cat = catalogOf(modelCatalogs(), p);
   if (!cat) return {};
-  return pick(cat, { model: want ? String(want) : undefined }, strict);
+  return pick(withGlobalModel(cat, areaDefault(area)), { model: want ? String(want) : undefined }, strict);
 }
 const aiView = () => { const p = aiProvider(); return { ...aiSettings, hasKey: !!aiKey(STATE_DIR), effective: p, jobs: canRunJobs(FEATURES.kinds || []) }; };
 function broadcastJobs() { const msg = JSON.stringify({ type: "jobs" }); for (const c of clients) { try { c.send(msg); } catch {} } }
@@ -313,7 +320,6 @@ const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
 // Agents, an die gerade eine Nachricht aus der Warteschlange geht (Statuswechsel und Wiederholung teilen sich das)
 const delivering = new Set<string>();
 const activity = new Activity();
-let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
 // Sprache für Push-Nachrichten und Mails: die zuletzt in der App gewählte
 const L = () => settings.lang || "en";
 // Name der App (Einstellungen), auch Absendername von Mails
@@ -832,7 +838,8 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const kind = r[2] === "claude" ? "claude" : String(b.agent || "");
     if (!(FEATURES.kinds || []).includes(kind)) return fail(400, "Dieser Agent ist nicht eingerichtet");
-    await actions.agentHere(r[1], kind, { mode: b.mode, model: b.model, effort: b.effort }); return json({ ok: true });
+    const def = areaDefault("agent");
+    await actions.agentHere(r[1], kind, { mode: b.mode, model: b.model || (def?.engine === kind ? def.model : undefined), effort: b.effort }); return json({ ok: true });
   }
   if (req.method === "DELETE" && (r = m(/^\/api\/panes\/([^/]+)$/))) { await actions.closePane(r[1]); return json({ ok: true }); }
   if (req.method === "DELETE" && (r = m(/^\/api\/spaces\/([^/]+)$/))) { await actions.closeSpace(r[1]); return json({ ok: true }); }
@@ -885,8 +892,8 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (!t || t.closed || b.reset) {
       t?.close();
       // KI fürs Gespräch: eingestellt (falls noch eingerichtet), sonst die Hintergrund-KI
-      const te = aiEngine(talkEngine(STATE_DIR) || undefined), tEng = PROVIDERS.includes(te as Provider) ? te as Provider : aiProvider()!;
-      t = new Talk(talkStarter(aiCtx(tEng)!, startClaude("/tmp", TOOL_ENV)), (() => { const mo = aiModel(talkModel(STATE_DIR, tEng), false, tEng); return typeof mo === "string" ? "" : mo.model || ""; })(), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
+      const te = aiEngine(talkEngine(STATE_DIR) || undefined, "talk"), tEng = PROVIDERS.includes(te as Provider) ? te as Provider : aiProvider()!;
+      t = new Talk(talkStarter(aiCtx(tEng)!, startClaude("/tmp", TOOL_ENV)), (() => { const mo = aiModel(talkModel(STATE_DIR, tEng), false, tEng, "talk"); return typeof mo === "string" ? "" : mo.model || ""; })(), systemPrompt({ project: a.project, cwd: a.cwd, title: a.title, status: a.status }, info), info?.feed.length || 0);
       talks.set(a.id, t); talkEng.set(a.id, tEng);
     } else {
       const news = feedSince(info?.feed || [], t.seen);
@@ -1246,6 +1253,10 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (b.codexModel || b.codexEffort) { model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined; }
       else if (model && CLAUDE_MODELS.some(x => x.id === model) && !catalogOf(modelCatalogs(), agent)?.models.some(x => x.id === model)) { model = undefined; effort = undefined; }
     }
+    const def = areaDefault("agent");
+    if (!model && def?.engine === agent) model = def.model;
+    if (agent === "claude" && !model) model = "opus";
+    if (agent === "claude" && !effort) effort = "high";
     let pane;
     try { pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent }); }
     catch (e) { if (wt) await dropWorktree(exec, repoDir, wt).catch(() => {}); throw e; }
@@ -1413,7 +1424,19 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
+    let modelDefaults = settings.modelDefaults;
+    if (b.modelDefaults !== undefined) {
+      if (!b.modelDefaults || typeof b.modelDefaults !== "object" || Array.isArray(b.modelDefaults)) return fail(400, "Modellvorgaben sind ungültig");
+      modelDefaults = {};
+      for (const [area, value] of Object.entries(b.modelDefaults)) {
+        if (!["global", "agent", "optimize", "job", "talk"].includes(area)) return fail(400, "Unbekannter Modellbereich");
+        if (value === null) continue;
+        const v = value as any, cat = typeof v?.engine === "string" ? catalogOf(modelCatalogs(), v.engine) : null;
+        if (!cat || typeof v.model !== "string" || !cat.models.some(m => m.id === v.model)) return fail(400, "Unbekanntes Modell");
+        (modelDefaults as any)[area] = { engine: cat.engine, model: v.model };
+      }
+    }
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust, modelDefaults };
     setAppLang(lang);
     writeJson("settings.json", settings); return json(settings);
   }

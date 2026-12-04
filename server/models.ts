@@ -13,6 +13,22 @@ export type Engine = "claude" | "codex" | "opencode" | "openai";
 export type ModelOpt = { id: string; name: string; desc: string; efforts: string[]; effort: string | null };
 export type Catalog = { engine: Engine; name: string; models: ModelOpt[]; model: string | null; hint: string };
 export type Pick = { model?: string; effort?: string };
+export type GlobalModel = { engine: Engine; model: string };
+export type ModelArea = "agent" | "optimize" | "job" | "talk";
+export type ModelDefaults = Partial<Record<"global" | ModelArea, GlobalModel>>;
+
+// Explizite Ausnahmen bleiben erhalten; ein gemeinsamer Standard spart wiederholte Einstellungen.
+export function withGlobalModel(cat: Catalog, global?: GlobalModel | null): Catalog {
+  return global?.engine === cat.engine && cat.models.some(m => m.id === global.model)
+    ? { ...cat, model: global.model } : cat;
+}
+
+export function defaultForArea(list: Catalog[], defaults: ModelDefaults | undefined, area: ModelArea): GlobalModel | undefined {
+  for (const candidate of [defaults?.[area], defaults?.global]) {
+    if (candidate && catalogOf(list, candidate.engine)?.models.some(m => m.id === candidate.model)) return candidate;
+  }
+  return undefined;
+}
 
 export const ENGINE_NAME: Record<Engine, string> = { claude: "Claude Code", codex: "Codex", opencode: "opencode", openai: "Eigene API" };
 export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];

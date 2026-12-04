@@ -219,6 +219,7 @@ export class JobStore {
   // Prüfung gegen den Modellkatalog und Agent für neue Aufträge ohne Angabe (setzt main.ts)
   check: JobCheck | undefined = undefined;
   defaultEngine: () => string = () => "claude";
+  resolveModel: (j: Job) => Job = j => j;
   private lastMinute = new Map<string, string>();
   private prevTick: Date | null = null;
   // Zustellung (Telegram, Mail, Push) darf den Auftrag nicht ewig als "läuft" festhalten
@@ -285,7 +286,7 @@ export class JobStore {
       const appMail = this.appMail();
       const alt = (j.engine || "claude") !== "claude" ? (this.runner ? await this.runner(j, jobPrompt(j, new Date(), lastOk, appMail), this.timeoutMs) : null) : null;
       if ((j.engine || "claude") !== "claude" && !alt) throw new Error("Für diesen Agent ist kein Ablauf eingerichtet");
-      const r = alt ? { code: alt.code, out: "", err: alt.err } : await this.spawn(claudeArgs(j, lastOk, appMail), j.cwd, this.timeoutMs, this.envOf(j));
+      const r = alt ? { code: alt.code, out: "", err: alt.err } : await this.spawn(claudeArgs(this.resolveModel(j), lastOk, appMail), j.cwd, this.timeoutMs, this.envOf(j));
       const res = alt ? { text: alt.text, cost: alt.cost, ok: alt.ok } : parseResult(r.out);
       run = { at, ms: Date.now() - at, ok: r.code === 0 && res.ok, text: res.text || r.err.trim().slice(-2000), cost: res.cost, manual, delivered: [] };
       if (r.code !== 0 && !res.text) run.error = r.err.trim().slice(-500) || "Beendet mit Code " + r.code;
