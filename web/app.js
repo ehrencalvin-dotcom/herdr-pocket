@@ -497,8 +497,15 @@
   const withPaths = (key, v) => v.replace(/\[(?:Bild|Datei) (\d+)\](?=(\S?))/g, (m, n, next) => { const p = imgs[key] && imgs[key][n]; return p ? p + (next ? " " : "") : m; });
 
   // Feed
+  // Zeit einer Nachricht: von heute nur die Uhrzeit, sonst mit Datum; ohne Zeit (ältere Verläufe) nichts
+  function msgTime(at) {
+    if (!at) return "";
+    const d = new Date(at), now = new Date(), o = { hour: "2-digit", minute: "2-digit" };
+    if (d.toDateString() !== now.toDateString()) { o.day = "2-digit"; o.month = "2-digit"; if (d.getFullYear() !== now.getFullYear()) o.year = "numeric"; }
+    return '<time class="msgtime" datetime="' + d.toISOString() + '" data-noi18n>' + esc(d.toLocaleString(I18N.locale(), o)) + '</time>';
+  }
   function itemHTML(x, speakable) {
-    if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + '</div>';
+    if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + msgTime(x.at) + '</div>';
     if (x.t === "bash") {
       const tm = x.at ? new Date(x.at).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) : "";
       const out = [x.out || "", x.err || ""].filter(Boolean).join("\n"), n = out ? out.split("\n").length : 0;
@@ -516,7 +523,7 @@
         delete speakTexts[k]; speakTexts[k] = x.v; cap(speakTexts, 600);
         btns = '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen" data-i18n>' + SPEAK_SVG + '</button>' + btns;
       }
-      return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + '</div>';
+      return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + msgTime(x.at) + '</div>';
     }
     if (x.t === "compact") return '<details class="compact"' + detAttr("c" + hashStr(x.v || ""), false) + '><summary><span>' + (x.trigger === "manual" ? "Unterhaltung komprimiert" : "Unterhaltung automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
     const tk = x.t === "tool" ? browserTool(x.k) : null;

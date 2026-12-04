@@ -4886,3 +4886,26 @@ test("Kein Zoom am Handy: Viewport fest und Pinch-Geste von Safari gesperrt", as
   }
   await w.happyDOM.abort(); w.close();
 });
+
+// Jede Nachricht zeigt ihre Zeit: deine und die des Agents; von heute nur die Uhrzeit, ältere mit Datum
+test("Chat: Nachrichten zeigen ihre Zeit, ältere mit Datum, ohne Zeit nichts", async () => {
+  const today = new Date(); today.setHours(9, 5, 0, 0);
+  const old = new Date(2026, 10, 30, 18, 42);
+  quickFeed = [{ t: "user", v: "Hallo", at: today.getTime() }, { t: "text", v: "Antwort", at: today.getTime() + 60_000 }, { t: "user", v: "alt", at: old.getTime() }, { t: "text", v: "ohne Zeit" }];
+  try {
+    const w = await boot();
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await new Promise(r => setTimeout(r, 100));
+    const users = [...d.querySelectorAll(".feed .msg-user")] as any[];
+    const texts = [...d.querySelectorAll(".feed .msg-text")] as any[];
+    expect(users[0].querySelector(".msgtime").textContent).toBe("09:05");
+    expect(texts[0].querySelector(".msgtime").textContent).toBe("09:06");
+    expect(users[1].querySelector(".msgtime").textContent).toMatch(/30.*11.*18:42|11.*30.*18:42/);
+    expect(texts[1].querySelector(".msgtime")).toBeNull();
+    // Die Zeit ist nicht Teil des Texts, den man zitiert
+    (texts[0].querySelector("[data-quote]") as any).click();
+    expect((d.getElementById("msg") as any).value).toBe("> Antwort\n\n");
+    await w.happyDOM.abort(); w.close();
+  } finally { quickFeed = null as any; }
+});

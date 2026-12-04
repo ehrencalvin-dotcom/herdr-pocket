@@ -91,12 +91,12 @@ test("opencode: Nachrichten und Teile aus SQLite, Diff, Plan aus todo, Änderung
   expect(i.model).toBe("qwen");
   expect(i.ctx).toBe(600);
   expect(i.feed).toEqual([
-    { t: "user", v: "Bitte ändern" },
+    { t: "user", v: "Bitte ändern", at: 1000 },
     { t: "tool", k: "Bash", a: "ls", s: "ok" },
     { t: "tool", k: "Edit", a: "a.txt", s: "ok" },
     { t: "diff", f: "/w/p/a.txt", add: 1, del: 1, lines: ["@@ -1,1 +1,1 @@", "-hallo", "+servus"] },
     { t: "tool", k: "Bash", a: "false", s: "err" },
-    { t: "text", v: "Fertig." },
+    { t: "text", v: "Fertig.", at: 2000 },
   ]);
   expect(i.plan).toEqual([["Lesen", "done"], ["Ändern", "run"]]);
   expect(i.changes.length).toBe(1);
@@ -220,4 +220,20 @@ test("Codex: Auftragssitzungen (codex exec) und Sitzungen aus anderem Ordner geh
   // Ersatzsuche nimmt die neuere Auftragssitzung im selben Ordner nicht
   const start = Date.parse("2026-12-04T07:00:00.000Z"), now = Date.parse("2026-12-04T07:05:00.000Z");
   expect(guessCodexSession(start, "/w/infra", new Set(), home, now)).toBe(TUI);
+});
+
+test("Codex: Nachrichten und Antworten tragen ihre Zeit, ohne Zeit kein Feld", () => {
+  const f = parseCodex([
+    ev({ type: "UserMessage", content: [{ type: "text", text: "Mach was" }] }, "2026-12-04T09:00:00.000Z"),
+    ev({ type: "AgentMessage", content: [{ type: "Text", text: "Erledigt" }] }, "2026-12-04T09:01:00.000Z"),
+  ].join("\n")).feed as any[];
+  expect(f).toEqual([
+    { t: "user", v: "Mach was", at: Date.parse("2026-12-04T09:00:00.000Z") },
+    { t: "text", v: "Erledigt", at: Date.parse("2026-12-04T09:01:00.000Z") },
+  ]);
+  const old = parseCodex([
+    L({ timestamp: "2026-12-04T09:02:00.000Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Hallo" }] } }),
+    L({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Ok" }] } }),
+  ].join("\n")).feed;
+  expect(old).toEqual([{ t: "user", v: "Hallo", at: Date.parse("2026-12-04T09:02:00.000Z") }, { t: "text", v: "Ok" }]);
 });

@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { homedir } from "os";
 import { join } from "path";
 import { statSync, readdirSync, readFileSync, openSync, readSync, closeSync } from "fs";
-import { splitAnswers, readTail, slimLine, MAX_READ, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
+import { splitAnswers, stamp, readTail, slimLine, MAX_READ, type FeedItem, type PlanStep, type SessionInfo } from "./transcript.ts";
 import { snippet, type SessionHits } from "./search.ts";
 import type { Usage, Window } from "./usage.ts";
 import { runCmd } from "./proc.ts";
@@ -100,8 +100,8 @@ function parseCodexLines(lines: any[], cwd = ""): SessionInfo {
     if (o.type === "event_msg" && p.type === "token_count" && p.info?.last_token_usage) info.ctx = Number(p.info.last_token_usage.input_tokens) || info.ctx;
     if (items && o.type === "event_msg" && p.type === "item_completed") {
       const it = p.item || {}, ty = String(it.type || "");
-      if (ty === "UserMessage") { const t = codexText(it.content).trim(); if (t && !systemish(t)) feed.push({ t: "user", v: t }); }
-      else if (ty === "AgentMessage") { const sa = splitAnswers(codexText(it.content)); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa }); }
+      if (ty === "UserMessage") { const t = codexText(it.content).trim(); if (t && !systemish(t)) feed.push({ t: "user", v: t, ...stamp(at) }); }
+      else if (ty === "AgentMessage") { const sa = splitAnswers(codexText(it.content)); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa, ...stamp(at) }); }
       else if (ty === "FileChange") {
         for (const [f, ch] of Object.entries<any>(it.changes || {})) {
           const rel = cwd && f.startsWith(cwd + "/") ? f.slice(cwd.length + 1) : f;
@@ -132,8 +132,8 @@ function parseCodexLines(lines: any[], cwd = ""): SessionInfo {
     if (!items && p.type === "message" && (p.role === "user" || p.role === "assistant")) {
       const t = codexText(p.content).trim();
       if (!t || (p.role === "user" && systemish(t))) continue;
-      if (p.role === "user") feed.push({ t: "user", v: t });
-      else { const sa = splitAnswers(t); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa }); }
+      if (p.role === "user") feed.push({ t: "user", v: t, ...stamp(at) });
+      else { const sa = splitAnswers(t); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa, ...stamp(at) }); }
       continue;
     }
     // Werkzeugaufrufe, wenn es keine eigenen Befehls-Einträge gibt
@@ -232,13 +232,14 @@ export function readOpencode(sessionId: string, cwd = "", path?: string): Sessio
     for (const p of parts) { const a = byMsg.get(p.message_id) || []; a.push(J(p.data)); byMsg.set(p.message_id, a); }
     for (const m of msgs) {
       const md = J(m.data);
+      const mAt = Number(md.time?.created || m.time_created) || 0;
       info.last = Math.max(info.last, Number(md.time?.completed || md.time?.created || m.time_created) || 0);
       // Wie im Modellkatalog (models.ts) und bei "opencode -m": anbieter/modell
       if (md.role === "assistant" && md.modelID) info.model = md.providerID ? md.providerID + "/" + md.modelID : md.modelID;
       for (const p of byMsg.get(m.id) || []) {
         if (p.type === "text" && !p.synthetic && !p.ignored) {
-          if (md.role === "user") { const t = String(p.text || "").trim(); if (t) feed.push({ t: "user", v: t }); }
-          else { const sa = splitAnswers(String(p.text || "")); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa }); }
+          if (md.role === "user") { const t = String(p.text || "").trim(); if (t) feed.push({ t: "user", v: t, ...stamp(mAt) }); }
+          else { const sa = splitAnswers(String(p.text || "")); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa, ...stamp(mAt) }); }
         } else if (p.type === "step-finish" && p.tokens) {
           info.ctx = (Number(p.tokens.input) || 0) + (Number(p.tokens.cache?.read) || 0);
         } else if (p.type === "tool") {
