@@ -1376,7 +1376,8 @@
         '<div class="notif"><div class="ic">' + esc((settings.name || "h").charAt(0).toLowerCase()) + '</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
       '</div>' +
       '<div class="gh">Benachrichtigen, wenn ein Agent</div>' +
-      '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
+      '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) +
+        sw("detail", "Befehl und Antwort in der Mitteilung zeigen", "Bei Freigaben der Befehl mit Erlauben und Ablehnen direkt in der Mitteilung, bei „fertig“ der Anfang der Antwort. Aus: nur Projekt und Status.", settings.notify.detail !== false) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
       '<div id="secWrap"' + (integ.sec ? "" : " hidden") + '><div class="gh">Anmeldung</div><div class="group" id="secGroup">' + secSetHTML() + '</div></div>' +
@@ -3030,8 +3031,9 @@
     }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
-      if (k === "quiet" || k === "autoTrust") settings[k] = !settings[k]; else settings.notify[k] = !settings.notify[k];
-      t.setAttribute("aria-checked", k === "quiet" || k === "autoTrust" ? settings[k] : settings.notify[k]);
+      // detail fehlt bei alten Einstellungen und gilt dann als an
+      if (k === "quiet" || k === "autoTrust") settings[k] = !settings[k]; else if (k === "detail") settings.notify.detail = settings.notify.detail === false; else settings.notify[k] = !settings.notify[k];
+      t.setAttribute("aria-checked", k === "quiet" || k === "autoTrust" ? settings[k] : k === "detail" ? settings.notify.detail !== false : settings.notify[k]);
       API.put("/api/settings", settings).catch(err => toast(err.message));
       return;
     }
