@@ -147,11 +147,14 @@ toml_block() { # toml_block datei inhalt|"" [name]
   if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
   cp "$f" "$f.bak-herdr-pocket"; cat "$tmp" > "$f"; rm -f "$tmp"; return 0
 }
-# claude mcp add mit einem zweiten Versuch (beim allerersten Aufruf richtet Claude Code sich erst ein); die Fehlermeldung landet im Log
+# claude mcp add --scope user <name> …: mit einem zweiten Versuch (beim allerersten Aufruf richtet Claude Code sich erst ein); die Fehlermeldung landet im Log
 claude_mcp_add() {
   local out
   out=$(claude mcp add "$@" 2>&1) && return 0
+  # Hat der erste Versuch trotz Fehlercode eingetragen, scheitert der zweite mit "already exists": dann ist alles gut
+  claude mcp get "$3" >/dev/null 2>&1 && return 0
   sleep 2; out=$(claude mcp add "$@" 2>&1) && return 0
+  claude mcp get "$3" >/dev/null 2>&1 && return 0
   printf '%s\n' "$out" | tail -3 | sed 's/^/      /' >&2; return 1
 }
 mcp_browser() { # on|off
