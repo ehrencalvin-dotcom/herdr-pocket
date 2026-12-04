@@ -9,7 +9,8 @@ export function allowedHosts(o: { origin: string; host: string; port: number; ex
   for (const h of ["127.0.0.1", "localhost", "[::1]"]) s.add(`${h}:${o.port}`);
   const bind = (o.host || "").toLowerCase();
   if (bind && bind !== "0.0.0.0" && bind !== "::" && bind !== "[::]") s.add(`${bind.includes(":") && !bind.startsWith("[") ? `[${bind}]` : bind}:${o.port}`);
-  for (const x of (o.extra || "").toLowerCase().split(/[\s,]+/)) if (x) s.add(x);
+  // Einträge ohne Port gelten mit und ohne den Port der App (direkt bzw. hinter einem Proxy auf 80/443)
+  for (const x of (o.extra || "").toLowerCase().split(/[\s,]+/)) if (x) { s.add(x); if (!/:\d+$/.test(x)) s.add(`${x}:${o.port}`); }
   return s;
 }
 
@@ -18,12 +19,17 @@ export function hostOk(req: Request, allowed: Set<string>): boolean {
   return !!h && allowed.has(h);
 }
 
-// Mit ORIGIN genau dieser; ohne (lokaler Betrieb) nur http(s) mit einem erlaubten Host. Fehlender Origin und "null" nie.
+// Mit ORIGIN dieser oder ein anderer erlaubter Host (nicht der Name aus ORIGIN mit anderem Schema); ohne ORIGIN
+// (lokaler Betrieb) http(s) mit einem erlaubten Host. Fehlender Origin und "null" nie.
 export function originOk(req: Request, origin: string, allowed: Set<string>): boolean {
   const o = req.headers.get("origin");
   if (!o || o === "null") return false;
-  if (origin) return o === origin;
-  try { const u = new URL(o); return /^https?:$/.test(u.protocol) && allowed.has(u.host.toLowerCase()); } catch { return false; }
+  if (origin && o === origin) return true;
+  try {
+    const u = new URL(o), h = u.host.toLowerCase();
+    if (origin) { try { if (new URL(origin).hostname.toLowerCase() === u.hostname.toLowerCase()) return false; } catch {} }
+    return /^https?:$/.test(u.protocol) && allowed.has(h);
+  } catch { return false; }
 }
 
 // Schreibende Anfragen: eigener Origin und der Header der App (ein fremdes Formular kann ihn nicht setzen)

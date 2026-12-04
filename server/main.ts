@@ -45,7 +45,7 @@ import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Setti
 import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
-import { addWorktree, WorktreeError } from "./worktree.ts";
+import { addWorktree, dropWorktree, WorktreeError } from "./worktree.ts";
 import { handoffCommand } from "./handoff.ts";
 import { gitInfo, fileDiff, push as gitPush, commit as gitCommit, discard as gitDiscard, GitError, type Exec } from "./git.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
@@ -297,6 +297,8 @@ const shares = new Map<string, { at: number; title: string; text: string; url: s
 // Startauftrag, den ein blockierendes Terminal (z. B. Ordner-Vertrauen) aufhält: geht raus, sobald der Agent frei ist
 actions.onPending = (pane, text) => { queue.push(pane, text); scheduleState(); };
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
+// Agents, an die gerade eine Nachricht aus der Warteschlange geht (Statuswechsel und Wiederholung teilen sich das)
+const delivering = new Set<string>();
 const activity = new Activity();
 let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("settings.json", {}) };
 // Sprache für Push-Nachrichten und Mails: die zuletzt in der App gewählte
@@ -497,18 +499,21 @@ poller.addEventListener("status", (e: any) => {
     broadcast({ type: "activity", entry });
   } catch (err) { console.error("Aktivität:", err); }
   try {
-    const next = queue.onStatus(agent.id, to);
-    if (next) actions.sendPrompt(agent.id, next.text).catch(err => {
-      // Nicht zugestellt: wieder vorne einreihen, nichts geht verloren
-      queue.restore(agent.id, next); scheduleState();
-      console.error("Warteschlange:", err.message);
-    }).then(() => scheduleState());
+    // Läuft schon eine Zustellung (Wiederholung alle 20 s), nicht eine zweite Nachricht hinterher tippen
+    const next = delivering.has(agent.id) ? null : queue.onStatus(agent.id, to);
+    if (next) {
+      delivering.add(agent.id);
+      actions.sendPrompt(agent.id, next.text).catch(err => {
+        // Nicht zugestellt: wieder vorne einreihen, nichts geht verloren
+        queue.restore(agent.id, next); scheduleState();
+        console.error("Warteschlange:", err.message);
+      }).finally(() => { delivering.delete(agent.id); scheduleState(); });
+    }
   } catch (err) { console.error("Warteschlange:", err); }
   for (const h of hooks.onStatus) { try { h(agent, from, to, settings); } catch (err) { console.error(err); } }
 });
 
 // Zustellung beim Statuswechsel gescheitert und der Agent bleibt fertig: alle 20 s erneut versuchen
-const delivering = new Set<string>();
 setInterval(() => {
   for (const id of queue.due(poller.snapshot.agents)) {
     if (delivering.has(id)) continue;
@@ -1196,8 +1201,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     let cwd = join(PROJECTS_ROOT, name);
     try { if (!statSync(cwd).isDirectory()) throw 0; } catch { return fail(404, "Projektordner fehlt"); }
     // Eigener Worktree: neuer Ordner <projekt>-<branch> neben dem Projekt, der Agent startet dort
-    let worktree: string | undefined;
-    if (typeof b.worktree === "string" && b.worktree.trim()) { const w = await addWorktree(exec, cwd, PROJECTS_ROOT, b.worktree); cwd = w.dir; worktree = w.name; }
+    let worktree: string | undefined, wt: Awaited<ReturnType<typeof addWorktree>> | undefined;
+    const repoDir = cwd;
+    if (typeof b.worktree === "string" && b.worktree.trim()) { wt = await addWorktree(exec, cwd, PROJECTS_ROOT, b.worktree); cwd = wt.dir; worktree = wt.name; }
     const agent = b.agent ? String(b.agent) : "claude";
     // Modell und Effort gelten für den gewählten Agent und werden gegen seinen Katalog geprüft (Actions.startAgent).
     // Ältere Oberflächen schicken immer Claudes Modell mit und Codex in eigenen Feldern: das hier abfangen.
@@ -1206,7 +1212,9 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (b.codexModel || b.codexEffort) { model = b.codexModel ? String(b.codexModel) : undefined; effort = b.codexEffort ? String(b.codexEffort) : undefined; }
       else if (model && CLAUDE_MODELS.some(x => x.id === model) && !catalogOf(modelCatalogs(), agent)?.models.some(x => x.id === model)) { model = undefined; effort = undefined; }
     }
-    const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent });
+    let pane;
+    try { pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent }); }
+    catch (e) { if (wt) await dropWorktree(exec, repoDir, wt).catch(() => {}); throw e; }
     return json({ pane, worktree });
   }
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push

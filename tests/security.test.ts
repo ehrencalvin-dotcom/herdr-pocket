@@ -5,7 +5,7 @@ const req = (h: Record<string, string>) => new Request("http://x/", { headers: h
 
 test("allowedHosts: Host aus ORIGIN, localhost und Bind-Adresse mit Port, zusätzliche aus der Umgebung", () => {
   const a = allowedHosts({ origin: "https://herdr.example.com", host: "192.168.1.5", port: 7683, extra: "herdr.lan:7683, Other.Example " });
-  expect([...a].sort()).toEqual(["127.0.0.1:7683", "192.168.1.5:7683", "[::1]:7683", "herdr.example.com", "herdr.lan:7683", "localhost:7683", "other.example"].sort());
+  expect([...a].sort()).toEqual(["127.0.0.1:7683", "192.168.1.5:7683", "[::1]:7683", "herdr.example.com", "herdr.lan:7683", "localhost:7683", "other.example", "other.example:7683"].sort());
 });
 
 test("allowedHosts: 0.0.0.0 als Bind-Adresse wird nicht erlaubt", () => {
@@ -81,4 +81,17 @@ test("behindTunnel: cf-connecting-ip zählt nur mit eigenem Tunnel-Container und
   expect(behindTunnel("127.0.0.1", undefined)).toBe(false);
   expect(behindTunnel("192.168.30.12", "1")).toBe(false);
   expect(behindTunnel(undefined, "1")).toBe(false);
+});
+
+test("zusätzliche Hosts: ohne Port gilt der Port der App, und schreibende Anfragen von dort gehen auch mit ORIGIN", () => {
+  const { allowedHosts, originOk } = require("../server/security.ts");
+  const al = allowedHosts({ origin: "https://pocket.example.com", host: "0.0.0.0", port: 7683, extra: "pocket.lan, 10.0.0.5:7683" });
+  expect(al.has("pocket.lan:7683")).toBe(true);
+  expect(al.has("pocket.lan")).toBe(true);
+  const r = (o: string) => new Request("http://x/", { headers: { origin: o } });
+  expect(originOk(r("http://pocket.lan:7683"), "https://pocket.example.com", al)).toBe(true);
+  expect(originOk(r("https://pocket.example.com"), "https://pocket.example.com", al)).toBe(true);
+  // Herabstufung auf http beim Namen aus ORIGIN nicht
+  expect(originOk(r("http://pocket.example.com"), "https://pocket.example.com", al)).toBe(false);
+  expect(originOk(r("https://evil.example"), "https://pocket.example.com", al)).toBe(false);
 });

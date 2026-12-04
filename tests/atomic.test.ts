@@ -22,3 +22,13 @@ test("writeAtomic: Modus einer bestehenden Datei bleibt, Symlink bleibt Symlink"
   expect(readFileSync(real, "utf8")).toBe("neu");
   expect(statSync(real).mode & 0o777).toBe(0o644);
 });
+
+test("writeAtomic: Link ins Leere wird nicht durch eine Datei ersetzt", () => {
+  const d = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "atomic-dangling-"));
+  const fs = require("fs"), p = require("path").join(d, "CLAUDE.md");
+  try {
+    fs.symlinkSync(require("path").join(d, "fehlt/CLAUDE.md"), p);
+    expect(() => writeAtomic(p, "neu")).toThrow("ins Leere");
+    expect(fs.lstatSync(p).isSymbolicLink()).toBe(true);
+  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});

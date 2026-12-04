@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, existsSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { addWorktree, WorktreeError } from "../server/worktree.ts";
+import { addWorktree, dropWorktree, WorktreeError } from "../server/worktree.ts";
 import type { Exec } from "../server/git.ts";
 
 const realExec: Exec = async (cmd, o = {}) => {
@@ -55,5 +55,34 @@ test("addWorktree: Hooks des Repositories laufen nicht", async () => {
     writeFileSync(join(repo, ".git", "hooks", "post-checkout"), "#!/bin/sh\ntouch '" + mark + "'\n", { mode: 0o755 });
     await addWorktree(realExec, repo, root, "sicher");
     expect(existsSync(mark)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("addWorktree: Branch nur auf origin wird mit Tracking ausgecheckt, nicht neu von HEAD", async () => {
+  const { root, repo, g } = await setup();
+  try {
+    await g("checkout", "-q", "-b", "pr-7"); writeFileSync(join(repo, "pr.txt"), "pr\n"); await g("add", "."); await g("commit", "-q", "-m", "PR"); await g("checkout", "-q", "main");
+    const clone = join(root, "klon");
+    await realExec(["git", "clone", "-q", repo, clone]);
+    const r = await addWorktree(realExec, clone, root, "pr-7");
+    expect(r.created).toBe(false);
+    expect(existsSync(join(r.dir, "pr.txt"))).toBe(true);
+    const up = await realExec(["git", "-C", r.dir, "rev-parse", "--abbrev-ref", "@{u}"]);
+    expect(up.out.trim()).toBe("origin/pr-7");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("dropWorktree: frisch angelegten Worktree samt neuem Branch wieder entfernen, danach geht derselbe Name erneut", async () => {
+  const { root, repo, g } = await setup();
+  try {
+    const r = await addWorktree(realExec, repo, root, "feat/x");
+    await dropWorktree(realExec, repo, r);
+    expect(existsSync(r.dir)).toBe(false);
+    expect((await g("show-ref", "--verify", "--quiet", "refs/heads/feat/x")).code).not.toBe(0);
+    await g("branch", "bleibt");
+    const r2 = await addWorktree(realExec, repo, root, "bleibt");
+    await dropWorktree(realExec, repo, r2);
+    expect((await g("show-ref", "--verify", "--quiet", "refs/heads/bleibt")).code).toBe(0);
+    expect((await addWorktree(realExec, repo, root, "feat/x")).created).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

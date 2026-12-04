@@ -3360,7 +3360,8 @@ test("Sheets: Fokus hinein, Hintergrund inert, Escape schließt und gibt den Fok
   const fab = d.querySelector(".fab") as any;
   fab.focus();
   fab.click();
-  await tick(80);
+  // Das Sheet lädt vorher /api/projects: unter Last bis zu 2 s warten statt fester 80 ms
+  for (let i = 0; i < 100 && !(d.querySelector('#sheetHost [role="dialog"]') && d.getElementById("sheetHost")!.contains(d.activeElement)); i++) await tick(20);
   const dlg = d.querySelector('#sheetHost [role="dialog"]') as any;
   expect(dlg.getAttribute("aria-modal")).toBe("true");
   expect(d.getElementById("sheetHost")!.contains(d.activeElement)).toBe(true);
