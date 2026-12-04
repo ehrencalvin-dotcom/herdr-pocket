@@ -3868,6 +3868,90 @@ test("App-Kurzbefehl #waiting filtert die Liste auf wartend, #new öffnet Neuer 
   await w.happyDOM.abort(); w.close();
 });
 
+async function rvComment(w: any, row: any, text: string) {
+  row.click();
+  await tick(30);
+  const ta = w.document.getElementById("rvText") as any;
+  expect(ta).not.toBeNull();
+  ta.value = text;
+  (w.document.querySelector("[data-rv-save]") as any).click();
+  await tick(30);
+}
+
+test("Review: Zeilenkommentare im Diff sammeln, markieren, löschen und als eine Nachricht senden", async () => {
+  const w = await boot(); const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(150);
+  // Sitzungs-Diff (a.ts im Projektordner): Tippen auf die neue Zeile
+  const plus = d.querySelector('.changes .diff:not(.gdiff) [data-rvk="+"]') as any;
+  expect(plus).not.toBeNull();
+  expect(d.querySelector("[data-rv-send]")).toBeNull();
+  await rvComment(w, plus, "Bitte <umbenennen>");
+  expect(d.querySelector(".rvc")!.textContent).toContain("Bitte <umbenennen>");
+  expect(d.querySelector(".rvc")!.closest("[data-noi18n], .dwrap")).not.toBeNull();
+  expect(d.querySelector('[data-rvk="+"].rvon')).not.toBeNull();
+  expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (1)");
+  // Git-Diff einer anderen Datei: gelöschte Zeile kommentieren
+  (d.querySelector('[data-gfile="src/a.ts"]') as any).click();
+  await tick(120);
+  await rvComment(w, d.querySelector('.gdiff [data-rvk="-"]'), "Warum weg?");
+  // Leerer Kommentar wird nicht gespeichert
+  await rvComment(w, d.querySelector('.gdiff [data-rvk="+"]'), "   ");
+  (d.querySelector("[data-close-btn]") as any)?.click();
+  await tick(20);
+  await rvComment(w, d.querySelector('.gdiff [data-rvk="+"]'), "Gleich wieder weg");
+  expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (3)");
+  const saved = JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"];
+  expect(saved.length).toBe(3);
+  // Einzeln löschen
+  const del = [...d.querySelectorAll("[data-rvdel]")].find((b: any) => b.closest(".rvc")!.textContent.includes("Gleich wieder weg")) as any;
+  del.click();
+  await tick(30);
+  expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (2)");
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"].length).toBe(2);
+  // Nebeneinander: Zellen der jeweiligen Seite antippbar, Kommentare bleiben sichtbar
+  (d.querySelector('[data-diffmode="split"]') as any).click();
+  await tick(30);
+  expect(d.querySelector('.dt.split td[data-rvk="+"].rvon')).not.toBeNull();
+  expect(d.querySelector('.dt.split td[data-rvk="-"].rvon')).not.toBeNull();
+  expect(d.querySelectorAll(".rvc").length).toBe(2);
+  (d.querySelector('[data-diffmode="unified"]') as any).click();
+  await tick(30);
+  calls.length = 0;
+  (d.querySelector("[data-rv-send]") as any).click();
+  await tick(60);
+  const sent = calls.find(c => c.p === "/api/agents/w1:p2/prompt")!;
+  expect(sent.body).toEqual({ text: "Review deiner Änderungen:\n\na.ts:1\n> +b\nBitte <umbenennen>\n\nsrc/a.ts, entfernte Zeile 1 (alter Stand)\n> -alt\nWarum weg?\n\nBitte arbeite die Punkte ab." });
+  // Nach dem Senden leer, zurück im Chat
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"]).toBeUndefined();
+  expect(d.querySelector('[data-view="chat"]')!.getAttribute("aria-pressed")).toBe("true");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Review: Kommentare bleiben bis zum Senden pro Agent erhalten; auf Englisch englische Nachricht", async () => {
+  LANG = "en";
+  try {
+    const w = await boot(w => { w.localStorage.setItem("herdr:reviews", JSON.stringify({ "w1:p2": [{ id: "r1", f: "a.ts", k: "+", n: 1, line: "b", text: "Rename it" }], "w1:p1": [{ id: "r2", f: "x.ts", k: " ", n: 3, line: "c", text: "Anderer Agent" }] })); });
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    (w as any).I18N.apply();
+    expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Send review (1)");
+    expect(d.querySelector(".rvc")!.textContent).toContain("Rename it");
+    calls.length = 0;
+    (d.querySelector("[data-rv-send]") as any).click();
+    await tick(60);
+    expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body.text).toBe("Review of your changes:\n\na.ts:1\n> +b\nRename it\n\nPlease work through these points.");
+    // Der andere Agent behält seine Kommentare
+    expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p1"].length).toBe(1);
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
+});
+
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
 function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
   const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];

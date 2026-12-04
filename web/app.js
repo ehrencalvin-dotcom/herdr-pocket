@@ -499,11 +499,11 @@
     if (x.t === "diff") return diffHTML(x, false);
     return "";
   }
-  function diffHTML(x, withComment) {
+  function diffHTML(x, withComment, file) {
     // Im Chat kurz und untereinander, im Tab Änderungen vollständig in der gewählten Ansicht
     const lines = withComment ? x.lines : x.lines.slice(0, 40), more = (x.more || 0) + x.lines.length - lines.length;
     return '<div class="diff"><div class="h"><span class="k" style="font-weight:600">' + (/^@@ -0,0 /.test(x.lines[0] || "") ? "Neu" : "Bearbeitet") + '</span><code>' + esc(home(x.f)) + '</code><span class="add">+' + x.add + '</span><span class="del">−' + x.del + '</span>' + (withComment ? '<button type="button" data-comment="' + esc(home(x.f)) + '">Kommentieren</button>' : "") + '</div>' +
-      diffBody(lines, withComment ? diffMode() : "unified") + (more > 0 ? '<div class="hint gdpad">' + esc(PL(more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "") + '</div>';
+      diffBody(lines, withComment ? diffMode() : "unified", file) + (more > 0 ? '<div class="hint gdpad">' + esc(PL(more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "") + '</div>';
   }
   // Diff-Ansicht: "split" (vorher links, nachher rechts) oder "unified" (untereinander). Ohne Wahl: breit nebeneinander.
   const diffMode = () => store.get("diffMode", null) || (innerWidth >= 900 ? "split" : "unified");
@@ -536,17 +536,24 @@
     }
     return [A.replace(/<\/mark><mark>/g, ""), B.replace(/<\/mark><mark>/g, "")];
   }
-  function diffBody(lines, mode) {
+  // file: Pfad für Zeilenkommentare (Review); ohne file sind die Zeilen nicht antippbar
+  function diffBody(lines, mode, file) {
     const rows = diffRows(lines), num = v => v == null ? "" : String(v);
     if (!rows.length) return "";
     const pair = r => r.l && r.r ? wordDiff(r.l.v, r.r.v) : [r.l ? esc(r.l.v) : "", r.r ? esc(r.r.v) : ""];
+    // Review: Zeile antippbar machen (Art, Nummer, Inhalt) und vorhandene Kommentare darunter zeigen
+    const cms = file ? reviewOf(state.agent).filter(c => c.f === file) : [];
+    const hit = (k, x) => x ? cms.filter(c => c.k === k && c.n === x.n && c.line === x.v) : [];
+    const rv = (k, x, extra) => file && x ? ' data-rvk="' + k + '" data-rvn="' + esc(num(x.n)) + '" data-rvl="' + esc(x.v) + '" data-rvf="' + esc(file) + '"' + (hit(k, x).length ? ' class="' + (extra ? extra + " " : "") + 'rvon"' : extra ? ' class="' + extra + '"' : "") : extra ? ' class="' + extra + '"' : "";
+    const cmRows = (list, span) => list.map(c => '<tr class="rvc"><td colspan="' + span + '"><span class="rvt" data-noi18n>' + esc(c.text) + '</span><button type="button" class="rvdel" data-rvdel="' + esc(c.id) + '" data-i18n title="Kommentar löschen" aria-label="Kommentar löschen">×</button></td></tr>').join("");
     let h = "";
     if (mode === "split") {
       for (const r of rows) {
         if (r.t === "h") { h += '<tr class="hk"><td colspan="4">' + (r.v ? esc(r.v) : "⋯") + '</td></tr>'; continue; }
-        if (r.t === "s") { h += '<tr><td class="ln">' + num(r.l.n) + '</td><td>' + esc(r.l.v) + '</td><td class="ln">' + num(r.r.n) + '</td><td>' + esc(r.r.v) + '</td></tr>'; continue; }
+        if (r.t === "s") { h += '<tr' + rv(" ", r.r) + '><td class="ln">' + num(r.l.n) + '</td><td>' + esc(r.l.v) + '</td><td class="ln">' + num(r.r.n) + '</td><td>' + esc(r.r.v) + '</td></tr>' + cmRows(hit(" ", r.r), 4); continue; }
         const [A, B] = pair(r), cl = r.l ? "m" : "e", cr = r.r ? "p" : "e";
-        h += '<tr><td class="ln ' + cl + '">' + (r.l ? num(r.l.n) : "") + '</td><td class="' + cl + '">' + A + '</td><td class="ln ' + cr + '">' + (r.r ? num(r.r.n) : "") + '</td><td class="' + cr + '">' + B + '</td></tr>';
+        h += '<tr><td' + rv("-", r.l, "ln " + cl) + '>' + (r.l ? num(r.l.n) : "") + '</td><td' + rv("-", r.l, cl) + '>' + A + '</td><td' + rv("+", r.r, "ln " + cr) + '>' + (r.r ? num(r.r.n) : "") + '</td><td' + rv("+", r.r, cr) + '>' + B + '</td></tr>' +
+          cmRows(hit("-", r.l).concat(hit("+", r.r)), 4);
       }
       return '<div class="dwrap"><table class="dt split"><colgroup><col class="lnc"><col><col class="lnc"><col></colgroup>' + h + '</table></div>';
     }
@@ -554,11 +561,11 @@
     for (let k = 0; k < rows.length; k++) {
       const r = rows[k];
       if (r.t === "h") { h += '<tr class="hk"><td colspan="3">' + (r.v ? esc(r.v) : "⋯") + '</td></tr>'; continue; }
-      if (r.t === "s") { h += '<tr><td class="ln">' + num(r.l.n) + '</td><td class="ln">' + num(r.r.n) + '</td><td> ' + esc(r.l.v) + '</td></tr>'; continue; }
+      if (r.t === "s") { h += '<tr' + rv(" ", r.r) + '><td class="ln">' + num(r.l.n) + '</td><td class="ln">' + num(r.r.n) + '</td><td> ' + esc(r.l.v) + '</td></tr>' + cmRows(hit(" ", r.r), 3); continue; }
       const blk = []; while (k < rows.length && rows[k].t === "c") blk.push(rows[k++]); k--;
       const ps = blk.map(pair);
-      blk.forEach((b, i) => { if (b.l) h += '<tr><td class="ln m">' + num(b.l.n) + '</td><td class="ln m"></td><td class="m">-' + ps[i][0] + '</td></tr>'; });
-      blk.forEach((b, i) => { if (b.r) h += '<tr><td class="ln p"></td><td class="ln p">' + num(b.r.n) + '</td><td class="p">+' + ps[i][1] + '</td></tr>'; });
+      blk.forEach((b, i) => { if (b.l) h += '<tr' + rv("-", b.l) + '><td class="ln m">' + num(b.l.n) + '</td><td class="ln m"></td><td class="m">-' + ps[i][0] + '</td></tr>' + cmRows(hit("-", b.l), 3); });
+      blk.forEach((b, i) => { if (b.r) h += '<tr' + rv("+", b.r) + '><td class="ln p"></td><td class="ln p">' + num(b.r.n) + '</td><td class="p">+' + ps[i][1] + '</td></tr>' + cmRows(hit("+", b.r), 3); });
     }
     return '<div class="dwrap"><table class="dt uni"><colgroup><col class="lnc"><col class="lnc"><col></colgroup>' + h + '</table></div>';
   }
@@ -717,13 +724,64 @@
   function changesHTML(a) {
     const d = changes[a.id];
     const dm = diffMode();
-    let h = '<div class="changes' + (dm === "split" ? " wide" : "") + '"><div class="segw dmode"><button type="button" data-diffmode="split" aria-pressed="' + (dm === "split") + '">Nebeneinander</button><button type="button" data-diffmode="unified" aria-pressed="' + (dm === "unified") + '">Untereinander</button></div>' + gitHTML(a) + '<div class="gsec">In dieser Sitzung</div>';
+    let h = '<div class="changes' + (dm === "split" ? " wide" : "") + '"><div class="segw dmode"><button type="button" data-diffmode="split" aria-pressed="' + (dm === "split") + '">Nebeneinander</button><button type="button" data-diffmode="unified" aria-pressed="' + (dm === "unified") + '">Untereinander</button></div>' + reviewBarHTML(a) + gitHTML(a) + '<div class="gsec">In dieser Sitzung</div>';
     if (!d) return h + '<div class="loading">Lade …</div></div>';
     if (!d.length) return h + '<div class="empty">Seit Beginn der Sitzung hat dieser Agent keine Dateien geändert.</div></div>';
     const add = d.reduce((n, x) => n + x.add, 0), del = d.reduce((n, x) => n + x.del, 0);
     return h + '<div class="sum"><b>' + esc(PL(d.length, "{n} Datei", "{n} Dateien")) + '</b><span style="color:var(--done);font-weight:600">+' + add + '</span><span style="color:#d14343;font-weight:600">−' + del + '</span><span class="hint">Bearbeitungen von Claude, nur lesen</span></div>' +
-      d.map(x => diffHTML(x, true)).join("") + '</div>';
+      d.map(x => diffHTML(x, true, relPath(a, x.f))).join("") + '</div>';
   }
+  // Review mit Zeilenkommentaren: pro Agent gesammelt (auch über Dateien und Neustarts der App), bis zum Senden
+  // Eintrag: { id, f: Datei, k: "+" | "-" | " ", n: Zeilennummer (neuer Stand, bei "-" alter Stand), line: Inhalt, text }
+  const reviews = store.get("reviews", {}) || {};
+  const reviewOf = id => (id && Array.isArray(reviews[id]) ? reviews[id] : []);
+  const relPath = (a, f) => f.startsWith(a.cwd + "/") ? f.slice(a.cwd.length + 1) : home(f);
+  function saveReviews(id, list) {
+    if (list.length) reviews[id] = list; else delete reviews[id];
+    store.set("reviews", reviews);
+  }
+  function reviewBarHTML(a) {
+    const list = reviewOf(a.id);
+    if (!list.length) return "";
+    return '<div class="rvbar"><div class="rvhint">' + esc(PL(list.length, "{n} Kommentar zu Zeilen", "{n} Kommentare zu Zeilen")) + '</div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-rv-send>' + esc(T("Review senden ({n})", { n: list.length })) + '</button><button type="button" class="btn ghost" data-rv-clear>Alle verwerfen</button></div></div>';
+  }
+  // Nachricht an den Agent: je Kommentar Ort, die Diff-Zeile als Zitat und der Kommentar
+  function reviewText(list) {
+    const loc = c => !c.n ? c.f : c.k === "-" ? T("{datei}, entfernte Zeile {zeile} (alter Stand)", { datei: c.f, zeile: String(c.n) }) : c.f + ":" + c.n;
+    return T("Review deiner Änderungen:") + "\n\n" + list.map(c => loc(c) + "\n> " + (c.k === " " ? "" : c.k) + c.line + "\n" + c.text).join("\n\n") + "\n\n" + T("Bitte arbeite die Punkte ab.");
+  }
+  let rvTarget = null;
+  function reviewSheet(t) {
+    rvTarget = { agent: state.agent, f: t.dataset.rvf, k: t.dataset.rvk, n: t.dataset.rvn ? Number(t.dataset.rvn) : null, line: t.dataset.rvl };
+    const where = rvTarget.n ? (rvTarget.k === "-" ? T("{datei}, entfernte Zeile {zeile} (alter Stand)", { datei: rvTarget.f, zeile: String(rvTarget.n) }) : rvTarget.f + ":" + rvTarget.n) : rvTarget.f;
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Kommentar zur Zeile"><div class="grab"></div><h2>Kommentar zur Zeile</h2>' +
+      '<div class="hint" data-noi18n><code>' + esc(where) + '</code></div>' +
+      '<pre class="rvline" data-noi18n>' + esc((rvTarget.k === " " ? " " : rvTarget.k) + rvTarget.line) + '</pre>' +
+      '<div class="field"><label for="rvText">Kommentar</label><textarea id="rvText" rows="3" placeholder="Was soll der Agent hier ändern?"></textarea></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-rv-save style="flex:1">Merken</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+    const ta = $("#rvText"); if (ta) try { ta.focus(); } catch (_) {}
+  }
+  function reviewSave() {
+    const ta = $("#rvText"), r = rvTarget; if (!ta || !r) return;
+    const text = ta.value.trim();
+    if (!text) { toast("Bitte einen Kommentar eintippen"); return; }
+    saveReviews(r.agent, reviewOf(r.agent).concat([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), f: r.f, k: r.k, n: r.n, line: r.line, text }]));
+    rvTarget = null; closeSheet(); renderMain();
+  }
+  function reviewSend() {
+    const id = state.agent, list = reviewOf(id); if (!id || !list.length) return;
+    act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: reviewText(list) }), "Review gesendet")
+      .then(() => { saveReviews(id, reviewOf(id).filter(c => !list.includes(c))); state.view = "chat"; renderMain(); loadFeed(id); }).catch(() => {});
+  }
+  // Tippen auf eine Diff-Zeile im Tab Änderungen: Kommentar dazu (nicht beim Markieren von Text)
+  document.addEventListener("click", e => {
+    const t = e.target.closest && e.target.closest(".changes [data-rvk]");
+    if (!t || e.target.closest("button, a")) return;
+    const sel = window.getSelection && window.getSelection();
+    if (sel && !sel.isCollapsed && String(sel).trim()) return;
+    reviewSheet(t);
+  });
   // Git-Stand des Agent-Ordners (Tab Änderungen): Branch, Push, PR mit CI, geänderte Dateien mit Diff, letzte Commits
   const gits = {};          // pane -> Antwort von /git oder { error }
   const gdiff = {};         // pane + "\0" + Pfad -> { lines, more, binary } | "load" | { error }
@@ -752,12 +810,12 @@
     try { gdiff[k] = await API.get("/api/agents/" + enc(id) + "/git/diff?path=" + enc(path)); } catch (e) { gdiff[k] = { error: e.message }; }
     if (state.agent === id && state.view === "changes") renderMain();
   }
-  function gdiffHTML(d) {
+  function gdiffHTML(d, path) {
     if (d === "load") return '<div class="loading">Lade Diff …</div>';
     if (d.error) return '<div class="hint gdpad" data-noi18n>' + esc(T(d.error)) + '</div>';
     if (d.binary) return '<div class="hint gdpad">Binärdatei, kein Text-Diff.</div>';
     if (!d.lines.length) return '<div class="hint gdpad">Keine Unterschiede im Inhalt (nur Rechte oder Leerzeichen).</div>';
-    return diffBody(d.lines, diffMode()) +
+    return diffBody(d.lines, diffMode(), path) +
       (d.more ? '<div class="hint gdpad">' + esc(PL(d.more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "");
   }
   function gitHTML(a) {
@@ -784,7 +842,7 @@
     h += s.files.map(f => {
       const d = gdiff[a.id + "\0" + f.path];
       return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(T(f.kind)) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>' + esc(T("vorgemerkt")) + '</small>' : "") + CHEV + '</button>' +
-        (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div><div class="gdact"><button type="button" class="btn ghost danger" data-gdiscard="' + esc(f.path) + '">Verwerfen</button></div>' : "") + '</div>';
+        (d ? '<div class="diff gdiff">' + gdiffHTML(d, f.path) + '</div><div class="gdact"><button type="button" class="btn ghost danger" data-gdiscard="' + esc(f.path) + '">Verwerfen</button></div>' : "") + '</div>';
     }).join("");
     if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span data-noi18n>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
     return h + '</div>';
@@ -2822,6 +2880,15 @@
       return;
     }
     if (t.dataset.diffmode) { store.set("diffMode", t.dataset.diffmode); renderMain(); return; }
+    if (t.hasAttribute("data-rv-save")) { reviewSave(); return; }
+    if (t.hasAttribute("data-rv-send")) { reviewSend(); return; }
+    if (t.dataset.rvdel) { const id = state.agent; saveReviews(id, reviewOf(id).filter(c => c.id !== t.dataset.rvdel)); renderMain(); return; }
+    if (t.hasAttribute("data-rv-clear")) {
+      const id = state.agent, n = reviewOf(id).length;
+      confirmSheet(PL(n, "{n} Kommentar verwerfen?", "{n} Kommentare verwerfen?"), "", [
+        { l: "Verwerfen", kind: "danger", act: () => { saveReviews(id, []); renderMain(); } }, { l: "Abbrechen" }]);
+      return;
+    }
     if (t.hasAttribute("data-git-reload")) { loadGit(state.agent, true); return; }
     if (t.dataset.gfile != null) {
       const k = state.agent + "\0" + t.dataset.gfile;
