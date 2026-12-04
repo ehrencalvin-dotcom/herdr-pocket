@@ -174,6 +174,13 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 | `HERDR_APP_AUTH` | | `local` = the app's own sign-in (password, authenticator app, passkeys; set the password with `bun server/authcli.ts passwort`). `none` = no login (trusted networks only, see below) |
 | `HERDR_APP_STATE` | `~/.config/herdr-app` | State: push keys, settings, pins, sleeping agents, queue, usage |
 | `HERDR_APP_IMAGE_DIR` | `$HERDR_APP_STATE/images` | Where pasted images are stored |
+| `HERDR_APP_UPLOAD_DIR` | `$HERDR_APP_STATE/uploads` | Where files you send to agents are stored |
+| `HERDR_APP_PROJECTS` | `~/src` | Folder with your projects (one subfolder each), offered under "new agent" |
+| `HERDR_APP_TRUST_CF_IP` | | `1` = trust the `cf-connecting-ip` header for the login throttle. Only when the Cloudflare tunnel runs on this machine (the installer sets it for its own tunnel container) |
+| `HERDR_APP_AI_KEY` | | Optional. API key for your own AI provider, instead of entering it in the app |
+| `HERDR_APP_SMTP_PASS` | | Optional. SMTP password, instead of entering it in the app |
+| `HERDR_APP_REPORT_REPO` | `essendyx/herdr-pocket` | GitHub repository that bug reports from the app go to |
+| `CDP_PORT` | `9222` | Port of the agent browser's DevTools endpoint on 127.0.0.1 |
 | `HERDR_APP_BROWSER_UPSTREAM` | | Optional. Address of a [Selkies](https://github.com/selkies-project/selkies) web UI showing the browser your agents drive with Claude in Chrome, e.g. `http://127.0.0.1:7684`. Adds a **Browser** tab (see below) |
 | `HERDR_APP_GROQ_KEY_FILE` | | Optional. File with a [Groq](https://console.groq.com) API key, the default for voice messages (`whisper-large-v3-turbo`, German). Provider, model, language and key can also be set in the app under *Settings*, which then takes precedence (stored in `$HERDR_APP_STATE`, the key in its own `600` file). Without any key the mic uses the browser's own dictation |
 | `HERDR_SOCKET` | `~/.config/herdr/herdr.sock` | herdr API socket |
