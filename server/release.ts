@@ -4,6 +4,7 @@
 // Release (z. B. vorher im Kanal "Entwicklung"), wird nie angeboten und nie zurückgesetzt.
 import { githubRepo, UpdateError, type UpdateInfo, type Release } from "./update.ts";
 import type { Exec } from "./git.ts";
+import { imageExists, imageTag } from "./dockerops.ts";
 
 const H = { headers: { accept: "application/vnd.github+json", "user-agent": "herdr-pocket" } };
 async function ghJson(f: typeof fetch, path: string): Promise<any> {
@@ -43,9 +44,16 @@ export async function checkReleaseImage(commit: string, repo: string, f: typeof 
   const u = base(commit, repo, now, rel);
   if (!rel) return u;
   if (rel.sha === commit) return { ...u, version: rel.tag };
+  // Version des laufenden Stands, wenn er selbst ein (älterer) Release ist; sonst Entwicklungsstand
+  try {
+    const tags = (await ghJson(f, "/repos/" + repo + "/tags?per_page=100")) as any[];
+    u.version = tags.find(t => t?.commit?.sha === commit && /^v\d+\.\d+\.\d+$/.test(String(t.name)))?.name ?? null;
+  } catch {}
   const cmp = await ghJson(f, "/repos/" + repo + "/compare/" + commit + "..." + rel.sha);
-  if (cmp.status === "ahead") return { ...u, behind: Number(cmp.ahead_by) || 1, ciUrl: rel.url };
-  return { ...u, newer: true };   // behind oder diverged: laufender Stand ist neuer oder abgezweigt
+  if (cmp.status !== "ahead") return { ...u, newer: true };   // behind oder diverged: laufender Stand ist neuer oder abgezweigt
+  // Ein von Hand auf GitHub angelegter Release kann auf einen Stand ohne Image zeigen: anzeigen, aber nicht übernehmen
+  const ready = await imageExists(f, repo.toLowerCase(), imageTag(rel.sha));
+  return { ...u, behind: Number(cmp.ahead_by) || 1, ciUrl: rel.url, ci: ready ? "ok" : "pending" };
 }
 
 async function git(exec: Exec, root: string, args: string[], timeoutMs = 30_000) {

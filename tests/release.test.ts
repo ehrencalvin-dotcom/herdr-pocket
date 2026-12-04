@@ -9,7 +9,7 @@ const A = "a".repeat(40), B = "b".repeat(40), T = "f".repeat(40);
 const j = (x: any, s = 200) => new Response(JSON.stringify(x), { status: s });
 
 // Gefälschtes GitHub: neuester Release v1.1.0 auf Commit B (leichter oder annotierter Tag), Vergleich nach Wunsch
-function gh(o: { none?: boolean; annotated?: boolean; status?: string; ahead?: number } = {}) {
+function gh(o: { none?: boolean; annotated?: boolean; status?: string; ahead?: number; image?: boolean; tags?: any[] } = {}) {
   const calls: string[] = [];
   const f = (async (u: any) => {
     const url = String(u); calls.push(url);
@@ -17,6 +17,9 @@ function gh(o: { none?: boolean; annotated?: boolean; status?: string; ahead?: n
       : j({ tag_name: "v1.1.0", name: "v1.1.0", body: "## Neu\n- Projekte", html_url: "https://github.com/o/r/releases/tag/v1.1.0", published_at: "2026-12-04T12:00:00Z" });
     if (url.endsWith("/repos/o/r/git/ref/tags/v1.1.0")) return j({ object: o.annotated ? { type: "tag", sha: T } : { type: "commit", sha: B } });
     if (url.endsWith("/repos/o/r/git/tags/" + T)) return j({ object: { type: "commit", sha: B } });
+    if (url.includes("/repos/o/r/tags?")) return j(o.tags ?? [{ name: "v1.1.0", commit: { sha: B } }, { name: "v1.0.0", commit: { sha: A } }]);
+    if (url.startsWith("https://ghcr.io/token")) return j({ token: "t" });
+    if (url === "https://ghcr.io/v2/o/r/manifests/sha-" + B) return new Response("", { status: o.image === false ? 404 : 200 });
     if (url.includes("/repos/o/r/compare/")) return j({ status: o.status ?? "ahead", ahead_by: o.ahead ?? 2, behind_by: 0 });
     return new Response("nicht gefunden " + url, { status: 404 });
   }) as typeof fetch;
@@ -31,7 +34,7 @@ test("latestRelease: leichter und annotierter Tag führen zum Commit, ohne Relea
 
 test("checkReleaseImage: Release neuer wird angeboten, ohne CI-Prüfung", async () => {
   const u = await checkReleaseImage(A, "o/r", gh().f, 5);
-  expect(u).toMatchObject({ channel: "release", current: A, latest: B, behind: 2, ci: "ok", newer: false, version: null, checkedAt: 5 });
+  expect(u).toMatchObject({ channel: "release", current: A, latest: B, behind: 2, ci: "ok", newer: false, checkedAt: 5 });
   expect(u.release!.tag).toBe("v1.1.0");
   expect(blocker(u)).toBeNull();
 });
@@ -109,4 +112,18 @@ test("channelFor: Releases als Standard, Entwicklung auf Wunsch, Ordner außerha
   const other = channelFor("release", null, "docker");
   expect(other.channel).toBe("dev");
   expect(other.note).toContain("docker");
+});
+
+// Befund der Abschlussprüfung: eine ältere installierte Version heißt so, nicht "Entwicklungsstand"
+test("checkReleaseImage: installierte ältere Version wird mit ihrem Tag gezeigt", async () => {
+  expect((await checkReleaseImage(A, "o/r", gh().f)).version).toBe("v1.0.0");
+  expect((await checkReleaseImage(A, "o/r", gh({ tags: [{ name: "v1.1.0", commit: { sha: B } }] }).f)).version).toBeNull();
+});
+
+// Befund der Abschlussprüfung: von Hand angelegter Release ohne Image wird nicht angeboten
+test("checkReleaseImage: Release ohne fertiges Image wird nicht angeboten", async () => {
+  const u = await checkReleaseImage(A, "o/r", gh({ image: false }).f);
+  // Version und Notizen bleiben sichtbar, Übernehmen ist gesperrt
+  expect(u).toMatchObject({ behind: 2, ci: "pending" });
+  expect(blocker(u)).toContain("Image");
 });

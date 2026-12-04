@@ -23,7 +23,7 @@ async function ghJson(f: typeof fetch, path: string): Promise<any> {
   return r.json();
 }
 
-async function imageExists(f: typeof fetch, repo: string, tag: string): Promise<boolean> {
+export async function imageExists(f: typeof fetch, repo: string, tag: string): Promise<boolean> {
   try {
     const t = await f("https://ghcr.io/token?scope=repository:" + repo + ":pull&service=ghcr.io");
     if (!t.ok) return false;

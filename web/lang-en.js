@@ -1,5 +1,6 @@
 // Englische Fassung der Oberflächentexte (Schlüssel: deutscher Text im Code), siehe i18n.js
 window.I18N_EN = {
+"Das Image für diesen Release fehlt noch, das Update geht erst, wenn es gebaut ist": "The image for this release is not ready yet, the update works once it is built",
 "Neue Version verfügbar": "New version available",
 "Entwicklungsstand {sha}": "Development build {sha}",
 "Kanal: Entwicklung": "Channel: development",
