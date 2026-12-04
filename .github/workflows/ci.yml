@@ -1,11 +1,13 @@
-# Jeder Push und jeder Pull Request: Unit- und Oberflächentests, dann das Docker-Image samt Installation mit Docker Compose
+# Jeder Push auf main und docker und jeder Pull Request: Unit- und Oberflächentests, dann das Docker-Image samt Installation mit Docker Compose
 # (tests/e2e/docker-*.sh) auf Ubuntu 22.04, 24.04 und arm64, dazu bis zu seiner Ablösung der alte Installer
 # (install-legacy.sh, tests/e2e/install-e2e.sh). Nach grüner CI auf main baut image.yml das Image für GHCR.
 name: CI
 
 on:
+  # Push nur auf die Branches, denen Installationen folgen (die Update-Prüfung liest dort die Ergebnisse).
+  # Andere Branches prüft der Lauf ihres Pull Requests; sonst liefe alles doppelt und füllte die Warteschlange.
   push:
-    branches: ["**"]
+    branches: [main, docker]
   pull_request:
   workflow_dispatch:
 
