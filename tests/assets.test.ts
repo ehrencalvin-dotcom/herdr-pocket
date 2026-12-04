@@ -1,9 +1,16 @@
 import { test, expect } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { versionAssets, localAssets, versionPage } from "../server/assets.ts";
+import { faviconSvg, versionAssets, localAssets, versionPage } from "../server/assets.ts";
 
 const WEB = join(import.meta.dir, "../web");
+
+test("Favicon verwendet den ersten Buchstaben und fällt bei ungeeigneten Namen auf H zurück", () => {
+  expect(faviconSvg("Erna")).toContain(">E</text>");
+  expect(faviconSvg("  ärna")).toContain(">Ä</text>");
+  expect(faviconSvg("")).toContain(">H</text>");
+  expect(faviconSvg("<script>")).toContain(">H</text>");
+});
 
 test("hängt an CSS und Skripte eine Version an, damit das Handy keine alte Fassung aus dem Cache nimmt", () => {
   const html = '<link rel="stylesheet" href="/app.css"><script defer src="/api.js"></script><script defer src="/app.js"></script>';
