@@ -90,6 +90,8 @@ export function previewRequestHeaders(h: Headers, upstream: string): Headers {
 export const upstreamOf = (p: Preview) => "http://" + p.host + ":" + p.port;
 
 export async function proxyPreview(req: Request, p: Preview, path: string, viaPrefix: boolean, secure: boolean): Promise<Response> {
+  // Service Worker aus der Vorschau liefen im Origin der App und blieben nach dem Schließen aktiv: nie ausliefern
+  if (req.headers.get("service-worker") === "script") return new Response("Service Worker in der Vorschau sind abgeschaltet", { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
   const up = upstreamOf(p);
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
   let res: Response;
@@ -103,7 +105,9 @@ export async function proxyPreview(req: Request, p: Preview, path: string, viaPr
   const loc = h.get("location");
   if (loc) { try { const u = new URL(loc); if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname) && Number(u.port) === p.port) h.set("location", PREFIX + "/" + p.port + u.pathname + u.search); } catch {} }
   h.delete("set-cookie");
-  for (const c of res.headers.getSetCookie?.() ?? []) h.append("set-cookie", c.replace(/;\s*domain=[^;]*/i, ""));
+  // Cookies mit den Namen der App oder von Cloudflare Access darf der Dev-Server nicht setzen (Anmeldung überschreiben)
+  for (const c of res.headers.getSetCookie?.() ?? []) if (!/^\s*(__Host-|__Secure-)?(herdr_|CF_)/i.test(c)) h.append("set-cookie", c.replace(/;\s*domain=[^;]*/i, ""));
+  h.delete("service-worker-allowed");
   // Einbetten in der App erlauben (gleicher Origin)
   h.delete("x-frame-options");
   const csp = h.get("content-security-policy");

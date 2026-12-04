@@ -1,5 +1,5 @@
 // Querschnitt Sicherheit: erlaubte Host-Header (gegen DNS Rebinding), Origin-Prüfung auch ohne ORIGIN,
-// Sicherheits-Header der Seiten, abgeschirmte Vorschau, eigene Cookies nie an Dev-Server, Bremse gegen Durchprobieren.
+// Sicherheits-Header der Seiten, eigene Cookies nie an Dev-Server, Bremse gegen Durchprobieren.
 
 // Host-Header, unter denen die App antworten darf: Host aus ORIGIN, localhost und die Bind-Adresse mit Port,
 // dazu HERDR_APP_ALLOWED_HOSTS (Komma oder Leerzeichen). 0.0.0.0 und :: sind keine Namen, unter denen jemand anfragt.
@@ -65,12 +65,6 @@ export function pageHeaders(): Record<string, string> {
     "permissions-policy": "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)",
     "cross-origin-opener-policy": "same-origin",
   };
-}
-
-// Vorschau eines Dev-Servers: eigener, undurchsichtiger Origin. Skripte der Seite laufen, kommen aber weder an die
-// Cookies noch an die API der App (die Anfragen wären fremd und scheitern an der Origin-Prüfung).
-export function previewHeaders(): Record<string, string> {
-  return { "content-security-policy": "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox" };
 }
 
 // Cookies für den Dev-Server ohne die eigenen der App und ohne Cloudflare Access

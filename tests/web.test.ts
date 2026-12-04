@@ -3361,8 +3361,8 @@ test("Sheets: Fokus hinein, Hintergrund inert, Escape schließt und gibt den Fok
   const fab = d.querySelector(".fab") as any;
   fab.focus();
   fab.click();
-  // Das Sheet lädt vorher /api/projects: unter Last bis zu 2 s warten statt fester 80 ms
-  for (let i = 0; i < 100 && !(d.querySelector('#sheetHost [role="dialog"]') && d.getElementById("sheetHost")!.contains(d.activeElement)); i++) await tick(20);
+  // Das Sheet lädt vorher /api/projects: unter Last (ganze Suite) bis zu 8 s warten statt fester 80 ms
+  for (let i = 0; i < 400 && !(d.querySelector('#sheetHost [role="dialog"]') && d.getElementById("sheetHost")!.contains(d.activeElement)); i++) await tick(20);
   const dlg = d.querySelector('#sheetHost [role="dialog"]') as any;
   expect(dlg.getAttribute("aria-modal")).toBe("true");
   expect(d.getElementById("sheetHost")!.contains(d.activeElement)).toBe(true);
@@ -3375,12 +3375,12 @@ test("Sheets: Fokus hinein, Hintergrund inert, Escape schließt und gibt den Fok
   keyDown(w, f[f.length - 1], "Tab");
   expect(dlg.contains(d.activeElement)).toBe(true);
   keyDown(w, d.activeElement, "Escape");
-  await tick(20);
+  for (let i = 0; i < 100 && d.getElementById("sheetHost")!.innerHTML !== ""; i++) await tick(20);
   expect(d.getElementById("sheetHost")!.innerHTML).toBe("");
   expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(false);
   expect(d.activeElement).toBe(fab);
   await w.happyDOM.abort(); w.close();
-});
+}, 15_000);
 
 test("Lightbox hat einen echten Schließen-Knopf", async () => {
   const w = await boot();

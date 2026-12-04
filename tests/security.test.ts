@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { allowedHosts, hostOk, originOk, pageHeaders, previewHeaders, stripOwnCookies, LoginThrottle } from "../server/security.ts";
+import { allowedHosts, hostOk, originOk, pageHeaders, stripOwnCookies, LoginThrottle } from "../server/security.ts";
 
 const req = (h: Record<string, string>) => new Request("http://x/", { headers: h });
 
@@ -39,13 +39,6 @@ test("pageHeaders: CSP ohne fremde Skripte, kein Framing von außen, nosniff, Re
   expect(h["x-frame-options"]).toBe("SAMEORIGIN");
   expect(h["x-content-type-options"]).toBe("nosniff");
   expect(h["referrer-policy"]).toBe("same-origin");
-});
-
-test("previewHeaders: Vorschau läuft in einem eigenen, undurchsichtigen Origin", () => {
-  const h = previewHeaders();
-  expect(h["content-security-policy"]).toMatch(/^sandbox /);
-  expect(h["content-security-policy"]).toContain("allow-scripts");
-  expect(h["content-security-policy"]).not.toContain("allow-same-origin");
 });
 
 test("stripOwnCookies: Sitzung der App und Cloudflare gehen nicht an den Dev-Server", () => {
