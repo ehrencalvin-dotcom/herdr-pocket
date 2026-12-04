@@ -2398,7 +2398,6 @@
       f.src = "/browser/";
       f.title = "Browser";
       f.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen; autoplay; keyboard-map");
-      f.setAttribute("allowfullscreen", "");
       fr.appendChild(f);
       if (TOUCH()) touchView(fr, f);
     }
