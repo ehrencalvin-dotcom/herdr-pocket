@@ -189,9 +189,20 @@ For real use, run it as a service. See [`examples/herdr-pocket.service`](example
 
 ## Updates and CI
 
-Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit and UI tests, shell tests for the installer and the control service (`tests/install.test.sh`, `tests/ctl.test.sh`, with fake `docker`), then the image and a complete Docker install on fresh runners (Ubuntu 24.04, 22.04 and arm64, `tests/e2e/docker-*.sh`): health, time zone, log rotation, health checks, restarts and updates through `ctl` without losing sessions, a second run that changes nothing. After green CI on `main` the image is built for amd64 and arm64 and pushed to GHCR as `sha-<commit>` and `latest`.
+Every push runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml): all unit and UI tests, shell tests for the installer and the control service (`tests/install.test.sh`, `tests/ctl.test.sh`, with fake `docker`), then the image and a complete Docker install on fresh runners (Ubuntu 24.04, 22.04 and arm64, `tests/e2e/docker-*.sh`): health, time zone, log rotation, health checks, restarts and updates through `ctl` without losing sessions, a second run that changes nothing. After green CI on `main` the image is built for amd64 and arm64 and pushed to GHCR as `sha-<commit>`.
 
-The app checks GitHub every 30 minutes. A new version shows up as a dot on the settings tab and under *Settings > Update* with its commits, and installs with one tap once the image for that commit exists. The update goes through `ctl`: it remembers the image ID the app is running, pulls the new image, starts only the `app` container (agents keep running) and waits up to two minutes for its health check. If the new app is unhealthy or keeps restarting, `ctl` puts the old image back and starts it again. After a good update it takes the compose files and `ctl.sh` from the new image and deletes old images (it keeps the current and the previous one). The session server picks up the new image when you restart the agents in the app.
+### Releases
+
+Updates are offered from releases, not from every commit. A release is made on purpose with [`.github/workflows/release.yml`](.github/workflows/release.yml) (*Actions > Release > Run workflow*, or `gh workflow run release.yml -f stufe=minor`; `stufe` is `minor`, `patch` or `major`). It takes the head of `main` only if the CI workflow passed for it and its image exists, tags it `vX.Y.Z` (the first release is `v1.0.0`), publishes a GitHub release with notes generated from the merged pull requests, and points the image tags `vX.Y.Z` and `latest` at that image. New installs pull `latest`, so they start on the latest release.
+
+The app checks GitHub every 30 minutes. Under *Settings > Update* you pick the channel:
+
+- **Releases** (default): only the latest published release is offered, with its version, date and release notes. A version that is already newer than the latest release (for example after using the development channel) is never rolled back.
+- **Development**: every commit on `main` with green CI, as a list of commits. Meant for test installs.
+
+Without Docker, a checkout that does not follow `main` always behaves like the development channel for its own branch.
+
+A new version shows up as a dot on the settings tab and installs with one tap. The update goes through `ctl`: it remembers the image ID the app is running, pulls the new image, starts only the `app` container (agents keep running) and waits up to two minutes for its health check. If the new app is unhealthy or keeps restarting, `ctl` puts the old image back and starts it again. After a good update it takes the compose files and `ctl.sh` from the new image and deletes old images (it keeps the current and the previous one). The session server picks up the new image when you restart the agents in the app.
 
 ## Security
 
