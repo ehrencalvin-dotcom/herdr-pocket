@@ -3352,6 +3352,14 @@
   function refreshState() { API.get("/api/state").then(onState).catch(() => {}); }
   // Anheften läuft noch beim Server: ein älterer Stand dazwischen soll den Knopf nicht kurz zurückschalten
   const pinPending = {};
+  // Zähler am App-Symbol: so viele Agents warten auf dich (nur wo der Browser das kann)
+  function appBadge() {
+    const n = S.agents.filter(a => a.status === "blocked").length;
+    try {
+      if (n && navigator.setAppBadge) navigator.setAppBadge(n).catch(() => {});
+      else if (!n && navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+    } catch (_) {}
+  }
   function onState(next) {
     const prev = S;
     for (const k in pinPending) {
@@ -3359,6 +3367,7 @@
       if (a) a.pinned = pinPending[k];
     }
     S = next; loaded = true;
+    appBadge();
     if (prev.agents.length) autoSpeak(prev);
     noteDialogs();
     // Ein Agent ist weg: Ansicht schließen

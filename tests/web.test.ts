@@ -3808,6 +3808,39 @@ test("Einstellungen: Push-Details schalten notify.detail, Vorgabe aus, ganzes Ob
   await w.happyDOM.abort(); w.close();
 });
 
+test("Service Worker: Push mit wartenden Agents setzt den Zähler am App-Symbol, ohne API nichts", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  const s = loadSw(src, "de-DE", () => Promise.resolve({ ok: true }));
+  const badge: any[] = [];
+  s.self.navigator.setAppBadge = async (n?: number) => { badge.push(n); };
+  s.self.navigator.clearAppBadge = async () => { badge.push("clear"); };
+  await s.push({ title: "x wartet auf dich", body: "", pane: "w1:p1", status: "blocked", waiting: 2 });
+  await s.push({ title: "x ist fertig", body: "", pane: "w1:p1", status: "done", waiting: 0 });
+  // Älterer Server ohne Zahl: bei wartend wenigstens ein Punkt
+  await s.push({ title: "x wartet auf dich", body: "", pane: "w1:p1", status: "blocked" });
+  // Mitteilung ohne Status (Auftrag fertig): Zähler bleibt
+  await s.push({ title: "Auftrag fertig", body: "", pane: "" });
+  expect(badge).toEqual([2, "clear", undefined]);
+  expect(s.shown.length).toBe(4);
+  // Ohne Badging-API: Mitteilung kommt trotzdem
+  const t = loadSw(src, "de-DE", () => Promise.resolve({ ok: true }));
+  await t.push({ title: "x", body: "", pane: "w1:p1", status: "blocked", waiting: 1 });
+  expect(t.shown.length).toBe(1);
+});
+
+test("Zähler am App-Symbol: Anzahl wartender Agents bei jedem Zustand, null räumt ihn weg", async () => {
+  const badge: any[] = [];
+  const w = await boot(w => { (w as any).navigator.setAppBadge = async (n: number) => { badge.push(n); }; (w as any).navigator.clearAppBadge = async () => { badge.push("clear"); }; });
+  expect(badge[badge.length - 1]).toBe(1);
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => ({ ...a, status: "blocked" })) } });
+  await tick(20);
+  expect(badge[badge.length - 1]).toBe(2);
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => ({ ...a, status: "done" })) } });
+  await tick(20);
+  expect(badge[badge.length - 1]).toBe("clear");
+  await w.happyDOM.abort(); w.close();
+});
+
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
 function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
   const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];
@@ -3816,7 +3849,7 @@ function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) =
   const f = (url: string, init: any) => { fetched.push({ url, ...init, body: init && init.body ? JSON.parse(init.body) : undefined }); return fetchImpl(url, init); };
   new Function("self", "fetch", "Response", "URL", src)(self, f, Response, URL);
   const wait = async (ev: any) => { let p: any; await h[ev.type]({ ...ev.e, waitUntil: (x: any) => { p = x; } }); await p; };
-  return { h, shown, opened, fetched,
+  return { h, self, shown, opened, fetched,
     push: (d: any) => wait({ type: "push", e: { data: { json: () => d } } }),
     click: (data: any, action = "") => { let closed = false; return wait({ type: "notificationclick", e: { action, notification: { data, close: () => { closed = true; } } } }).then(() => closed); } };
 }

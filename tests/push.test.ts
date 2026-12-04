@@ -89,3 +89,15 @@ test("pushPayload: fertig mit letzter Antwort als Text, Markdown entfernt, nur w
   expect(p.body).toBe("Alles erledigt");
   expect(pushPayload({ id: "w1:p1", project: "app" } as any, "done", "de", null, false, "geheim").body).toBe("");
 });
+
+test("pushPayload trägt den Status mit, waitingCount zählt die wartenden Agents samt dem neuen", async () => {
+  const { pushPayload, waitingCount } = await import("../server/push.ts");
+  expect(pushPayload({ id: "w1:p1", project: "x" } as any, "blocked", "de").status).toBe("blocked");
+  expect(pushPayload({ id: "w1:p1", project: "x" } as any, "done", "de").status).toBe("done");
+  const ag = [{ id: "a", status: "blocked" }, { id: "b", status: "working" }, { id: "c", status: "blocked" }] as any;
+  // c wechselt gerade auf wartend: zählt einmal, egal ob der Schnappschuss schon nachgezogen ist
+  expect(waitingCount(ag, "c", "blocked")).toBe(2);
+  expect(waitingCount(ag, "b", "blocked")).toBe(3);
+  // a ist nicht mehr wartend
+  expect(waitingCount(ag, "a", "done")).toBe(1);
+});

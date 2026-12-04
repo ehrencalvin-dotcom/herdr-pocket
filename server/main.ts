@@ -44,7 +44,7 @@ import { listCommands, type Cmd } from "./commands.ts";
 import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Settings, cleanName } from "./store.ts";
 import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
-import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
+import { PushHub, setupVapid, shouldNotify, pushPayload as basePayload, waitingCount } from "./push.ts";
 import { addWorktree, dropWorktree, WorktreeError } from "./worktree.ts";
 import { handoffCommand } from "./handoff.ts";
 import { gitInfo, fileDiff, push as gitPush, commit as gitCommit, discard as gitDiscard, GitError, type Exec } from "./git.ts";
@@ -1539,6 +1539,8 @@ const pushHub = new PushHub();
 }
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date(), isPinned(mutes, a))) return;
+  const waiting = waitingCount(poller.snapshot.agents, a.id, to);
+  const pushPayload = (...x: Parameters<typeof basePayload>) => ({ ...basePayload(...x), waiting });
   if (to === "done" && settings.notify.detail === true) {
     // Fertig: letzte Antwort des Agents als Text, damit man ohne Öffnen sieht, was rausgekommen ist
     void session(a).then(i => { const t = [...(i?.feed || [])].reverse().find(f => f.t === "text") as { v: string } | undefined; return pushHub.notifyAll(pushPayload(a, to, L(), null, true, t?.v || "")); }).catch(e => console.error("Push:", e));
