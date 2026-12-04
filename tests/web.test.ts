@@ -2274,6 +2274,32 @@ test("Nicht eingerichtete Bausteine sind ausgeblendet: Agents, Telegram, Browser
   } finally { st.features = was; st.browser = wb; }
 });
 
+test("Agent-Name ist erforderlich und die Shell braucht keinen Namen", async () => {
+  const w = await boot(); const d = w.document;
+  (d.querySelector("[data-new]") as any).click();
+  await new Promise(r => setTimeout(r, 150));
+  calls.length = 0;
+  (d.querySelector("[data-start]") as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  expect(calls.some(c => c.m === "POST" && c.p === "/api/agents")).toBe(false);
+  expect(d.getElementById("toast")!.textContent).toContain("Agent-Namen");
+  (d.querySelector('#kindChips [data-kind="shell"]') as any).click();
+  expect((d.getElementById("agentNameField") as any).hidden).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Spaces lassen sich in den Einstellungen aus- und wieder einblenden", async () => {
+  const w = await boot(); const d = w.document;
+  (d.querySelector('[data-tab="settings"]') as any).click();
+  await new Promise(r => setTimeout(r, 50));
+  const toggle = d.querySelector('[data-sw="showSpaces"]') as any;
+  toggle.click();
+  expect([...d.querySelectorAll('[data-tab="spaces"]')].every((b: any) => b.hidden)).toBe(true);
+  toggle.click();
+  expect([...d.querySelectorAll('[data-tab="spaces"]')].every((b: any) => !b.hidden)).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Neuer Agent mit Codex: Modell und Effort aus der Liste von Codex, beim Start als model/effort", async () => {
   const st = STATE as any, was = st.features;
   st.features = { kinds: ["codex", "claude"], localModel: "", telegram: false, mail: false, search: false, gh: false };
@@ -2302,10 +2328,11 @@ test("Neuer Agent mit Codex: Modell und Effort aus der Liste von Codex, beim Sta
     (d.querySelector('#kindChips [data-kind="codex"]') as any).click();
     expect(d.querySelector(P + '[data-k="effort"][aria-pressed="true"]')!.getAttribute("data-val")).toBe("xhigh");
     calls.length = 0;
+    (d.getElementById("agentName") as any).value = "Codex Test";
     (d.querySelector("[data-start]") as any).click();
     await new Promise(r => setTimeout(r, 100));
     const post = calls.find(c => c.m === "POST" && c.p === "/api/agents")!;
-    expect(post.body).toMatchObject({ agent: "codex", model: "gpt-6.2-sol", effort: "xhigh" });
+    expect(post.body).toMatchObject({ name: "Codex Test", agent: "codex", model: "gpt-6.2-sol", effort: "xhigh" });
     expect(post.body.mode).toBeUndefined();
     await w.happyDOM.abort(); w.close();
   } finally { st.features = was; }
