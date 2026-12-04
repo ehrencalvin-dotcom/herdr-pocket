@@ -164,3 +164,26 @@ test("Je Adresse genügen 10 Fehlversuche für die Sperre", async () => {
   for (let i = 0; i < 10; i++) { await a.login("falsch", undefined, undefined, "", "6.6.6.7").catch(() => {}); tick(1000); }
   await expect(a.login("ein langes passwort", undefined, undefined, "", "6.6.6.7")).rejects.toThrow("Zu viele Fehlversuche");
 });
+
+test("Gegen Aussperren des Besitzers: bei aktiver Bremse geht Passwort mit Code und Passkey trotzdem, nur Passwort nicht", async () => {
+  const { a, tick, now } = make();
+  (a as any).blockedDelayMs = 0;
+  await a.setPassword("ein langes passwort");
+  const { secret } = a.totpStart();
+  a.totpConfirm(totpCode(secret, Math.floor(now() / 30_000)));
+  const d = await device();
+  a.register({ id: d.id, ...d.create(a.registerOptions().challenge), name: "Pixel" });
+  for (let i = 0; i < 60; i++) { await a.login("falsch", undefined, undefined, "", "10.1.0." + i).catch(() => {}); tick(1000); }
+  tick(31_000);
+  // nur Passwort (Schritt 1): weiter gesperrt
+  await expect(a.login("ein langes passwort", undefined, undefined, "", "10.9.9.9")).rejects.toThrow("Zu viele Fehlversuche");
+  // Passwort und Code zusammen: geht
+  const r = await a.login("ein langes passwort", totpCode(secret, Math.floor(now() / 30_000)), undefined, "Handy", "10.9.9.9");
+  expect(r.token).toBeTruthy();
+  // falscher Code bei Bremse: abgelehnt
+  tick(31_000);
+  await expect(a.login("ein langes passwort", "000000", undefined, "", "10.9.9.9")).rejects.toThrow();
+  // Passkey: nie gebremst
+  const token = await a.passkeyLogin({ id: d.id, ...(await d.get(a.challenge(), 3)) }, "Handy", "10.9.9.9");
+  expect(token).toBeTruthy();
+}, 60_000);

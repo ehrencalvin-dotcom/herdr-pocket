@@ -4567,3 +4567,32 @@ test("Englisch: Platzhalter der Auftragsaufgabe nennt den gewählten Agent, auch
     await w.happyDOM.abort(); w.close();
   } finally { LANG = "de"; }
 });
+
+test("Login: bei Sperre (429) nach dem Passwort das Code-Feld, das Passwort und Code zusammen schickt", async () => {
+  const w = new Window({ url: "http://127.0.0.1/login", settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } as any });
+  const html = (await Bun.file(join(WEB, "login.html")).text()).replace(/<script[^>]*><\/script>/g, "").replace(/<link[^>]*>/g, "");
+  w.document.write(html);
+  w.localStorage.setItem("herdr-lang", "de");
+  const bodies: any[] = [];
+  (w as any).fetch = (p: string, o: any) => {
+    if (p === "/api/auth/login") {
+      const b = JSON.parse(o.body); bodies.push(b);
+      if (!b.code) return Promise.resolve({ ok: false, status: 429, json: async () => ({ error: "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal (mit Passkey oder Passwort und Code aus der Authenticator-App geht es sofort)" }) });
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    }
+    return Promise.resolve({ ok: true, json: async () => ({}) });
+  };
+  (w as any).location.replace = () => {};
+  for (const f of ["lang-en.js", "i18n.js", "login.js"]) (w as any).eval(await Bun.file(join(WEB, f)).text());
+  const d = w.document;
+  (d.getElementById("pw") as any).value = "mein passwort 1";
+  d.getElementById("pwForm")!.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(20);
+  expect((d.getElementById("codeForm") as any).hidden).toBe(false);
+  expect(d.getElementById("err")!.textContent).toContain("Authenticator");
+  (d.getElementById("code") as any).value = "123456";
+  d.getElementById("codeForm")!.dispatchEvent(new w.Event("submit", { cancelable: true }));
+  await tick(20);
+  expect(bodies[1]).toEqual({ password: "mein passwort 1", code: "123456" });
+  await w.happyDOM.abort(); w.close();
+});

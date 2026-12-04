@@ -6,10 +6,12 @@
   const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
   let ticket = "";
+  // Bei Sperre nach Fehlversuchen: Passwort merken und mit dem Code zusammen schicken (das lässt der Server trotzdem zu)
+  let pwKept = "";
   async function post(path, body) {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Herdr-App": "1" }, body: JSON.stringify(body || {}), credentials: "same-origin" });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(t(d.error || "Fehler {n}", { n: r.status }));
+    if (!r.ok) { const e = new Error(t(d.error || "Fehler {n}", { n: r.status })); e.status = r.status; throw e; }
     return d;
   }
   const show = msg => { $("err").textContent = msg || ""; };
@@ -28,13 +30,17 @@
     show("");
     try {
       const r = await post("/api/auth/login", { password: $("pw").value });
-      if (r.step === "totp") { ticket = r.ticket; $("pwForm").hidden = true; $("codeForm").hidden = false; $("code").focus(); return; }
+      if (r.step === "totp") { ticket = r.ticket; pwKept = ""; $("pwForm").hidden = true; $("codeForm").hidden = false; $("code").focus(); return; }
       done();
-    } catch (err) { show(err.message); $("pw").select(); }
+    } catch (err) {
+      show(err.message);
+      if (err.status === 429) { ticket = ""; pwKept = $("pw").value; $("pwForm").hidden = true; $("codeForm").hidden = false; $("code").focus(); return; }
+      $("pw").select();
+    }
   }));
   $("codeForm").addEventListener("submit", once(async () => {
     show("");
-    try { await post("/api/auth/login", { ticket, code: $("code").value }); done(); }
+    try { await post("/api/auth/login", ticket ? { ticket, code: $("code").value } : { password: pwKept, code: $("code").value }); pwKept = ""; done(); }
     catch (err) {
       show(err.message); $("code").value = "";
       if (/abgelaufen|expired/i.test(err.message)) { $("codeForm").hidden = true; $("pwForm").hidden = false; }

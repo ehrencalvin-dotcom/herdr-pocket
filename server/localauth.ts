@@ -152,14 +152,17 @@ export class LocalAuth {
 
   // Gegen Durchprobieren: ab 20 Fehlversuchen einer Adresse in 15 Minuten ist für sie eine Viertelstunde Pause
   private failed(ip = "?") { this.fails.fail(ip); }
-  private throttle(ip = "?") {
-    if (!this.fails.allowed(ip)) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal");
-  }
 
   // Schritt 1: Passwort. Mit TOTP: ohne Code gibt es ein Ticket für Schritt 2, mit Code direkt die Sitzung.
+  // Bei aktiver Bremse geht nur noch Passwort und Code in einer Anfrage, nach fester Pause: beides zu erraten ist
+  // aussichtslos, und ein Angreifer kann den Besitzer so nicht mit Fehlversuchen aussperren
+  blockedDelayMs = 2000;
   async login(pw: string, code: string | undefined, ticket: string | undefined, ua: string, ip = "?"): Promise<{ token?: string; ticket?: string }> {
-    this.throttle(ip);
     const s = this.read(); if (!s) throw new AuthError(409, "Noch kein Passwort gesetzt");
+    if (!this.fails.allowed(ip)) {
+      if (!s.totp || !code || ticket) throw new AuthError(429, "Zu viele Fehlversuche, bitte in 15 Minuten noch einmal (mit Passkey oder Passwort und Code aus der Authenticator-App geht es sofort)");
+      await new Promise(r => setTimeout(r, this.blockedDelayMs));
+    }
     let passed = false;
     if (ticket) {
       const t = this.tickets.get(ticket);
@@ -264,8 +267,8 @@ export class LocalAuth {
     s.passkeys.push(pk); this.write(s);
     return pk;
   }
+  // Ohne Bremse: eine Signatur lässt sich nicht erraten, und jede braucht eine frische Challenge (deren Zahl ist begrenzt)
   async passkeyLogin(b: { id: string; clientDataJSON: string; authenticatorData: string; signature: string }, ua: string, ip = "?"): Promise<string> {
-    this.throttle(ip);
     const s = this.read(); if (!s) throw new AuthError(409, "Noch kein Passwort gesetzt");
     const pk = s.passkeys.find(p => p.id === b.id);
     if (!pk) { this.failed(ip); throw new AuthError(401, "Dieser Passkey ist hier nicht eingetragen"); }
