@@ -246,6 +246,8 @@ test("Dateiname mit Pathspec-Magie betrifft beim Verwerfen und Commit nur sich s
   try {
     const g = (...a: string[]) => realExec(["git", "-C", d3, "-c", "user.name=T", "-c", "user.email=t@x", ...a]);
     await g("init", "-q", "-b", "main");
+    // commit() nimmt die Identität des Repos (auf CI-Runnern gibt es keine globale)
+    await g("config", "user.name", "T"); await g("config", "user.email", "t@x");
     writeFileSync(join(d3, ":(glob)**"), "a\n"); writeFileSync(join(d3, "b.txt"), "b\n");
     await g("add", "-A"); await g("commit", "-q", "-m", "Start");
     writeFileSync(join(d3, ":(glob)**"), "a2\n"); writeFileSync(join(d3, "b.txt"), "b2\n"); writeFileSync(join(d3, "geheim.env"), "X=1\n");
