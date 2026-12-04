@@ -48,3 +48,19 @@ test("opencode direkt als Binary", () => {
   ]);
   expect(paneAgentPids("w1:p1", "opencode", root)).toEqual([11]);
 });
+
+test("zweite Installation: gleiche Pane-ID unter einem anderen herdr-Socket bleibt verschont", () => {
+  const root = mkdtempSync(join(tmpdir(), "proc-"));
+  const mk = (pid: number, ppid: number, comm: string, sock: string | null) => {
+    const d = join(root, String(pid)); mkdirSync(d);
+    writeFileSync(join(d, "comm"), comm + "\n");
+    writeFileSync(join(d, "cmdline"), comm + "\0");
+    writeFileSync(join(d, "environ"), ["HERDR_PANE_ID=w1:p1", ...(sock ? ["HERDR_SOCKET_PATH=" + sock] : [])].join("\0") + "\0");
+    writeFileSync(join(d, "stat"), `${pid} (${comm}) S ${ppid} ${pid} ${pid} 0`);
+  };
+  mk(10, 1, "claude", "/home/a/.config/herdr/herdr.sock");
+  mk(20, 1, "claude", "/home/a/test/home/.config/herdr/herdr.sock");
+  mk(30, 1, "claude", null);
+  expect(paneAgentPids("w1:p1", "claude", root, "/home/a/.config/herdr/herdr.sock").sort()).toEqual([10, 30]);
+  expect(paneAgentPids("w1:p1", "claude", root, "/home/a/test/home/.config/herdr/herdr.sock").sort()).toEqual([20, 30]);
+});

@@ -1,6 +1,6 @@
 // Steuerbefehle an herdr. Alles, was in einen Agent oder eine Shell schreibt, läuft hier durch.
 import { parseTip } from "./tip.ts";
-import { call as herdrCall, HerdrError } from "./herdr.ts";
+import { call as herdrCall, HerdrError, DEFAULT_SOCKET } from "./herdr.ts";
 import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, markOpencodeCursor, type Dialog } from "./prompt.ts";
 import type { Snapshot, Agent } from "./model.ts";
 import { readFileSync, readdirSync } from "fs";
@@ -12,13 +12,18 @@ export type KillFn = (pane: string, signal: "SIGTERM" | "SIGKILL", kind?: string
 // Prozesse des Agents einer Pane finden: herdr gibt jedem Kind HERDR_PANE_ID mit. Agent ist der oberste Prozess, dessen
 // Programmname (comm oder ein Pfad in der Kommandozeile) zur Art passt (claude, codex als Node-Skript oder Binary,
 // opencode), dazu alle seine Nachfahren (Subagents, MCP-Server, das native Codex-Binary). Shell und andere Jobs bleiben.
-export function paneAgentPids(pane: string, kind = "claude", proc = "/proc"): number[] {
+// socket: nur Prozesse dieses herdr (eine zweite Installation unter derselben UID hat dieselben kurzen Pane-IDs);
+// Prozesse ohne HERDR_SOCKET_PATH (ältere herdr) zählen mit.
+export function paneAgentPids(pane: string, kind = "claude", proc = "/proc", socket?: string): number[] {
   const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
   const all = new Map<number, { ppid: number; hit: boolean }>();
   const isKind = (comm: string, argv: string[]) => comm === kind || comm === "." + kind || argv.slice(0, 2).some(a => a.split("/").pop() === kind);
   for (const d of readdirSync(proc)) {
     if (!/^\d+$/.test(d)) continue;
-    if (!read(`${proc}/${d}/environ`).split("\0").includes("HERDR_PANE_ID=" + pane)) continue;
+    const env = read(`${proc}/${d}/environ`).split("\0");
+    if (!env.includes("HERDR_PANE_ID=" + pane)) continue;
+    const sock = env.find(e => e.startsWith("HERDR_SOCKET_PATH="));
+    if (socket && sock && sock !== "HERDR_SOCKET_PATH=" + socket) continue;
     const ppid = +(read(`${proc}/${d}/stat`).replace(/^.*\) /, "").split(" ")[1] || 0);
     all.set(+d, { ppid, hit: isKind(read(`${proc}/${d}/comm`).trim(), read(`${proc}/${d}/cmdline`).split("\0").filter(Boolean)) });
   }
@@ -32,7 +37,7 @@ export function paneAgentPids(pane: string, kind = "claude", proc = "/proc"): nu
 }
 export function killPaneAgent(pane: string, signal: "SIGTERM" | "SIGKILL", kind = "claude"): number {
   let n = 0;
-  for (const pid of paneAgentPids(pane, kind)) { try { process.kill(pid, signal); n++; } catch {} }
+  for (const pid of paneAgentPids(pane, kind, "/proc", DEFAULT_SOCKET)) { try { process.kill(pid, signal); n++; } catch {} }
   return n;
 }
 export type Mode = "default" | "acceptEdits" | "plan" | "auto";
