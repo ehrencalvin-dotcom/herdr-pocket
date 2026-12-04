@@ -1,4 +1,5 @@
 // Steuerbefehle an herdr. Alles, was in einen Agent oder eine Shell schreibt, läuft hier durch.
+import { basename } from "path";
 import { parseTip } from "./tip.ts";
 import { call as herdrCall, HerdrError, DEFAULT_SOCKET } from "./herdr.ts";
 import { parseDialog, denyOption, parseAuth, parsePanel, markCurrentTab, markOpencodeCursor, type Dialog } from "./prompt.ts";
@@ -366,8 +367,10 @@ export class Actions {
     return this.wrap((async () => {
       let ws = o.ws;
       let tabId: string | undefined;
-      if (o.newSpace) {
-        const w = await this.callFn("workspace.create", { cwd: o.cwd, label: o.newSpace, focus: false });
+      // Ohne Space und ohne einen einzigen in herdr (alle geschlossen): neuer Space mit dem Projektnamen
+      const newSpace = o.newSpace || (!ws && !(this.snapshot().spaces || []).length ? basename(o.cwd.replace(/\/+$/, "")) || "herdr" : undefined);
+      if (newSpace) {
+        const w = await this.callFn("workspace.create", { cwd: o.cwd, label: newSpace, focus: false });
         ws = w.workspace.workspace_id;
         tabId = w.tab?.tab_id;
       } else {

@@ -552,3 +552,20 @@ test("sendPrompt an Codex: zwei gleichzeitige Nachrichten vermischen sich nicht"
   await Promise.all([a.sendPrompt("w1:p1", "A"), a.sendPrompt("w1:p1", "B")]);
   expect(calls.filter(c => c.m === "pane.send_input" || c.m === "pane.send_keys").map(c => c.p.text ?? c.p.keys[0])).toEqual(["A", "enter", "B", "enter"]);
 });
+
+test("startAgent ohne Space, wenn es in herdr keinen gibt: legt einen mit dem Projektnamen an statt zu scheitern", async () => {
+  const { calls, fn } = fake(() => idle, {
+    "workspace.create": () => ({ workspace: { workspace_id: "w7" }, tab: { tab_id: "w7:t1" } }),
+    "tab.create": () => { throw new Error("herdr: no active workspace"); },
+    "pane.list": () => ({ panes: [{ pane_id: "w7:p1", tab_id: "w7:t1" }] }),
+  });
+  const pane = await new Actions(fn as any, () => snap("idle")).startAgent({ cwd: "/home/alex/src/x", shell: true } as any);
+  expect(pane).toBe("w7:p1");
+  expect(calls.find(c => c.m === "workspace.create")!.p).toMatchObject({ cwd: "/home/alex/src/x", label: "x" });
+  expect(calls.some(c => c.m === "tab.create")).toBe(false);
+  // Gibt es Spaces, bleibt es beim neuen Tab im aktiven Space
+  const s2 = { ...snap("idle"), spaces: [{ id: "w1", label: "Main", number: 1 }] } as any;
+  const f2 = fake(() => idle, { "tab.create": () => ({ tab: { tab_id: "w1:t9" } }), "pane.list": () => ({ panes: [{ pane_id: "w1:p9", tab_id: "w1:t9" }] }) });
+  expect(await new Actions(f2.fn as any, () => s2).startAgent({ cwd: "/home/alex/src/x", shell: true } as any)).toBe("w1:p9");
+  expect(f2.calls.some(c => c.m === "workspace.create")).toBe(false);
+});
