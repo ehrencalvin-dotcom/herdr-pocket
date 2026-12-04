@@ -668,6 +668,14 @@ input, textarea, select { font-size: 16px !important; }
 
 /* Nadel zum Anheften auf jeder Karte */
 .card .time { display: inline-flex; align-items: center; gap: 2px; }
+.snlist { display: grid; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.snrow { display: flex; align-items: center; gap: 4px; padding-right: 6px; min-width: 0; }
+.snrow + .snrow { border-top: 1px solid var(--line); }
+.snuse { flex: 1; min-width: 0; display: grid; gap: 2px; text-align: left; padding: 10px 12px; border: 0; background: none; color: var(--fg); font: inherit; cursor: pointer; }
+.snuse b { font-size: 14.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snuse small { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snuse:active { background: var(--surface-2); }
+.snsheet textarea { resize: vertical; min-height: 120px; }
 .mutemark { display: inline-flex; color: var(--muted); margin-right: 4px; vertical-align: middle; }
 .mutemark svg { width: 13px; height: 13px; }
 .pintg { display: inline-flex; padding: 5px; margin: -5px 0 -5px -5px; border: 0; background: none; border-radius: 6px; color: var(--muted); cursor: pointer; }

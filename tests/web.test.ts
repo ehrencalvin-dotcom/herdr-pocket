@@ -23,6 +23,7 @@ const CODEX_MODELS = { model: "gpt-6-luna", effort: null, models: [
   { slug: "gpt-6-luna", name: "GPT-6-Luna", desc: "Schnell und günstig", efforts: ["low", "medium", "high"], effort: "medium" },
 ] };
 let srv: any;
+let SNIPS: any[] = [];
 let runsentMock: Record<string, number> = {};
 let UPD: any = { available: true, blocker: null, busy: false, branch: "main", current: "aaaaaaa1111", latest: "bbbbbbb2222", behind: 2, ahead: 0, dirty: false, ci: "ok", ciUrl: "https://github.com/x/y/commit/b", checkedAt: Date.now(), commits: [{ sha: "bbbbbbb2222", at: 0, subject: "Neue Funktion" }, { sha: "ccccccc3333", at: 0, subject: "Fehler behoben" }] };
 const FEAT = { features: { kinds: ["claude"], localModel: "", telegram: true, mail: false, search: true, gh: true, browser: true }, avail: { claude: true, codex: false, opencode: true, rg: true, gh: true, browser: false, mailMcp: false }, answers: { state: "aus", agents: { claude: "aus", opencode: "aus" } }, usage: "fremd", tips: false };   // was der Server als gesendet kennt (geräteübergreifend)
@@ -69,6 +70,7 @@ beforeAll(() => {
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
       if (u.pathname.endsWith("/changes")) return J({ changes: [{ f: "/home/alex/src/idlegame/a.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], add: 1, del: 1 }] });
       if (u.pathname.endsWith("/git")) return J(GIT);
+      if (u.pathname === "/api/snippets") { if (req.method === "PUT") SNIPS = body.snippets.map((x: any, i: number) => ({ id: x.id || "n" + i, title: x.title || x.text.slice(0, 60), text: x.text })); return J({ snippets: SNIPS }); }
       if (u.pathname.endsWith("/git/commit")) return body.message === "fail" ? Response.json({ error: "Nichts zu committen" }, { status: 409 }) : J({ ok: true, subject: body.message });
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
@@ -3673,4 +3675,82 @@ test("Stummschalten je Agent: Menüeintrag schickt muted, stumme Karte zeigt ein
     expect(calls.find(c => c.p === "/api/agents/w1:p2/mute")!.body).toEqual({ muted: false });
     await w2.happyDOM.abort(); w2.close();
   } finally { delete a.muted; }
+});
+
+test("Vorlagen: Knopf am Eingabefeld, Einfügen an der Cursorposition oder hinten, Anlegen, Bearbeiten, Löschen, Entwurf speichern", async () => {
+  SNIPS = [{ id: "s1", title: "Tests", text: "Bitte alle Tests laufen lassen." }, { id: "s2", title: "Review <b>", text: "Mach ein Review." }];
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  const openSn = async (focus = false) => {
+    const b = d.querySelector("[data-snippets]") as any;
+    if (focus) b.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+    b.click(); await tick(60);
+  };
+  await openSn();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Vorlagen");
+  const uses = () => [...d.querySelectorAll("#sheetHost [data-snip-use]")] as any[];
+  expect(uses().length).toBe(2);
+  // Titel ist Nutzerinhalt: maskiert und nicht übersetzt
+  expect(uses()[1].querySelector("b[data-noi18n]").textContent).toBe("Review <b>");
+  // Ohne Cursor im Feld: hinten anhängen
+  ta.value = "Hallo";
+  uses()[0].click();
+  await tick(30);
+  expect(ta.value).toBe("Hallo\nBitte alle Tests laufen lassen.");
+  expect(d.querySelector("#sheetHost .sheet")).toBeNull();
+  // Mit Cursor im Feld: an der Stelle einfügen
+  ta.value = "AB"; ta.focus(); ta.setSelectionRange(1, 1);
+  await openSn(true);
+  uses()[1].click();
+  await tick(30);
+  expect(ta.value).toBe("AMach ein Review.B");
+  // Neue Vorlage anlegen
+  await openSn();
+  (d.querySelector("#sheetHost [data-snip-new]") as any).click();
+  await tick(20);
+  (d.getElementById("snTitle") as any).value = "Deploy";
+  (d.getElementById("snText") as any).value = "Bitte deployen.";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-save]") as any).click();
+  await tick(60);
+  const put = calls.find(c => c.p === "/api/snippets" && c.m === "PUT")!;
+  expect(put.body.snippets.length).toBe(3);
+  expect(put.body.snippets[2]).toMatchObject({ title: "Deploy", text: "Bitte deployen." });
+  expect(uses().length).toBe(3);
+  // Bearbeiten
+  (d.querySelector('#sheetHost [data-snip-edit="s1"]') as any).click();
+  await tick(20);
+  expect((d.getElementById("snText") as any).value).toBe("Bitte alle Tests laufen lassen.");
+  (d.getElementById("snText") as any).value = "Nur die schnellen Tests.";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-save]") as any).click();
+  await tick(60);
+  expect(calls.find(c => c.p === "/api/snippets")!.body.snippets[0]).toEqual({ id: "s1", title: "Tests", text: "Nur die schnellen Tests." });
+  // Leerer Text wird nicht gespeichert
+  (d.querySelector("#sheetHost [data-snip-new]") as any).click();
+  await tick(20);
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-save]") as any).click();
+  await tick(40);
+  expect(calls.some(c => c.p === "/api/snippets" && c.m === "PUT")).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Bitte einen Text für die Vorlage angeben");
+  (d.querySelector("#sheetHost [data-snip-back]") as any).click();
+  await tick(20);
+  // Löschen
+  (d.querySelector('#sheetHost [data-snip-edit="s2"]') as any).click();
+  await tick(20);
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-del]") as any).click();
+  await tick(60);
+  expect(calls.find(c => c.p === "/api/snippets")!.body.snippets.map((x: any) => x.id)).not.toContain("s2");
+  expect(uses().length).toBe(2);
+  // Entwurf als Vorlage speichern
+  ta.value = "Mein Entwurf";
+  (d.querySelector("#sheetHost [data-snip-draft]") as any).click();
+  await tick(20);
+  expect((d.getElementById("snText") as any).value).toBe("Mein Entwurf");
+  await w.happyDOM.abort(); w.close();
 });

@@ -817,6 +817,76 @@
     } catch (e) { toast(e.message || "Commit ging nicht"); if (btn.isConnected) { btn.disabled = false; btn.textContent = T("Committen"); } }
     finally { gcBusy = false; }
   }
+  // Vorlagen (Snippets): auf dem Server gespeichert, auf jedem Gerät gleich. Tippen fügt den Text ins Eingabefeld ein,
+  // an der Cursorposition, wenn das Feld beim Öffnen den Fokus hatte, sonst hinten an.
+  let snips = null, snipEdit = null, snipAt = null, snipBusy = false;
+  document.addEventListener("pointerdown", e => {
+    if (!e.target.closest || !e.target.closest("[data-snippets]")) return;
+    const ta = $("#msg");
+    snipAt = ta && document.activeElement === ta ? [ta.selectionStart, ta.selectionEnd] : null;
+  }, true);
+  function snipHTML() {
+    const e = snipEdit;
+    if (e) return '<div class="sheet-wrap" data-close><div class="sheet gutter snsheet" role="dialog" aria-label="Vorlage"><div class="grab"></div><h2>' + (e.id ? "Vorlage bearbeiten" : "Neue Vorlage") + '</h2>' +
+      '<div class="field"><label for="snTitle">Titel</label><input id="snTitle" maxlength="60" autocomplete="off" placeholder="Leer: Anfang des Textes" value="' + esc(e.title) + '"></div>' +
+      '<div class="field"><label for="snText">Text</label><textarea id="snText" rows="7" maxlength="8000">' + esc(e.text) + '</textarea></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-snip-save style="flex:1">Speichern</button>' + (e.id ? '<button type="button" class="btn danger" data-snip-del>Löschen</button>' : "") + '<button type="button" class="btn" data-snip-back>Zurück</button></div></div></div>';
+    const list = snips || [];
+    return '<div class="sheet-wrap" data-close><div class="sheet gutter snsheet" role="dialog" aria-label="Vorlagen"><div class="grab"></div><h2>Vorlagen</h2>' +
+      (!snips ? '<div class="loading">Lade …</div>' : !list.length ? '<div class="hint">Noch keine Vorlagen. Häufige Aufträge einmal speichern und dann mit einem Tippen einfügen.</div>'
+        : '<div class="snlist">' + list.map(x => '<div class="snrow"><button type="button" class="snuse" data-snip-use="' + esc(x.id) + '"><b data-noi18n>' + esc(x.title) + '</b><small data-noi18n>' + esc(x.text.replace(/\s+/g, " ").slice(0, 140)) + '</small></button>' +
+          '<button type="button" class="iconbtn" data-snip-edit="' + esc(x.id) + '" title="Bearbeiten" aria-label="Bearbeiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg></button></div>').join("") + '</div>') +
+      '<div class="stack"><button type="button" class="btn" data-snip-new>+ Neue Vorlage</button><button type="button" class="btn" data-snip-draft>Entwurf als Vorlage speichern</button><button type="button" class="btn" data-close-btn>Schließen</button></div></div></div>';
+  }
+  // Nur neu zeichnen, solange das Sheet offen ist (eine späte Antwort öffnet es nicht wieder)
+  const paintSnips = force => { const h = $("#sheetHost"); if (force || h.querySelector(".snsheet")) h.innerHTML = snipHTML(); };
+  function openSnippets() {
+    snipEdit = null; paintSnips(true);
+    API.get("/api/snippets").then(r => { snips = r.snippets || []; if (!snipEdit) paintSnips(); }).catch(e => { snips = snips || []; toast(e.message); paintSnips(); });
+  }
+  function snipInsert(text) {
+    const ta = $("#msg"); if (!ta) return;
+    const v = ta.value, at = snipAt;
+    let pos;
+    if (at) { ta.value = v.slice(0, at[0]) + text + v.slice(at[1]); pos = at[0] + text.length; }
+    else { ta.value = v.trim() ? v.replace(/\s+$/, "") + "\n" + text : text; pos = ta.value.length; }
+    snipAt = null;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    try { ta.focus(); ta.setSelectionRange(pos, pos); } catch (_) {}
+  }
+  async function snipSave(list, okText) {
+    if (snipBusy) return false;
+    snipBusy = true;
+    try { snips = (await API.put("/api/snippets", { snippets: list })).snippets || []; if (okText) toast(okText); return true; }
+    catch (e) { toast(e.message || "Speichern ging nicht"); return false; }
+    finally { snipBusy = false; }
+  }
+  function snipClick(t) {
+    if (t.hasAttribute("data-snippets")) { openSnippets(); return true; }
+    if (t.dataset.snipUse) { const x = (snips || []).find(y => y.id === t.dataset.snipUse); closeSheet(); if (x) snipInsert(x.text); return true; }
+    if (t.dataset.snipEdit) { const x = (snips || []).find(y => y.id === t.dataset.snipEdit); if (x) { snipEdit = { ...x }; paintSnips(); } return true; }
+    if (t.hasAttribute("data-snip-new")) { snipEdit = { id: "", title: "", text: "" }; paintSnips(); return true; }
+    if (t.hasAttribute("data-snip-draft")) {
+      const ta = $("#msg"), v = ta ? ta.value.trim() : "";
+      if (!v) { toast("Das Eingabefeld ist leer"); return true; }
+      snipEdit = { id: "", title: "", text: v }; paintSnips(); return true;
+    }
+    if (t.hasAttribute("data-snip-back")) { snipEdit = null; paintSnips(); return true; }
+    if (t.hasAttribute("data-snip-save")) {
+      const title = $("#snTitle").value.trim(), text = $("#snText").value;
+      if (!text.trim()) { toast("Bitte einen Text für die Vorlage angeben"); return true; }
+      const cur = snips || [], e = snipEdit;
+      const list = e.id ? cur.map(x => x.id === e.id ? { id: x.id, title, text } : x) : [...cur, { id: "n" + Date.now().toString(36), title, text }];
+      snipSave(list, "Vorlage gespeichert").then(ok => { if (ok) { snipEdit = null; paintSnips(); } });
+      return true;
+    }
+    if (t.hasAttribute("data-snip-del")) {
+      const id = snipEdit && snipEdit.id; if (!id) return true;
+      snipSave((snips || []).filter(x => x.id !== id), "Vorlage gelöscht").then(ok => { if (ok) { snipEdit = null; paintSnips(); } });
+      return true;
+    }
+    return false;
+  }
   function gitPrompt(text, label) {
     const id = state.agent; if (!id) return;
     act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text }), label).then(() => { state.view = "chat"; renderMain(); loadFeed(id); }).catch(() => {});
@@ -1197,6 +1267,7 @@
         '<div class="composer gutter">' +
           '<div class="keys">' +
             (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '" data-noi18n>' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
+            '<button type="button" data-snippets title="Gespeicherte Vorlagen einfügen">Vorlagen</button>' +
             (!hasAi() ? "" : '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von der KI verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>') +
             optSelect("", optBusy === a.id) +
             (optUndo && optUndo.key === a.id && optBusy !== a.id ? '<button type="button" data-optimize-undo>↶ Rückgängig</button>' : "") +
@@ -2669,6 +2740,7 @@
       if (gdiff[k]) { delete gdiff[k]; renderMain(); } else loadDiff(state.agent, t.dataset.gfile);
       return;
     }
+    if (snipClick(t)) return;
     if (t.hasAttribute("data-git-selfcommit")) { gitCommitSheet(state.agent); return; }
     if (t.hasAttribute("data-gc-send")) { gitCommitSend(t); return; }
     if (t.hasAttribute("data-git-commit")) { gitPrompt(COMMIT_PROMPT, "Auftrag zum Commit gesendet"); return; }
