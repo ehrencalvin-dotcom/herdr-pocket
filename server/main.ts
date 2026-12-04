@@ -46,6 +46,7 @@ import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
 import { addWorktree, WorktreeError } from "./worktree.ts";
+import { handoffCommand } from "./handoff.ts";
 import { gitInfo, fileDiff, push as gitPush, commit as gitCommit, discard as gitDiscard, GitError, type Exec } from "./git.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
@@ -424,7 +425,7 @@ async function stateJson() {
     const tp = a.kind === "claude" && a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
-    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), muted: isPinned(mutes, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i };
+    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), muted: isPinned(mutes, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i, handoff: handoffCommand(a.kind, a.cwd, a.sessionId) };
   }));
   return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
