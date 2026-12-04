@@ -1,5 +1,8 @@
 // herdr App: Oberfläche aus dem freigegebenen Entwurf, Daten live vom Server.
 (function () {
+  // Kein Zoom am Handy: Safari auf dem iPhone übergeht user-scalable=no im Viewport, die Pinch-Geste kommt als
+  // gesturestart/gesturechange und wird hier abgefangen. Der Browser-Tab zoomt mit eigenen Touch-Events, das bleibt.
+  for (const ev of ["gesturestart", "gesturechange"]) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
   const API = window.HerdrApi;
   const $ = s => document.querySelector(s);
   const app = $("#app");
@@ -520,8 +523,15 @@
   const withPaths = (key, v) => v.replace(/\[(?:Bild|Datei) (\d+)\](?=(\S?))/g, (m, n, next) => { const p = imgs[key] && imgs[key][n]; return p ? p + (next ? " " : "") : m; });
 
   // Feed
+  // Zeit einer Nachricht: von heute nur die Uhrzeit, sonst mit Datum; ohne Zeit (ältere Verläufe) nichts
+  function msgTime(at) {
+    if (!at) return "";
+    const d = new Date(at), now = new Date(), o = { hour: "2-digit", minute: "2-digit" };
+    if (d.toDateString() !== now.toDateString()) { o.day = "2-digit"; o.month = "2-digit"; if (d.getFullYear() !== now.getFullYear()) o.year = "numeric"; }
+    return '<time class="msgtime" datetime="' + d.toISOString() + '" data-noi18n>' + esc(d.toLocaleString(I18N.locale(), o)) + '</time>';
+  }
   function itemHTML(x, speakable) {
-    if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + '</div>';
+    if (x.t === "user") return '<div class="msg-user">' + imgHTML(x.v) + msgTime(x.at) + '</div>';
     if (x.t === "bash") {
       const tm = x.at ? new Date(x.at).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) : "";
       const out = [x.out || "", x.err || ""].filter(Boolean).join("\n"), n = out ? out.split("\n").length : 0;
@@ -539,7 +549,7 @@
         delete speakTexts[k]; speakTexts[k] = x.v; cap(speakTexts, 600);
         btns = '<button type="button" class="speakbtn' + (speaking === k ? " on" : "") + '" data-speak="' + k + '" title="' + (speaking === k ? "Vorlesen stoppen" : "Vorlesen") + '" aria-label="Vorlesen" data-i18n>' + SPEAK_SVG + '</button>' + btns;
       }
-      return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + '</div>';
+      return '<div class="msg-text" data-qk="' + k + '">' + mdText(x.v) + btns + msgTime(x.at) + '</div>';
     }
     if (x.t === "compact") return '<details class="compact"' + detAttr("c" + hashStr(x.v || ""), false) + '><summary><span>' + (x.trigger === "manual" ? "Unterhaltung komprimiert" : "Unterhaltung automatisch komprimiert") + '</span><small>Zusammenfassung</small></summary><div class="msg-text">' + mdText(x.v || "") + '</div></details>';
     const tk = x.t === "tool" ? browserTool(x.k) : null;
@@ -1601,6 +1611,7 @@
       '<div class="group" id="doctorGroup">' + doctorSetHTML() + '</div>' +
       '<div class="gh">Update</div>' +
       '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
+      '<div id="prWrap">' + prSetHTML() + '</div>' +
       '<div class="gh">E-Mail</div>' +
       '<div class="group" id="mailGroup">' + mailSetHTML() + '</div>' +
       '<div class="gh">Hintergrund-KI</div>' +
@@ -1716,14 +1727,21 @@
     const inst = rel ? (u.version ? esc(u.version) : T("Entwicklungsstand {sha}", { sha: cur })) : esc(cur) + (u.docker === "image" ? " (Image)" : u.branch ? " (" + esc(u.branch) + ")" : "");
     let h = '<div class="row"><div class="lbl">' + (u.available ? (rel ? "Neue Version verfügbar" : "Neuer Stand verfügbar") : "Aktuell") + '<small>Installiert: ' + inst + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
       '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
-    // Kanal: Releases (Standard) oder Entwicklung (jeder grüne Stand von main); ohne Wahl, wenn der Ordner nicht main folgt
-    if (u.note) h += '<div class="row"><div class="lbl">Kanal: Entwicklung<small>' + esc(u.note) + '</small></div></div>';
-    else if (u.channel && u.docker !== "dev") h += '<div class="row col"><div class="lbl">Kanal<small>Releases: nur veröffentlichte Versionen. Entwicklung: jeder getestete Stand, für Testinstallationen.</small></div>' +
-      '<div class="segw">' + [["release", "Releases"], ["dev", "Entwicklung"]].map(([v, l]) => '<button type="button" data-upd-channel="' + v + '" aria-pressed="' + (u.channel === v) + '">' + l + '</button>').join("") + '</div></div>';
+    const unk = u.state === "unknown", prt = u.state === "prtest";
+    // Hinweis des Servers (z. B. Ordner folgt nicht main); im Zustand unbekannt setzt die Oberfläche den Satz selbst, damit er übersetzbar ist
+    if (unk) h += '<div class="row"><div class="lbl" data-noi18n>' + esc(T("Der App-Ordner steht auf {x}, Updates gibt es nur auf main", { x: u.branch && u.branch !== "HEAD" ? u.branch : cur })) + '</div></div>';
+    else if (u.note) h += '<div class="row"><div class="lbl">' + esc(u.note) + '</div></div>';
     // Letztes Update ließ die App nicht starten, der Server ist zurück auf den vorigen Stand (Satz kommt vom Server)
-    if (u.failed) h += '<div class="row updfail"><div class="lbl">Update fehlgeschlagen<small>' + esc(u.failed) + '</small></div></div>';
+    if (u.failed) h += '<div class="row updfail"><div class="lbl">Update fehlgeschlagen<small>' + esc(u.failed) + '</small></div><button type="button" class="btn" data-upd-dismiss>Ausblenden</button></div>';
     if (u.error) h += '<div class="row"><div class="lbl">Prüfen ging nicht<small>' + esc(u.error) + '</small></div></div>';
     if (u.docker === "dev") h += '<div class="row"><div class="lbl">Entwicklungsmodus<small>Die App läuft aus dem eingehängten Quellordner, aktualisiert wird dort über git.</small></div></div>';
+    else if (unk) { /* kein Update, nur der Hinweis oben */ }
+    else if (prt) {
+      // Neuer Stand des getesteten PRs; geschlossen oder gemergt meldet das Banner
+      if (u.available && u.pr && u.pr.state === "open") h += '<div class="row col"><div class="lbl" data-noi18n>' + esc(T("Update für PR #{n}", { n: u.pr.number })) + '<small>' + (u.behind === 1 ? "1 neuer Commit" : u.behind + " neue Commits") + '</small></div>' +
+        (u.blocker ? '<div class="hint">' + esc(u.blocker) + '</div>' : "") +
+        '<button type="button" class="btn primary" data-upd-apply' + (u.blocker || u.busy || updApplying ? " disabled" : "") + '>' + (u.busy || updApplying ? "Aktualisiere …" : "Jetzt aktualisieren") + '</button></div>';
+    }
     else if (rel && u.available && u.release) {
       const r = u.release, date = r.at ? new Date(r.at).toLocaleDateString(I18N.locale(), { day: "2-digit", month: "2-digit", year: "numeric" }) : "";
       h += '<div class="row col"><div class="lbl" data-noi18n>' + esc(T("Version {v}", { v: r.tag })) + '<small>' + esc(date) + (webUrl(r.url) ? ' · <a href="' + esc(webUrl(r.url)) + '" target="_blank" rel="noopener">' + esc(T("Auf GitHub ansehen")) + '</a>' : "") + '</small></div>' +
@@ -1744,19 +1762,80 @@
     else if (u.docker) h += '<div class="row"><div class="lbl">Steuerdienst läuft nicht<small>Update und Neustarts gehen erst, wenn der Dienst ctl läuft (docker compose up -d).</small></div></div>';
     return h;
   }
+  // PR testen (nur mit Berechtigung, ohne Docker): Liste der offenen PRs, Wechsel mit Bestätigung, Zurück zu Production
+  let prt = null;
+  const PR_CI = { ok: "Tests grün", pending: "Tests laufen", fail: "Tests rot", none: "keine Tests", unknown: "Testergebnis unbekannt" };
+  function prSetHTML() {
+    const u = upd || {};
+    if (u.docker) return "";
+    const allowed = !!(prt && prt.allowed);
+    const active = u.state === "prtest" && u.pr ? u.pr.number : null;
+    // Zurück geht auch ohne Berechtigung, solange ein Marker da ist (Server prüft dann nicht gh)
+    const leave = active != null || (u.state === "unknown" && !!u.pr) || (u.state === "unknown" && allowed);
+    if (!allowed && !leave) return "";
+    const busy = !!(u.busy || updApplying);
+    const lock = u.lock || (prt && prt.lock);
+    let h = '<div class="gh">PR testen</div><div class="group">';
+    if (allowed && lock) h += '<div class="row"><div class="lbl">' + esc(lock) + '</div></div>';
+    else if (allowed && prt.guard === false) h += '<div class="row"><div class="lbl">Der Wächter ist nicht eingerichtet. install-legacy.sh erneut ausführen.</div></div>';
+    if (leave) h += '<div class="row prrow active"><div class="lbl" data-noi18n>' + esc(prBannerText()) + '</div>' +
+      '<button type="button" class="btn" data-pr-leave' + (busy ? " disabled" : "") + '>' + T("Zurück zu Production") + '</button></div>';
+    if (allowed && !lock) {
+      const prs = prt.prs || [];
+      if (!prs.length && active == null) h += '<div class="row"><div class="lbl">Keine offenen PRs</div></div>';
+      for (const p of prs) {
+        const can = p.ci === "ok" && !p.tooOld && prt.guard !== false && !busy && p.number !== active;
+        h += '<div class="row prrow" data-pr-row="' + p.number + '"><div class="lbl" data-noi18n>' + esc("#" + p.number + " " + p.title) +
+          '<small>' + esc(p.author) + (p.fork ? " (Fork)" : "") + ' · ' + esc(T(PR_CI[p.ci] || PR_CI.unknown)) + '</small>' +
+          (p.foreign ? '<small class="prwarn">' + esc(T("Fremder Code: läuft mit deinen Anmeldungen (Claude, GitHub, Telegram …)")) + '</small>' : "") +
+          (p.tooOld ? '<small class="prwarn">' + esc(T("Zu alt zum Testen, erst auf main aktualisieren")) + '</small>' : "") + '</div>' +
+          '<button type="button" class="btn' + (p.number === active ? "" : " primary") + '" data-pr-switch="' + p.number + '" data-sha="' + esc(p.sha) + '"' + (can ? "" : " disabled") + '>' + (p.number === active ? "Aktiv" : "Testen") + '</button></div>';
+      }
+    }
+    return h + '</div>';
+  }
+  function prBannerText() {
+    const u = upd;
+    if (!u || u.docker) return "";
+    if (u.state === "unknown") return T("App-Ordner nicht auf Production");
+    if (u.state !== "prtest" || !u.pr) return "";
+    if (u.pr.state === "closed") return T("PR #{n} ist geschlossen", { n: u.pr.number });
+    if (u.pr.state === "merged") return T("PR #{n} ist gemergt", { n: u.pr.number });
+    return T("Testversion: PR #{n} {title}", { n: u.pr.number, title: u.pr.title || "" });
+  }
+  function paintPr() {
+    const w = $("#prWrap"); if (w) w.innerHTML = prSetHTML();
+    const b = $("#prBanner"), t = prBannerText();
+    if (b) { b.hidden = !t; $("#prBannerText").textContent = t; app.classList.toggle("has-prbanner", !!t); }
+  }
+  function loadPr() { API.get("/api/prtest").then(v => { prt = v; paintPr(); }).catch(() => { prt = null; paintPr(); }); }
   function setUpd(v) {
     upd = v;
+    if (v && v.boot && bootSeen == null) bootSeen = v.boot;
     const ready = !!(v && v.available && !v.blocker);
     document.querySelectorAll('[data-tab="settings"]').forEach(b => b.classList.toggle("upd", ready));
     const g = $("#updGroup"); if (g) g.innerHTML = updSetHTML();
+    paintPr();
+    prAlive();
   }
-  function loadUpd() { API.get("/api/update").then(setUpd).catch(() => {}); }
-  async function applyUpd() {
+  function loadUpd() { API.get("/api/update").then(v => { setUpd(v); if (!v.docker) loadPr(); }).catch(() => {}); }
+  // Im PR-Test: einmal melden, dass die Oberfläche fertig geladen hat (erste Darstellung da und /api/update sagt prtest).
+  // Erst damit und nach einer Minute Laufzeit gilt der PR als gesund; sonst setzt der Wächter nach 3 Minuten zurück.
+  // Nur eine Seite, die vom laufenden Serverprozess geladen wurde, meldet: ein alter Tab sieht nach dem Neustart
+  // eine andere Startkennung (boot) als beim Laden und schweigt.
+  let aliveSent = false, bootSeen = null;
+  function prAlive() {
+    if (aliveSent || !loaded || !upd || upd.state !== "prtest" || !upd.boot || upd.boot !== bootSeen) return;
+    aliveSent = true;
+    API.post("/api/prtest/alive", { boot: upd.boot }).catch(() => { aliveSent = false; });
+  }
+  // Fortschritt wie beim Update: Anfrage, Neustart abwarten, Seite neu laden
+  async function restartFlow(call, busyText, doneText, failText) {
     if (updApplying) return;
-    updApplying = true; setUpd(upd); toast("Aktualisiere, das dauert etwas …");
+    updApplying = true; setUpd(upd); toast(busyText);
     try {
-      await API.post("/api/update/apply");
-      toast("Aktualisiert, die App startet neu …");
+      await call();
+      toast(doneText);
       // Warten, bis der neue Stand antwortet, dann neu laden
       const t0 = Date.now();
       await new Promise(r => setTimeout(r, 2500));
@@ -1765,7 +1844,19 @@
         await new Promise(r => setTimeout(r, 1000));
       }
       location.reload();
-    } catch (e) { updApplying = false; toast(e.message || "Update ging nicht"); loadUpd(); }
+    } catch (e) { updApplying = false; toast(e.message || failText); loadUpd(); }
+  }
+  const applyUpd = () => restartFlow(() => API.post("/api/update/apply"), "Aktualisiere, das dauert etwas …", "Aktualisiert, die App startet neu …", "Update ging nicht");
+  function prSwitch(n, sha) {
+    confirmSheet(T("PR #{n} testen?", { n }), T("App startet mit PR #{n} neu. Deine Daten werden vorher gesichert.", { n }), [
+      { l: "Testen", kind: "primary", act: () => restartFlow(() => API.post("/api/prtest/switch", { number: n, sha }), "Wechsle, das dauert etwas …", "Die App startet mit der Testversion neu …", "Wechsel ging nicht") },
+      { l: "Abbrechen" }]);
+  }
+  function prLeave() {
+    const go = restore => restartFlow(() => API.post("/api/prtest/leave", { restore }), "Wechsle zurück, das dauert etwas …", "Die App startet auf Production neu …", "Zurück ging nicht");
+    if (upd && upd.state === "unknown") confirmSheet("Zurück zu Production?", "", [{ l: "Zurück zu Production", kind: "primary", act: () => go(false) }, { l: "Abbrechen" }]);
+    else confirmSheet("Zurück zu Production?", "Daten von vor dem Test zurückspielen? Änderungen aus der Testphase (neue Aufträge, Einstellungen) gehen dann verloren.", [
+      { l: "Zurückspielen", kind: "primary", act: () => go(true) }, { l: "Behalten", act: () => go(false) }, { l: "Abbrechen" }]);
   }
   // Antwortknöpfe je Agent: in welcher globalen Anweisungsdatei die Regel steht
   const RULE_PATH = { claude: "~/.claude/CLAUDE.md", codex: "~/.codex/AGENTS.md", opencode: "~/.config/opencode/AGENTS.md" };
@@ -3340,6 +3431,10 @@
     if (t.hasAttribute("data-report-edit")) { report.prev = null; paintReport(); return; }
     if (t.hasAttribute("data-upd-check") && !t.disabled) { t.disabled = true; API.post("/api/update/check").then(setUpd).catch(e => { toast(e.message); loadUpd(); }); return; }
     if (t.hasAttribute("data-upd-apply") && !t.disabled) { applyUpd(); return; }
+    if (t.hasAttribute("data-upd-dismiss")) { API.post("/api/update/failed/dismiss").then(setUpd).catch(e => toast(e.message)); return; }
+    if (t.dataset.prSwitch && !t.disabled) { prSwitch(Number(t.dataset.prSwitch), t.dataset.sha || ""); return; }
+    if (t.hasAttribute("data-pr-leave") && !t.disabled) { prLeave(); return; }
+    if (t.id === "prBanner") { setTab("settings"); const w = $("#prWrap"); if (w && w.scrollIntoView) w.scrollIntoView({ block: "start" }); return; }
     if (t.hasAttribute("data-agents-restart") && !t.disabled) {
       if (!t.dataset.armed) { t.dataset.armed = "1"; t.textContent = "Wirklich neu starten?"; t.classList.add("warn"); setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = "Neu starten"; t.classList.remove("warn"); } }, 4000); return; }
       t.disabled = true;
@@ -3354,15 +3449,6 @@
         saveFeat({ kinds: on ? [...cur, kind] : cur.filter(x => x !== kind) });
       } else saveFeat({ [k]: on });
       t.setAttribute("aria-checked", String(on));
-      return;
-    }
-    if (t.dataset.updChannel) {
-      const v = t.dataset.updChannel;
-      if (settings.updateChannel === v || (!settings.updateChannel && v === "release")) return;
-      settings.updateChannel = v;
-      document.querySelectorAll("[data-upd-channel]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.updChannel === v)));
-      // Der Server prüft nach dem Wechsel neu und schickt das Ergebnis per WebSocket
-      API.put("/api/settings", settings).then(() => setTimeout(loadUpd, 1500)).catch(err => toast(err.message));
       return;
     }
     if (t.dataset.sw) {
@@ -3643,6 +3729,7 @@
       if (!a || keyOf(a) !== keyOf(pa) || (state.shell && !shellById(state.shell))) renderMain();
     }
     if (a && pa && a.status !== pa.status) loadFeed(a.id);
+    prAlive();
   }
   function onMessage(m) {
     if (m.type === "state") { onState(m.data); if (window.HerdrTalk) window.HerdrTalk.onState(m.data); }

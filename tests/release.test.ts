@@ -103,15 +103,14 @@ test("checkReleaseGit: Stand neuer als der Release wird nicht angeboten", async 
   expect(blocker(u)).toContain("neuer als der letzte Release (v1.0.0)");
 });
 
-test("channelFor: Releases als Standard, Entwicklung auf Wunsch, Ordner außerhalb von main immer Entwicklung", async () => {
+test("channelFor: immer Releases, nur ein eigener Spiegel folgt dem Zweig", async () => {
   const { channelFor } = await import("../server/release.ts");
-  expect(channelFor(undefined, "image", null)).toEqual({ channel: "release" });
-  expect(channelFor("dev", null, "main")).toEqual({ channel: "dev" });
-  expect(channelFor("release", null, "main")).toEqual({ channel: "release" });
-  expect(channelFor("quatsch", "image", null)).toEqual({ channel: "release" });
-  const other = channelFor("release", null, "docker");
-  expect(other.channel).toBe("dev");
-  expect(other.note).toContain("docker");
+  expect(channelFor(null, true)).toEqual({ channel: "release" });
+  const mirror = channelFor(null, false);
+  expect(mirror.channel).toBe("dev");
+  expect(mirror.note).toContain("GitHub");
+  expect(channelFor("image", true).channel).toBe("release");
+  expect(channelFor("image", false)).toEqual({ channel: "release" });
 });
 
 // Befund der Abschlussprüfung: eine ältere installierte Version heißt so, nicht "Entwicklungsstand"
@@ -126,14 +125,4 @@ test("checkReleaseImage: Release ohne fertiges Image wird nicht angeboten", asyn
   // Version und Notizen bleiben sichtbar, Übernehmen ist gesperrt
   expect(u).toMatchObject({ behind: 2, ci: "pending" });
   expect(blocker(u)).toContain("Image");
-});
-
-// CI-Befund: Ordner ohne GitHub als origin (eigener Spiegel, Installationstest) kennt keine Releases
-test("channelFor: ohne GitHub als origin gilt Entwicklung mit Hinweis", async () => {
-  const { channelFor } = await import("../server/release.ts");
-  const r = channelFor("release", null, "main", false);
-  expect(r.channel).toBe("dev");
-  expect(r.note).toContain("GitHub");
-  expect(channelFor("release", null, "main", true)).toEqual({ channel: "release" });
-  expect(channelFor("release", "image", null, false)).toEqual({ channel: "release" });
 });

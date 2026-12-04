@@ -336,18 +336,59 @@ if on AG_OPENCODE; then
   TODO+=("opencode mit dem lokalen Modell verbinden (~/.config/opencode/opencode.json, z. B. Ollama)")
 fi
 
+# app-dir-start (Hilfsfunktionen, von tests/install.test.sh per sed geladen)
+app_dir_for_unit() { # app_dir_for_unit unit-datei : WorkingDirectory der Unit, %h als $HOME, leer ohne Datei
+  local f=$1 d
+  [ -f "$f" ] || return 0
+  d=$(sed -n 's/^WorkingDirectory=//p' "$f" | head -1)
+  printf '%s\n' "${d//%h/$HOME}"
+}
+migrate_workdir() { # migrate_workdir unit-datei neuer-ordner : nur die Zeile WorkingDirectory= ersetzen, alte Zeile auf stdout
+  local f=$1 new=$2 old tmp
+  old=$(grep -m1 '^WorkingDirectory=' "$f") || return 1
+  tmp=$(mktemp "$f.XXXXXX") || return 1
+  if awk -v n="WorkingDirectory=$new" 'BEGIN{d=0} /^WorkingDirectory=/ && !d {print n; d=1; next} {print}' "$f" > "$tmp"; then
+    cat "$tmp" > "$f" || { rm -f "$tmp"; return 1; }
+  else rm -f "$tmp"; return 1; fi
+  rm -f "$tmp"
+  printf '%s\n' "$old"
+}
+app_dir_problem() { # app_dir_problem ordner : Hinweis, wenn der Ordner ein Git-Worktree ist oder weitere Worktrees hat, sonst nichts
+  local d=$1
+  [ -e "$d/.git" ] || return 0
+  if [ -f "$d/.git" ] || [ "$(git -C "$d" worktree list 2>/dev/null | wc -l)" -gt 1 ]; then
+    printf '%s\n' "$d ist ein Git-Worktree oder hat weitere Worktrees. Bitte HERDR_POCKET_APP_DIR auf einen eigenen Ordner setzen (Vorgabe ~/herdr-pocket, nicht als Arbeitsordner nutzen) und install-legacy.sh erneut ausführen."
+  fi
+}
+pr_test_problem() { # pr_test_problem zustandsordner : Hinweis, wenn gerade ein PR-Test läuft (Marker da), sonst nichts
+  [ -f "$1/pr-test.json" ] || return 0
+  printf '%s\n' "Ein PR-Test läuft. Erst in der App zurück zu Production, dann install-legacy.sh erneut ausführen."
+}
+# app-dir-end
+
 # ---------- App ----------
 step "App"
-if [ -f "$SRC/server/main.ts" ] && [ -f "$SRC/package.json" ]; then APP="$SRC"
+# Immer ein eigener Klon, nie der Ordner, aus dem das Skript gestartet wurde ($SRC): so kann PR testen
+# den App-Ordner umstellen, ohne ein Arbeitsverzeichnis des Betreibers anzufassen.
+APP="${HERDR_POCKET_APP_DIR:-$HOME/herdr-pocket}"
+REPO="${HERDR_POCKET_REPO_URL:-$REPO}"   # Testhaken: die e2e-Tests klonen aus einem lokalen Repo statt von GitHub
+# Im PR-Test steht der App-Ordner auf dem PR: nicht auf main umstellen, sonst passen Code, Marker und Wächter nicht mehr
+PR_PROBLEM=$(pr_test_problem "$STATE"); [ -z "$PR_PROBLEM" ] || die "$PR_PROBLEM"
+if [ -e "$APP/.git" ]; then
+  APP_PROBLEM=$(app_dir_problem "$APP"); [ -z "$APP_PROBLEM" ] || die "$APP_PROBLEM"
+  git -C "$APP" fetch -q --tags origin
+  [ "$(git -C "$APP" rev-parse --abbrev-ref HEAD)" = main ] || git -C "$APP" checkout -q main
+  git -C "$APP" merge -q --ff-only origin/main || warn "App-Ordner $APP ließ sich nicht auf origin/main vorspulen (lokale Änderungen?)"
 else
-  APP="$HOME/herdr-pocket"
-  if [ -d "$APP/.git" ]; then git -C "$APP" pull --ff-only -q; else git clone -q "$REPO" "$APP"; fi
+  git clone -q "$REPO" "$APP"
 fi
 (cd "$APP" && bun install --frozen-lockfile >/dev/null) && ok "App in $APP, Pakete installiert"
 
 PROJ_DIR=${PROJECTS/#\~/$HOME}
 mkdir -p "$PROJ_DIR" && ok "Projektordner $PROJ_DIR"
 ENV_LINES=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "HERDR_APP_PROJECTS=$PROJ_DIR" "PATH=$RUN_PATH")
+# Abweichender Zustandsordner: App und Wächter für PR-Tests müssen denselben Ordner sehen
+[ -n "${HERDR_APP_STATE:-}" ] && ENV_LINES+=("HERDR_APP_STATE=$STATE")
 case "$ACCESS:${LOGIN:-}" in
   lokal:*) ENV_LINES+=("HERDR_APP_DEV=1") ;;
   *:passwort)
@@ -673,6 +714,25 @@ if [ -n "${AI_KEY_NEW:-}" ]; then
   printf '%s' "$AI_KEY_NEW" | write_if_changed "$STATE/ai-key" 600 && ok "Schlüssel der Hintergrund-KI gespeichert" || true
 fi
 
+# Bestehende Unit zeigt auf einen anderen Ordner: erst nur WorkingDirectory umstellen und prüfen
+health_wait() { for _ in $(seq 1 20); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+MIGRATE_FAILED=
+OLD_APP=$(app_dir_for_unit "$UNIT_DIR/$UNIT")
+if [ -n "$OLD_APP" ] && [ "$OLD_APP" != "$APP" ]; then
+  OLD_LINE=$(migrate_workdir "$UNIT_DIR/$UNIT" "$APP") || die "WorkingDirectory in $UNIT_DIR/$UNIT ließ sich nicht umstellen"
+  systemctl --user daemon-reload; systemctl --user restart "$UNIT"
+  if health_wait; then ok "Unit auf eigenen App-Ordner $APP umgestellt (vorher $OLD_APP)"
+  else
+    # alte Zeile genau so zurückschreiben, wie sie war
+    f="$UNIT_DIR/$UNIT"; tmp=$(mktemp "$f.XXXXXX")
+    awk -v o="$OLD_LINE" 'BEGIN{d=0} /^WorkingDirectory=/ && !d {print o; d=1; next} {print}' "$f" > "$tmp" && cat "$tmp" > "$f"; rm -f "$tmp"
+    systemctl --user daemon-reload; systemctl --user restart "$UNIT"
+    if health_wait; then warn "App antwortete nach der Umstellung auf $APP nicht, Unit zeigt wieder auf $OLD_APP (läuft dort). Protokoll: journalctl --user -u $UNIT -n 50"
+    else warn "App antwortet weder mit $APP noch mit $OLD_APP, Unit zeigt wieder auf $OLD_APP. Protokoll: journalctl --user -u $UNIT -n 50"; fi
+    MIGRATE_FAILED=1
+  fi
+fi
+if [ -z "$MIGRATE_FAILED" ]; then
 {
   echo "[Unit]"
   echo "Description=herdr-pocket (Web-App für herdr)"
@@ -691,11 +751,17 @@ fi
   echo "[Install]"
   echo "WantedBy=default.target"
 } | write_if_changed "$UNIT_DIR/$UNIT" 644 && { systemctl --user daemon-reload; ok "$UNIT geschrieben"; } || ok "$UNIT unverändert"
+# Wächter für PR-Tests: ExecStartPre-Drop-in für die Unit und Timer, Skript außerhalb des App-Ordners
+# Zweite Sicherung: oben bricht das Skript bei einem laufenden PR-Test schon ab. Taucht der Marker trotzdem auf
+# (PR-Test während des Laufs gestartet), stammt $APP/bin/pr-guard-setup.sh womöglich aus dem PR und darf den Wächter nicht ersetzen
+if [ -f "$STATE/pr-test.json" ]; then warn "PR-Test läuft, Wächter für PR-Tests bleibt wie er ist. Nach der Rückkehr zu Production install-legacy.sh erneut ausführen."
+elif bash "$APP/bin/pr-guard-setup.sh" "$UNIT" "$STATE" "$(command -v bun)" >/dev/null 2>&1; then ok "Wächter für PR-Tests eingerichtet"
+else warn "Wächter für PR-Tests ließ sich nicht einrichten (PR testen bleibt gesperrt): bash $APP/bin/pr-guard-setup.sh $UNIT $STATE $(command -v bun)"; fi
 systemctl --user enable "$UNIT" >/dev/null 2>&1
 systemctl --user restart "$UNIT"
-for i in $(seq 1 20); do curl -fsS -m 2 "http://$HOST:$PORT/api/health" >/dev/null 2>&1 && break; sleep 1; done
-if curl -fsS -m 3 "http://$HOST:$PORT/api/health" >/dev/null 2>&1; then ok "App antwortet auf http://$HOST:$PORT/api/health"
+if health_wait; then ok "App antwortet auf http://$HOST:$PORT/api/health"
 else warn "App antwortet nicht. Protokoll: journalctl --user -u $UNIT -n 50"; fi
+fi
 
 # ---------- Zusammenfassung ----------
 step "Fertig"
