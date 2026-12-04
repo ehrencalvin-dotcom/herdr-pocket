@@ -3991,6 +3991,47 @@ test("Agent-Menü: Verlauf als Markdown kopieren und teilen", async () => {
   } finally { quickFeed = null; }
 });
 
+test("Stopp-Knopf: nur solange der Agent arbeitet, nach Rückfrage Esc an den Agent (opencode zweimal)", async () => {
+  const a2 = STATE.agents[1] as any;
+  try {
+    let w = await boot(); let d = w.document;
+    (d.querySelector('[data-agent="w1:p1"]') as any).click();
+    await tick(100);
+    expect(d.querySelector(".dhead [data-stop]")).toBeNull();
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    const stop = d.querySelector(".dhead [data-stop]") as any;
+    expect(stop.textContent).toBe("Stopp");
+    calls.length = 0;
+    stop.click();
+    await tick(20);
+    expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Den Agent unterbrechen?");
+    expect(d.querySelector("#sheetHost .hint")!.textContent).toBe("Er hört mitten im Schritt auf.");
+    expect(calls.some(c => c.p.endsWith("/keys"))).toBe(false);
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+    await tick(60);
+    expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body)).toEqual([{ keys: ["esc"] }]);
+    expect(d.getElementById("toast")!.textContent).toBe("Unterbrochen");
+    // Agent hört auf: Knopf weg
+    FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "done" } : a) } });
+    await tick(30);
+    expect(d.querySelector(".dhead [data-stop]")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+    // opencode braucht Esc zweimal
+    a2.kind = "opencode";
+    w = await boot(); d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    calls.length = 0;
+    (d.querySelector(".dhead [data-stop]") as any).click();
+    await tick(20);
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+    await tick(600);
+    expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body)).toEqual([{ keys: ["esc"] }, { keys: ["esc"] }]);
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.kind; }
+});
+
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
 function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
   const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];

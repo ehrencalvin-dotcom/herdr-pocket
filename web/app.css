@@ -149,6 +149,8 @@ svg { display: block; }
 .dhead .t { flex: 1; min-width: 0; }
 .dhead .t b { display: block; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dhead .t small { display: block; color: var(--muted); font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Stopp, solange der Agent arbeitet: rot und gefüllt, damit er im Kopf sofort auffällt */
+.dhead .btn.stopbtn { flex: none; background: #d14343; border-color: #d14343; color: #fff; font-weight: 700; padding: 7px 14px; font-size: 13.5px; }
 .seg { display: inline-flex; background: var(--surface-2); border-radius: 10px; padding: 3px; flex: none; }
 .seg button { padding: 5px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
