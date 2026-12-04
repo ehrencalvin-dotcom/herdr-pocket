@@ -609,7 +609,14 @@ services:
     security_opt:
       - seccomp:unconfined
 EOF
-  need_sudo; sudo docker compose -f "$BROWSER_DIR/compose.yaml" up -d >/dev/null 2>&1 && ok "Chrome-Container läuft (nur 127.0.0.1:7684 und :9222)" || warn "Chrome-Container startet nicht: sudo docker compose -f $BROWSER_DIR/compose.yaml up"
+  # Zweiter Versuch nach kurzer Pause (Laden des Images bricht gelegentlich ab); bei Misserfolg den Grund zeigen
+  need_sudo
+  if cout=$(sudo docker compose -f "$BROWSER_DIR/compose.yaml" up -d 2>&1) || { sleep 5; cout=$(sudo docker compose -f "$BROWSER_DIR/compose.yaml" up -d 2>&1); }; then
+    ok "Chrome-Container läuft (nur 127.0.0.1:7684 und :9222)"
+  else
+    warn "Chrome-Container startet nicht: sudo docker compose -f $BROWSER_DIR/compose.yaml up"
+    printf '%s\n' "$cout" | tail -3 | sed 's/^/      /'
+  fi
   mcp_browser on
   rules browser "$APP/install/claude-md/browser.md" j
   ENV_LINES+=("HERDR_APP_BROWSER_UPSTREAM=http://127.0.0.1:7684")
