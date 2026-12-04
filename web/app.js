@@ -1384,6 +1384,8 @@
       '<div class="gh">Rückmeldung</div>' +
       '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report="bug">Melden</button></div>' +
         '<div class="row"><div class="lbl">Idee oder Wunsch?<small>Schlag eine neue Funktion oder Verbesserung vor. Landet ebenfalls öffentlich als Issue auf GitHub.</small></div><button type="button" class="btn" data-report="idea">Vorschlagen</button></div></div>' +
+      '<div class="gh">Systemzustand</div>' +
+      '<div class="group" id="doctorGroup">' + doctorSetHTML() + '</div>' +
       '<div class="gh">Update</div>' +
       '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
       '<div class="gh">E-Mail</div>' +
@@ -1411,6 +1413,22 @@
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
       '</div></div>';
   }
+  // Systemzustand: Prüfungen des Servers (Texte kommen schon in der Sprache der App), Ampel je Prüfung und Hinweis, was zu tun ist
+  function doctorSetHTML() {
+    const v = integ.doctor;
+    if (!v) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
+    if (v.error) return '<div class="row"><div class="lbl">Prüfung ging nicht<small data-noi18n>' + esc(T(v.error)) + '</small></div><button type="button" class="btn" data-doctor-run>Neu prüfen</button></div>';
+    const n = lv => v.checks.filter(c => c.level === lv).length, e = n("error"), w = n("warn");
+    const sum = !e && !w ? T("Alles in Ordnung") : [e ? PL(e, "1 Fehler", "{n} Fehler") : "", w ? PL(w, "1 Warnung", "{n} Warnungen") : ""].filter(Boolean).join(", ");
+    return '<div class="row"><div class="lbl">' + esc(sum) + '<small>Was für einen reibungslosen Betrieb nötig ist</small></div><button type="button" class="btn" data-doctor-run' + (v.busy ? " disabled" : "") + '>' + (v.busy ? "Prüfe …" : "Neu prüfen") + '</button></div>' +
+      v.checks.map(c => '<div class="row dcheck"><span class="lamp ' + (c.level === "error" ? "error" : c.level === "warn" ? "warn" : "ok") + '" role="img" aria-label="' + (c.level === "error" ? "Fehler" : c.level === "warn" ? "Warnung" : "In Ordnung") + '"></span><div class="lbl" data-noi18n>' + esc(c.text) + (c.hint ? '<small>' + esc(c.hint) + '</small>' : "") + '</div></div>').join("");
+  }
+  function loadDoctor() {
+    if (integ.doctor && !integ.doctor.error) integ.doctor.busy = true;
+    paintGroup("doctorGroup", doctorSetHTML);
+    API.get("/api/doctor").then(v => { integ.doctor = { checks: v.checks || [] }; }).catch(e => { integ.doctor = { error: e.message || "Fehler" }; })
+      .then(() => paintGroup("doctorGroup", doctorSetHTML));
+  }
   // Claude Code fragt in einem neuen Ordner „Diesem Ordner vertrauen?“; auf Wunsch beantwortet der Server das selbst
   const trustSetHTML = () => sw("autoTrust", "Ordner-Vertrauen selbst bestätigen", "Beantwortet die Frage von Claude Code „Diesem Ordner vertrauen?“ automatisch. Aus ist sicherer: die Frage schützt vor Hooks und MCP-Servern aus fremden Repos.", !!settings.autoTrust);
   const SLEEP_OPTS = [[0, "Nie"], [2, "2 Std"], [6, "6 Std"], [12, "12 Std"], [24, "1 Tag"], [48, "2 Tage"]];
@@ -1420,7 +1438,7 @@
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
-  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null, sec: null, secTotp: null };
+  const integ = { doctor: null, voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null, sec: null, secTotp: null };
   // Funktionen an- und abschalten, wie im Installationsassistenten. Was nicht installiert ist, bleibt grau mit Hinweis.
   function featSetHTML() {
     const v = integ.feat;
@@ -1804,6 +1822,7 @@
     paintGroup("featGroup", featSetHTML, f("featGroup"));
   }
   function loadInteg() {
+    loadDoctor();
     API.get("/api/settings/voice").then(v => { integ.voice = v; paintInteg(); }).catch(e => toast(e.message));
     if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
@@ -1827,6 +1846,7 @@
   }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.hasAttribute("data-doctor-run")) { loadDoctor(); return true; }
     if (t.dataset.mailPreset) {
       const [h, p, sec] = MAIL_PRESET[t.dataset.mailPreset];
       $("#mHost").value = h; $("#mPort").value = p; integ.mailSec = sec;

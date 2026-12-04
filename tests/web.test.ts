@@ -71,6 +71,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/changes")) return J({ changes: [{ f: "/home/alex/src/idlegame/a.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], add: 1, del: 1 }] });
       if (u.pathname.endsWith("/git")) return J(GIT);
       if (u.pathname === "/api/snippets") { if (req.method === "PUT") SNIPS = body.snippets.map((x: any, i: number) => ({ id: x.id || "n" + i, title: x.title || x.text.slice(0, 60), text: x.text })); return J({ snippets: SNIPS }); }
+      if (u.pathname === "/api/doctor") return J({ checks: [{ id: "herdr", level: "ok", text: "herdr läuft und antwortet" }, { id: "disk", level: "warn", text: "Noch 8 GB frei", hint: "Bald aufräumen, Chrome und Updates brauchen mehrere GB" }, { id: "tool:codex", level: "error", text: "codex ist nicht installiert", hint: "Einrichtungsassistent öffnen <b>" }] });
       if (u.pathname.endsWith("/git/commit")) return body.message === "fail" ? Response.json({ error: "Nichts zu committen" }, { status: 409 }) : J({ ok: true, subject: body.message });
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
@@ -3752,5 +3753,27 @@ test("Vorlagen: Knopf am Eingabefeld, Einfügen an der Cursorposition oder hinte
   (d.querySelector("#sheetHost [data-snip-draft]") as any).click();
   await tick(20);
   expect((d.getElementById("snText") as any).value).toBe("Mein Entwurf");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Einstellungen: Systemzustand mit Ampel und Hinweis, Neu prüfen lädt erneut", async () => {
+  calls.length = 0;
+  const w = await openSettings();
+  const d = w.document;
+  await tick(60);
+  const g = d.getElementById("doctorGroup")!;
+  const rows = [...g.querySelectorAll(".dcheck")] as any[];
+  expect(rows.length).toBe(3);
+  expect(rows.map(r => r.querySelector(".lamp").className)).toEqual(["lamp ok", "lamp warn", "lamp error"]);
+  expect(rows[1].textContent).toContain("Noch 8 GB frei");
+  expect(rows[1].querySelector("small").textContent).toBe("Bald aufräumen, Chrome und Updates brauchen mehrere GB");
+  expect(rows[2].querySelector("small").textContent).toBe("Einrichtungsassistent öffnen <b>");
+  expect(rows[0].querySelector("small")).toBeNull();
+  expect(g.textContent).toContain("1 Fehler, 1 Warnung");
+  const n = calls.filter(c => c.p === "/api/doctor").length;
+  expect(n).toBe(1);
+  (g.querySelector("[data-doctor-run]") as any).click();
+  await tick(60);
+  expect(calls.filter(c => c.p === "/api/doctor").length).toBe(2);
   await w.happyDOM.abort(); w.close();
 });

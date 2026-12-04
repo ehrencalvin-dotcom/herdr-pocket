@@ -676,6 +676,10 @@ input, textarea, select { font-size: 16px !important; }
 .snuse small { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .snuse:active { background: var(--surface-2); }
 .snsheet textarea { resize: vertical; min-height: 120px; }
+.dcheck { align-items: flex-start; gap: 10px; justify-content: flex-start; }
+.lamp { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; background: var(--done); }
+.lamp.warn { background: var(--blocked); }
+.lamp.error { background: #d14343; }
 .mutemark { display: inline-flex; color: var(--muted); margin-right: 4px; vertical-align: middle; }
 .mutemark svg { width: 13px; height: 13px; }
 .pintg { display: inline-flex; padding: 5px; margin: -5px 0 -5px -5px; border: 0; background: none; border-radius: 6px; color: var(--muted); cursor: pointer; }
