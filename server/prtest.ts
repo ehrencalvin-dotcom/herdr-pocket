@@ -54,12 +54,17 @@ export type Rollback = { number: number; title: string; reason: string; log: str
 const GUARD_FILE = "bin/pr-guard.sh";
 const SHA_RE = /^[0-9a-f]{7,64}$/;
 const MAX_BACKUP = 200 * 1024 * 1024;
+const SWITCH_WINDOW = 6 * 60_000;   // länger als bun install (5 Minuten) und Probestart zusammen
 const LIVE_UPLOADS = ".pr-guard-live-uploads";   // dasselbe Merkzeichen wie in bin/pr-guard.sh
 export const GUARD_MISSING = "Der Wächter ist nicht eingerichtet. install-legacy.sh erneut ausführen.";
 export const PR_CHANGED = "PR hat sich geändert, bitte neu laden";
 export const backupPath = (stateDir: string) => join(dirname(stateDir.replace(/\/+$/, "")), "herdr-app.pr-backup");
 export const guardPath = (home: string) => join(home, ".local/share/herdr-pocket/pr-guard.sh");
 
+// PR-Köpfe landen in einem eigenen Ref statt in FETCH_HEAD: ein gleichzeitiger fetch (Update-Prüfung, PR-Liste)
+// kann so den eben geprüften Stand nicht unter einem anderen Aufruf austauschen
+export const prRef = (n: number) => "refs/prtest/" + n;
+const prFetch = (n: number) => ["fetch", "--quiet", "origin", "+pull/" + n + "/head:" + prRef(n)];
 const safe = (exec: Exec): Exec => (cmd, o) => exec(cmd, o).catch((e: any) => ({ code: 127, out: "", err: String(e?.message || e) }));
 async function git(exec: Exec, root: string, args: string[], timeoutMs = 30_000): Promise<string> {
   const r = await safe(exec)(["git", "-C", root, ...args], { timeoutMs });
@@ -94,8 +99,8 @@ export async function checkPrUpdate(exec: Exec, root: string, repo: string, m: P
   const prState = st === "MERGED" ? "merged" : st === "CLOSED" ? "closed" : "open";
   const ci = rollupCi(o.statusCheckRollup);
   if (prState !== "open") return { latest: m.sha, behind: 0, ci, prState };
-  await git(exec, root, ["fetch", "--quiet", "origin", "pull/" + m.number + "/head"], 120_000);
-  const latest = await git(exec, root, ["rev-parse", "FETCH_HEAD"]);
+  await git(exec, root, prFetch(m.number), 120_000);
+  const latest = await git(exec, root, ["rev-parse", prRef(m.number)]);
   if (latest === m.sha) return { latest, behind: 0, ci, prState };
   // Neue Commits zählen; nach einem Force-Push (alter Stand kein Vorfahr) zählt der neue Kopf als ein Update
   const c = await safe(exec)(["git", "-C", root, "rev-list", "--count", m.sha + ".." + latest], { timeoutMs: 10_000 });
@@ -106,7 +111,7 @@ export async function checkPrUpdate(exec: Exec, root: string, repo: string, m: P
 async function hasGuard(exec: Exec, root: string, n: number, sha: string): Promise<boolean> {
   const has = async () => (await safe(exec)(["git", "-C", root, "cat-file", "-e", sha + ":" + GUARD_FILE], { timeoutMs: 10_000 })).code === 0;
   if (await has()) return true;
-  await safe(exec)(["git", "-C", root, "fetch", "--quiet", "origin", "pull/" + n + "/head"], { timeoutMs: 120_000 });
+  await safe(exec)(["git", "-C", root, ...prFetch(n)], { timeoutMs: 120_000 });
   return has();
 }
 
@@ -225,8 +230,8 @@ export async function switchPr(exec: Exec, o: SwitchOpts): Promise<PrMarker> {
   const branch = await g(["rev-parse", "--abbrev-ref", "HEAD"]);
   const head = await g(["rev-parse", "HEAD"]);
   if (!prev && branch !== "main") throw new UpdateError(409, "Der App-Ordner steht nicht auf main, erst zurück zu Production");
-  await g(["fetch", "--quiet", "origin", "pull/" + n + "/head"], 120_000);
-  const sha = await g(["rev-parse", "FETCH_HEAD"]);
+  await g(prFetch(n), 120_000);
+  const sha = await g(["rev-parse", prRef(n)]);
   if (sha !== o.expectSha) throw new UpdateError(409, PR_CHANGED);
   if (!(await hasGuard(exec, o.root, n, sha))) throw new UpdateError(409, "Dieser PR ist zu alt zum Testen, erst auf main rebasen");
   const prodSha = prev?.prodSha || head;
@@ -242,9 +247,11 @@ export async function switchPr(exec: Exec, o: SwitchOpts): Promise<PrMarker> {
     if (prev) writeMarker(o.stateDir, prev);
     else { clearMarker(o.stateDir); rmSync(backup, { recursive: true, force: true }); }
   };
-  // Erst mit healthy: true (der Wächter greift dann nicht ein): bun install und Probestart dauern bis zu 5 Minuten, ein
-  // Rückfall mitten im Wechsel wäre falsch. Scharf (healthy: false, frische Frist) erst nach dem Probestart.
-  const m: PrMarker = { number: n, title: o.title ?? "", sha, prodSha, switchedAt: Date.now(), healthy: true, attempts: 0, backup, appDir: o.root, unit: o.unit };
+  // Während bun install und Probestart (bis zu 5 Minuten) unscharf, aber nicht gesund: switchedAt liegt in der Zukunft,
+  // so wartet tick, statt mitten im Wechsel zurückzusetzen. Stirbt der Server in dieser Zeit, startet systemd den
+  // ungeprüften PR-Stand; pre zählt dann jeden dieser Starts und setzt nach dem dritten zurück.
+  // Scharf (frische Frist ab jetzt) erst nach dem Probestart.
+  const m: PrMarker = { number: n, title: o.title ?? "", sha, prodSha, switchedAt: Date.now() + SWITCH_WINDOW, healthy: false, attempts: 0, backup, appDir: o.root, unit: o.unit };
   try {
     if (!prev) makeBackup(o.stateDir, backup, o.maxBackup ?? MAX_BACKUP);
     writeMarker(o.stateDir, m);
@@ -276,11 +283,20 @@ export async function leavePr(exec: Exec, o: { root: string; stateDir: string; b
   const m = readMarker(o.stateDir);
   if (!m) { await g(["checkout", "-q", "main"]); return () => {}; }
   if (!SHA_RE.test(m.prodSha)) throw new UpdateError(500, "Production-Stand im Marker ist ungültig");
-  const co = await safe(exec)(["git", "-C", o.root, "checkout", "-q", "main"], { timeoutMs: 30_000 });
-  if (co.code !== 0) await g(["checkout", "-q", "-f", "main"]);
-  await g(["reset", "-q", "--hard", m.prodSha]);
-  const inst = await safe(exec)([o.bun, "install", "--frozen-lockfile"], { cwd: o.root, timeoutMs: 300_000 });
-  if (inst.code !== 0) throw new UpdateError(500, "bun install ging nicht: " + (inst.err || inst.out).trim().slice(-300));
+  // Während der bewusst gewählten Rückkehr greift der Wächter nicht ein (tick hielte sonst den Server mitten darin an).
+  // Den Marker entfernt der Abschluss oder, falls der Server vorher stirbt, ein erneutes Zurück.
+  writeMarker(o.stateDir, { ...m, healthy: true, switchedAt: Date.now() + SWITCH_WINDOW });
+  try {
+    const co = await safe(exec)(["git", "-C", o.root, "checkout", "-q", "main"], { timeoutMs: 30_000 });
+    if (co.code !== 0) await g(["checkout", "-q", "-f", "main"]);
+    await g(["reset", "-q", "--hard", m.prodSha]);
+    const inst = await safe(exec)([o.bun, "install", "--frozen-lockfile"], { cwd: o.root, timeoutMs: 300_000 });
+    if (inst.code !== 0) throw new UpdateError(500, "bun install ging nicht: " + (inst.err || inst.out).trim().slice(-300));
+  } catch (e) {
+    // Gescheitert: der alte Marker gilt wieder, der Wächter wacht wie vorher
+    writeMarker(o.stateDir, m);
+    throw e;
+  }
   // Nur die eigene Sicherung (fester Ort), nie einen anderen Pfad aus dem Marker
   const backup = backupPath(o.stateDir);
   return () => {
@@ -290,7 +306,32 @@ export async function leavePr(exec: Exec, o: { root: string; stateDir: string; b
   };
 }
 
-// Gesund melden (Spec Abschnitt 6): der Server selbst nach einer Minute Laufzeit
+// Gesund heißt (Spec Abschnitt 6): der Server läuft seit einer Minute UND die Oberfläche hat einmal fertig geladen
+// (POST /api/prtest/alive). Ein PR, der die Weboberfläche zerlegt, meldet sich so nie gesund, der Wächter setzt zurück.
+export const HEALTHY_AFTER = 60_000;
+export function isHealthy(startedAt: number, now: number, uiAlive: boolean): boolean {
+  return uiAlive && now - startedAt >= HEALTHY_AFTER;
+}
+
+// Zustand für /api/update: im Docker-Betrieb immer Production; ohne Docker erst, wenn der App-Ordner geprüft ist
+// (bis dahin undefined: kein Banner, aber auch keine Behauptung, es sei Production)
+export function viewState(docker: string | null | undefined, st: AppState | null): AppState["kind"] | undefined {
+  if (docker) return "production";
+  return st?.kind;
+}
+
+// Prüfungen vor einem Wechsel, in dieser Reihenfolge: Eingaben, Berechtigung (frisch), Wächter, Worktree-Sperre.
+// Gibt die Unit zurück oder einen Fehler mit HTTP-Status.
+export async function switchGate(number: number, sha: string, d: { allowed: () => Promise<boolean>; unit: () => string | null; guardOk: (unit: string) => boolean; lock: () => Promise<string | null> }): Promise<{ unit: string } | UpdateError> {
+  if (!Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(sha)) return new UpdateError(400, "PR-Nummer oder Stand fehlt");
+  if (!(await d.allowed())) return new UpdateError(403, "Keine Berechtigung, PRs zu testen");
+  const unit = d.unit();
+  if (!unit || !d.guardOk(unit)) return new UpdateError(409, GUARD_MISSING);
+  const lock = await d.lock();
+  if (lock) return new UpdateError(409, lock);
+  return { unit };
+}
+
 export function markHealthy(stateDir: string): void {
   const m = readMarker(stateDir);
   if (m && m.healthy !== true) writeMarker(stateDir, { ...m, healthy: true });

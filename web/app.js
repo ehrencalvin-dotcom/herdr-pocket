@@ -1788,8 +1788,17 @@
     document.querySelectorAll('[data-tab="settings"]').forEach(b => b.classList.toggle("upd", ready));
     const g = $("#updGroup"); if (g) g.innerHTML = updSetHTML();
     paintPr();
+    prAlive();
   }
   function loadUpd() { API.get("/api/update").then(v => { setUpd(v); if (!v.docker) loadPr(); }).catch(() => {}); }
+  // Im PR-Test: einmal melden, dass die Oberfläche fertig geladen hat (erste Darstellung da und /api/update sagt prtest).
+  // Erst damit und nach einer Minute Laufzeit gilt der PR als gesund; sonst setzt der Wächter nach 3 Minuten zurück.
+  let aliveSent = false;
+  function prAlive() {
+    if (aliveSent || !loaded || !upd || upd.state !== "prtest") return;
+    aliveSent = true;
+    API.post("/api/prtest/alive").catch(() => { aliveSent = false; });
+  }
   // Fortschritt wie beim Update: Anfrage, Neustart abwarten, Seite neu laden
   async function restartFlow(call, busyText, doneText, failText) {
     if (updApplying) return;
@@ -3685,6 +3694,7 @@
       if (!a || keyOf(a) !== keyOf(pa) || (state.shell && !shellById(state.shell))) renderMain();
     }
     if (a && pa && a.status !== pa.status) loadFeed(a.id);
+    prAlive();
   }
   function onMessage(m) {
     if (m.type === "state") { onState(m.data); if (window.HerdrTalk) window.HerdrTalk.onState(m.data); }

@@ -60,7 +60,8 @@ test("worktreeLock: weitere Worktrees oder selbst verknüpft sperren", async () 
 
 // ---------- Task 4: Berechtigung, PR-Liste, Wechsel und Rückkehr ----------
 import { existsSync, mkdirSync, readFileSync as rf, statSync, readdirSync } from "fs";
-import { canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback } from "../server/prtest.ts";
+import { canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, isHealthy, viewState, switchGate, GUARD_MISSING } from "../server/prtest.ts";
+import { UpdateError } from "../server/update.ts";
 import { CHECK_STATE } from "../server/git.ts";
 
 // origin (bare) mit main (enthält bin/pr-guard.sh), PR 7 und 8 als refs/pull/<n>/head, PR 9 zweigt vor dem Wächter ab
@@ -209,20 +210,39 @@ test("switchPr: Abbruch ohne Änderung", async () => {
   await same();
 });
 
-test("switchPr: Marker bleibt während bun install und Probestart unscharf", async () => {
+test("switchPr: Marker während bun install und Probestart nicht gesund, Frist in der Zukunft", async () => {
   const x = await setupPr();
-  let during: PrMarker | null = null;
+  let during: PrMarker | null = null, duringAt = 0;
   const before = Date.now();
-  const m = await switchPr(exec, opts(x, { smoke: async () => { during = readMarker(x.state); await Bun.sleep(20); return null; } }));
-  expect(during).toMatchObject({ sha: x.pr7, healthy: true });
+  const m = await switchPr(exec, opts(x, { smoke: async () => { during = readMarker(x.state); duringAt = Date.now(); await Bun.sleep(20); return null; } }));
+  // nicht gesund: stirbt der Server jetzt, zählt pre die Neustarts; tick wartet, weil switchedAt in der Zukunft liegt
+  expect(during).toMatchObject({ sha: x.pr7, healthy: false, attempts: 0 });
+  expect(during!.switchedAt).toBeGreaterThan(duringAt + 5 * 60_000);
   expect(readMarker(x.state)).toMatchObject({ healthy: false, attempts: 0 });
   expect(m.switchedAt).toBeGreaterThanOrEqual(before + 20);
-  // vom PR zum PR: der gesunde Marker wird während des Wechsels nicht unscharf
+  expect(m.switchedAt).toBeLessThanOrEqual(Date.now());
+  // vom PR zum PR: auch ein gesunder Marker wird für den Wechsel wieder ungesund
   markHealthy(x.state);
   let during2: PrMarker | null = null;
   await switchPr(exec, opts(x, { number: 8, expectSha: x.pr8, smoke: async () => { during2 = readMarker(x.state); return null; } }));
-  expect(during2).toMatchObject({ sha: x.pr8, healthy: true });
+  expect(during2).toMatchObject({ sha: x.pr8, healthy: false });
+  expect(during2!.switchedAt).toBeGreaterThan(Date.now() + 5 * 60_000);
   expect(readMarker(x.state)).toMatchObject({ sha: x.pr8, healthy: false });
+});
+
+test("PR-Köpfe landen in refs/prtest/<n>, nicht in FETCH_HEAD", async () => {
+  const x = await setupPr();
+  const seen: string[][] = [];
+  const spy = async (cmd: string[], o: any = {}) => { seen.push(cmd); return exec(cmd, o); };
+  await switchPr(spy, opts(x));
+  expect(await sh(x.app, "git", "rev-parse", "refs/prtest/7")).toBe(x.pr7);
+  expect(seen.some(c => c.includes("FETCH_HEAD"))).toBe(false);
+  expect(seen.some(c => c.includes("+pull/7/head:refs/prtest/7"))).toBe(true);
+  // Force-Push auf den PR: der private Ref folgt (Refspec mit +)
+  const neu = await x.commitTo("refs/pull/7/head", "a.txt", "anders\n");
+  const r = await checkPrUpdate(ghExec(view("OPEN", neu)), x.app, "o/r", readMarker(x.state)!);
+  expect(r.latest).toBe(neu);
+  expect(await sh(x.app, "git", "rev-parse", "refs/prtest/7")).toBe(neu);
 });
 
 test("switchPr: ungültiger prodSha im Marker bricht ab", async () => {
@@ -239,10 +259,12 @@ test("leavePr: Zurückspielen erst im Abschluss, spätere Schreibvorgänge zähl
   await switchPr(exec, opts(x));
   writeFileSync(join(x.state, "settings.json"), '{"name":"im Test"}\n');
   const finish = await leavePr(exec, { root: x.app, stateDir: x.state, bun: "true", restore: true });
-  // Code schon zurück, Daten noch unverändert, Marker noch da
+  // Code schon zurück, Daten noch unverändert, Marker noch da und gesund: der Wächter hält den Server bis zum
+  // Abschluss nicht an
   expect(await sh(x.app, "git", "rev-parse", "HEAD")).toBe(x.prod);
   expect(rf(join(x.state, "settings.json"), "utf8")).toContain("im Test");
-  expect(readMarker(x.state)).not.toBeNull();
+  expect(readMarker(x.state)).toMatchObject({ number: 7, healthy: true });
+  expect(readMarker(x.state)!.switchedAt).toBeGreaterThan(Date.now() + 5 * 60_000);
   // der Server schreibt noch etwas, bevor er sich beendet
   writeFileSync(join(x.state, "activity.json"), "[1]\n");
   const backup = join(x.d, "herdr-app.pr-backup");
@@ -329,6 +351,48 @@ test("unitOf liest die Unit aus der cgroup", () => {
   expect(unitOf("0::/user.slice/user-1000.slice/user@1000.service/app.slice/herdr-app.service\n")).toBe("herdr-app.service");
   expect(unitOf("0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-123.scope\n")).toBeNull();
   expect(unitOf("")).toBeNull();
+});
+
+test("leavePr: scheitert bun install, gilt der alte Marker wieder", async () => {
+  const x = await setupPr();
+  const m = await switchPr(exec, opts(x));
+  await expect(leavePr(exec, { root: x.app, stateDir: x.state, bun: "false", restore: false })).rejects.toThrow("bun install");
+  expect(readMarker(x.state)).toEqual(m);
+});
+
+test("isHealthy: eine Minute Laufzeit UND geladene Oberfläche, egal was zuletzt kommt", () => {
+  const t0 = 1_000_000;
+  expect(isHealthy(t0, t0 + 59_999, true)).toBe(false);
+  expect(isHealthy(t0, t0 + 60_000, false)).toBe(false);
+  expect(isHealthy(t0, t0 + 10 * 60_000, false)).toBe(false);
+  expect(isHealthy(t0, t0 + 60_000, true)).toBe(true);
+  expect(isHealthy(t0, t0 + 5 * 60_000, true)).toBe(true);
+});
+
+test("viewState: Docker ist Production, ohne Docker erst nach der Prüfung", () => {
+  const st = (kind: any) => ({ kind, branch: "", head: "", marker: null, lock: null });
+  expect(viewState("image", null)).toBe("production");
+  expect(viewState(null, null)).toBeUndefined();
+  expect(viewState("", null)).toBeUndefined();
+  expect(viewState(undefined, st("prtest"))).toBe("prtest");
+  expect(viewState(undefined, st("production"))).toBe("production");
+});
+
+test("switchGate: ohne Berechtigung 403, dann Wächter und Sperre", async () => {
+  const sha = "a".repeat(40);
+  const d = { allowed: async () => true, unit: () => "u.service" as string | null, guardOk: () => true, lock: async () => null as string | null };
+  const err = async (p: Promise<any>) => { const r = await p; return r instanceof UpdateError ? [r.status, r.message] : r; };
+  expect(await err(switchGate(7, sha, { ...d, allowed: async () => false }))).toEqual([403, "Keine Berechtigung, PRs zu testen"]);
+  expect(await err(switchGate(0, sha, d))).toEqual([400, "PR-Nummer oder Stand fehlt"]);
+  expect(await err(switchGate(7, "xyz", d))).toEqual([400, "PR-Nummer oder Stand fehlt"]);
+  expect(await err(switchGate(7, sha, { ...d, unit: () => null }))).toEqual([409, GUARD_MISSING]);
+  expect(await err(switchGate(7, sha, { ...d, guardOk: () => false }))).toEqual([409, GUARD_MISSING]);
+  expect(await err(switchGate(7, sha, { ...d, lock: async () => "gesperrt" }))).toEqual([409, "gesperrt"]);
+  expect(await switchGate(7, sha, d)).toEqual({ unit: "u.service" });
+  // Berechtigung wird vor allem anderen (außer den Eingaben) gefragt
+  let asked = false;
+  expect(await err(switchGate(7, sha, { ...d, allowed: async () => false, unit: () => { asked = true; return null; } }))).toEqual([403, "Keine Berechtigung, PRs zu testen"]);
+  expect(asked).toBe(false);
 });
 
 test("markHealthy setzt healthy im Marker", async () => {

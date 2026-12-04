@@ -184,6 +184,14 @@ before=$(snap); rm -f "$FAKE_LOG/systemctl.log"
 check "tick: codeReset true" test "$(note codeReset)" = true
 check "tick nach Rückfall erneut: nichts geändert, kein systemctl" bash -c 'test "$1" = "$2" && test ! -e "$3"' _ "$(snap)" "$before" "$FAKE_LOG/systemctl.log"
 
+# Marker mitten im Wechsel (switchedAt in der Zukunft, bun install und Probestart laufen): tick wartet, pre zählt
+fresh; marker false 0 $(( $(now_ms) + 6 * 60000 ))
+before=$(snap)
+"$GUARD" tick "$STATE" "$BUN"
+check "tick mit switchedAt in der Zukunft: nichts geändert, kein systemctl" bash -c 'test "$1" = "$2" && test ! -e "$3"' _ "$(snap)" "$before" "$FAKE_LOG/systemctl.log"
+"$GUARD" pre "$STATE" "$BUN"
+check "pre mit switchedAt in der Zukunft: Neustart zählt" test "$(attempts)" = 1
+
 # Marker ohne switchedAt: tick wartet, statt sofort zurückzusetzen
 fresh; marker false 0 null
 before=$(snap)

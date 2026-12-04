@@ -54,6 +54,7 @@ beforeAll(() => {
       if (u.pathname === "/api/update") return J(UPD);
       if (u.pathname === "/api/prtest") return J(PRT);
       if (u.pathname === "/api/prtest/switch" || u.pathname === "/api/prtest/leave") return J({ ok: true, restarting: true });
+      if (u.pathname === "/api/prtest/alive") return J({ ok: true });
       if (u.pathname === "/api/update/failed/dismiss") return J({ ...UPD, failed: undefined });
       if (u.pathname === "/api/app-icon") return J(req.method === "POST" ? { letter: body.letter, v: "neu1" } : { letter: ICON.letter, v: ICON.v });
       if (u.pathname === "/api/codex/models") return J(CODEX_MODELS);
@@ -5066,4 +5067,24 @@ test("PR testen: Banner reserviert Platz (Klasse am App-Element), Zurück auch o
     await tick(60);
     expect(calls.find(c => c.p === "/api/prtest/leave")!.body).toEqual({ restore: false });
   });
+});
+
+test("PR testen: nach dem ersten Laden meldet die Oberfläche einmal alive, nur im Zustand PR-Test", async () => {
+  const wu = UPD;
+  try {
+    for (const [upd, want] of [[{ state: "prtest", pr: { number: 26, title: "T", state: "open" }, available: false, blocker: null }, 1], [PRODUCTION, 0], [{ state: undefined, pr: null }, 0]] as const) {
+      UPD = { ...wu, ...upd };
+      calls.length = 0;
+      const w = await boot();
+      await tick(120);
+      // eine weitere Update-Nachricht (z. B. Prüfung nach 20 s) meldet nicht noch einmal
+      FakeWS.last!.push({ type: "update", data: UPD });
+      FakeWS.last!.push({ type: "state", data: STATE });
+      await tick(60);
+      const alive = calls.filter(c => c.p === "/api/prtest/alive");
+      expect(alive.length).toBe(want);
+      if (want) expect(alive[0].m).toBe("POST");
+      await w.happyDOM.abort(); w.close();
+    }
+  } finally { UPD = wu; }
 });

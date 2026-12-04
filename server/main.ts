@@ -71,7 +71,7 @@ import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { checkReleaseImage, checkReleaseGit, channelFor } from "./release.ts";
-import { appState, checkPrUpdate, canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, readMarker, worktreeLock, GUARD_MISSING, PR_CHANGED, type AppState } from "./prtest.ts";
+import { appState, checkPrUpdate, canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, readMarker, worktreeLock, viewState, isHealthy, switchGate, HEALTHY_AFTER, PR_CHANGED, type AppState } from "./prtest.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
 import { BrowserPower, PowerError } from "./browserpower.ts";
@@ -154,7 +154,14 @@ async function diagnostics(ua: string): Promise<string> {
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
 let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, updateFailed = "";
 let appSt: AppState | null = null;   // Zustand des App-Ordners aus der letzten Prüfung (nur ohne Docker)
-const updateView = () => ({ ...(update || {}), state: appSt?.kind ?? "production", lock: appSt?.lock ?? null, pr: appSt?.marker ? { number: appSt.marker.number, title: appSt.marker.title, state: update?.pr?.number === appSt.marker.number ? update.pr.state : undefined } : null, error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
+// Gesundmeldung im PR-Test: eine Minute Laufzeit und einmal fertig geladene Oberfläche, was zuletzt eintritt, meldet
+const STARTED_AT = Date.now();
+let uiAlive = false;
+function tryHealthy() {
+  if (DOCKER || !isHealthy(STARTED_AT, Date.now(), uiAlive) || !readMarker(STATE_DIR)) return;
+  void appState(exec, APP_ROOT, STATE_DIR).then(s => { if (s.kind === "prtest") markHealthy(STATE_DIR); }).catch(e => console.error("Gesundmeldung:", e));
+}
+const updateView = () => ({ ...(update || {}), state: viewState(DOCKER, appSt), lock: appSt?.lock ?? null, pr: appSt?.marker ? { number: appSt.marker.number, title: appSt.marker.title, state: update?.pr?.number === appSt.marker.number ? update.pr.state : undefined } : null, error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
 // Updates kommen nur aus Releases (server/release.ts). Ohne Docker zuerst der Zustand des App-Ordners: nur auf main
 // gibt es Updates, auf einem fremden Zweig oder im PR-Test wird nicht geholt.
 async function checkNow(): Promise<UpdateInfo> {
@@ -185,14 +192,14 @@ async function checkNow(): Promise<UpdateInfo> {
 // Wechsel auf den Kopf eines PRs (Endpunkt /api/prtest/switch und Update im PR-Test): frische Berechtigung, Wächter,
 // Sperre, CI grün, dann switchPr mit dem geprüften Stand
 async function prSwitch(number: number, sha: string): Promise<Response> {
-  if (!Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(sha)) return fail(400, "PR-Nummer oder Stand fehlt");
-  if (!(await prAllowed(true))) return fail(403, "Keine Berechtigung, PRs zu testen");
-  const unit = unitOf();
-  if (!unit || !guardReady(homedir(), unit)) return fail(409, GUARD_MISSING);
-  const lock = await worktreeLock(exec, APP_ROOT);
-  if (lock) return fail(409, lock);
-  updateBusy = true; broadcast({ type: "update", data: updateView() });
+  // Sperre sofort, vor dem ersten await: zwei gleichzeitige Anfragen dürfen nicht beide durchkommen
+  if (updateBusy) return fail(409, "Update läuft schon");
+  updateBusy = true;
   try {
+    const gate = await switchGate(number, sha, { allowed: () => prAllowed(true), unit: unitOf, guardOk: u => guardReady(homedir(), u), lock: () => worktreeLock(exec, APP_ROOT) });
+    if (gate instanceof UpdateError) throw gate;
+    const unit = gate.unit;
+    broadcast({ type: "update", data: updateView() });
     const pr = (await listPrs(exec, APP_ROOT, POCKET_REPO)).find(x => x.number === number);
     if (!pr) throw new UpdateError(409, "Diesen PR gibt es nicht mehr oder er ist geschlossen");
     if (pr.sha !== sha) throw new UpdateError(409, PR_CHANGED);
@@ -1101,6 +1108,8 @@ async function route(req: Request, url: URL): Promise<Response> {
           return await prSwitch(st.marker.number, u.latest);
         } catch (e: any) { if (e instanceof UpdateError) return fail(e.status, e.message); throw e; }
       }
+      // Nach dem await oben erneut prüfen: ein Wechsel kann inzwischen begonnen haben
+      if (updateBusy) return fail(409, "Update läuft schon");
     }
     updateBusy = true; broadcast({ type: "update", data: updateView() });
     if (DOCKER === "image") {
@@ -1145,18 +1154,30 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (req.method === "POST" && p === "/api/prtest/switch") {
       if (updateBusy) return fail(409, "Update läuft schon");
       const b = await body();
-      return prSwitch(Number(b.number), String(b.sha || ""));
+      return prSwitch(Number(b?.number), String(b?.sha || ""));
+    }
+    // Die Oberfläche hat im PR-Test einmal fertig geladen: zusammen mit einer Minute Laufzeit heißt das gesund.
+    // Keine PR-Berechtigung nötig (Anmeldung wie überall in der App), wirkt nur mit Marker im Zustand PR-Test.
+    if (req.method === "POST" && p === "/api/prtest/alive") {
+      if (!readMarker(STATE_DIR)) return json({ ok: false });
+      const st = await appState(exec, APP_ROOT, STATE_DIR);
+      if (st.kind !== "prtest") return json({ ok: false });
+      uiAlive = true;
+      tryHealthy();
+      return json({ ok: true });
     }
     if (req.method === "POST" && p === "/api/prtest/leave") {
+      // Sperre sofort, vor dem ersten await; bei einem Fehler unten wieder frei
       if (updateBusy) return fail(409, "Update läuft schon");
-      const b = await body();
-      // Zurück geht auch, wenn gh inzwischen abgemeldet ist, solange ein PR-Test läuft: es führt nur auf den
-      // gesicherten Production-Stand, nie auf fremden Code
-      if (!readMarker(STATE_DIR) && !(await prAllowed(true))) return fail(403, "Keine Berechtigung, PRs zu testen");
-      updateBusy = true; broadcast({ type: "update", data: updateView() });
+      updateBusy = true;
       try {
-        const finish = await leavePr(exec, { root: APP_ROOT, stateDir: STATE_DIR, bun: process.execPath, restore: b.restore === true });
-        activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Zurück zu Production", d: b.restore === true ? "Daten von vor dem Test zurückgespielt" : "" });
+        const b = await body();
+        // Zurück geht auch, wenn gh inzwischen abgemeldet ist, solange ein PR-Test läuft: es führt nur auf den
+        // gesicherten Production-Stand, nie auf fremden Code
+        if (!readMarker(STATE_DIR) && !(await prAllowed(true))) throw new UpdateError(403, "Keine Berechtigung, PRs zu testen");
+        broadcast({ type: "update", data: updateView() });
+        const finish = await leavePr(exec, { root: APP_ROOT, stateDir: STATE_DIR, bun: process.execPath, restore: b?.restore === true });
+        activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Zurück zu Production", d: b?.restore === true ? "Daten von vor dem Test zurückgespielt" : "" });
         // Daten erst unmittelbar vor dem Beenden zurückspielen, synchron, ohne await dazwischen
         setTimeout(() => { try { finish(); } catch (e) { console.error("Zurückspielen:", e); } process.exit(75); }, 800);
         return json({ ok: true, restarting: true });
@@ -1747,9 +1768,10 @@ if (!DOCKER) {
     const token = telegramToken(STATE_DIR), chat = telegramOf(STATE_DIR)?.chat;
     if (token && chat) void sendTelegram(token, chat, tr(msg, L())).catch(e => console.error("Telegram:", e));
   }
-  if (readMarker(STATE_DIR)) setTimeout(() => {
-    void appState(exec, APP_ROOT, STATE_DIR).then(s => { if (s.kind === "prtest") markHealthy(STATE_DIR); }).catch(e => console.error("Gesundmeldung:", e));
-  }, 60_000);
+  // Zustand des App-Ordners sofort prüfen, nicht erst mit der Update-Prüfung nach 20 s: sonst fehlt der Seite direkt
+  // nach einem Wechsel das Banner samt Zurück
+  void appState(exec, APP_ROOT, STATE_DIR).then(s => { if (!appSt) appSt = s; broadcast({ type: "update", data: updateView() }); }).catch(e => console.error("Zustand des App-Ordners:", e));
+  if (readMarker(STATE_DIR)) setTimeout(tryHealthy, HEALTHY_AFTER);
 }
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date(), isPinned(mutes, a))) return;
