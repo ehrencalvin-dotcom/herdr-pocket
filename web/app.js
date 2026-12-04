@@ -221,6 +221,7 @@
   const optSelect = (id, busy) => engSelect("data-optmodel", id, optPick(), busy, "KI und Modell zum Verbessern");
 
   const byId = id => S.agents.find(a => a.id === id);
+  const agentLabel = a => a.name || a.title || a.project;
   const shellById = id => S.shells.find(x => x.id === id);
   const wsLabel = id => (S.spaces.find(s => s.id === id) || {}).label || id;
   // Letzte Nachricht, bei neuen Agents ohne Nachricht die Startzeit
@@ -259,9 +260,9 @@
     return '<button type="button" class="card sleeping" data-wake="' + esc(a.sessionId) + '" title="Schläft, tippen zum Aufwecken">' +
       (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
       '<span class="dot sleep"></span>' +
-      '<span class="title">' + esc(a.title || a.project) + '</span>' +
+      '<span class="title">' + esc(agentLabel(a)) + '</span>' +
       '<span class="time">' + pinHTML(a) + esc(ago(a.lastActive || a.sleptAt)) + '</span>' +
-      '<span class="meta"><b class="zz">Schläft</b> · ' + esc(S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span>' +
+      '<span class="meta"><b class="zz">Schläft</b> · ' + esc(settings.showSpaces === false ? a.project : S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span>' +
       '<span class="cfgmini forget" data-forget="' + esc(a.sessionId) + '" title="Aus der Liste entfernen">Entfernen</span></button>';
   }
   function cardHTML(a, inGroup) {
@@ -278,9 +279,9 @@
     return '<button type="button" class="card' + (a.status === "blocked" ? " is-blocked" : "") + '" data-agent="' + a.id + '"' + cur + '>' +
       (inGroup ? "" : '<span class="proj">' + esc(a.project) + '</span>') +
       '<span class="dot ' + st + '"></span>' +
-      '<span class="title">' + (a.tip ? '<span class="tipmark" title="Offener Tipp">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
+      '<span class="title">' + (a.tip ? '<span class="tipmark" title="Offener Tipp">✦</span> ' : "") + esc(agentLabel(a)) + '</span>' +
       '<span class="time">' + pinHTML(a) + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span>' +
-      '<span class="meta">' + esc(wsLabel(a.ws)) + '</span>' +
+      '<span class="meta">' + esc(settings.showSpaces === false ? a.project : wsLabel(a.ws)) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
       (usesBrowser(a) && S.browser ? '<span class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</span>' : "") +
@@ -337,7 +338,7 @@
     $("#q").placeholder = state.list === "spaces" ? "Space oder Projekt suchen" : "Projekt oder Thema suchen";
 
     const q = state.q.toLowerCase();
-    const textMatch = a => !q || (a.title + " " + a.project + " " + wsLabel(a.ws)).toLowerCase().includes(q);
+    const textMatch = a => !q || ((a.name || "") + " " + a.title + " " + a.project + " " + wsLabel(a.ws)).toLowerCase().includes(q);
     let h = "";
     if (!loaded) h = '<div class="loading">Lade …</div>';
     else if (state.list === "spaces" && state.space) {
@@ -1073,7 +1074,7 @@
     keepComposer(() => patchMain(m,
         '<div class="dhead gutter">' + BACK +
           '<span class="dot ' + shown(a) + '" style="margin-top:0"></span>' +
-          '<div class="t"><b>' + esc(a.title || a.project) + '</b><small>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
+          '<div class="t"><b>' + esc(agentLabel(a)) + '</b><small>' + esc(home(a.cwd)) + (settings.showSpaces === false ? "" : ' · ' + esc(wsLabel(a.ws))) + '</small></div>' +
           (hasChat(a) && hasAi() ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
           (SPEAK && hasChat(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
@@ -1200,6 +1201,7 @@
       '<div class="gh">Sprache</div><div class="group"><div class="row"><div class="lbl">Sprache der App<small>Gilt für dieses Gerät</small></div><div class="chips">' +
         '<button type="button" data-lang="en" aria-pressed="' + (I18N.lang === "en") + '">English</button><button type="button" data-lang="de" aria-pressed="' + (I18N.lang === "de") + '">Deutsch</button></div></div>' +
         '<div class="row"><div class="field" style="flex:1;margin:0"><label for="sName">Name der App</label><input id="sName" maxlength="30" autocomplete="off" value="' + esc(settings.name || "herdr") + '"><small>Oben links, im Titel des Tabs und in Push-Nachrichten, auf allen Geräten</small></div><button type="button" class="btn" data-name-save>Speichern</button></div></div>' +
+      '<div class="gh">Ansicht</div><div class="group">' + sw("showSpaces", "Spaces anzeigen", "Blendet die Space-Ansicht und Auswahl ein oder aus; bestehende Spaces bleiben erhalten.", settings.showSpaces !== false) + '</div>' +
       '<div class="gh">So sieht eine Push-Nachricht aus</div>' +
       '<div class="lock"><div class="clock">' + new Date().toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</div><div class="date">' + new Date().toLocaleDateString(I18N.locale(), { weekday: "long", day: "numeric", month: "long" }) + '</div>' +
         '<div class="notif"><div class="ic">' + esc((settings.name || "h").charAt(0).toLowerCase()) + '</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
@@ -1741,14 +1743,15 @@
   async function openSheet() {
     if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Space nur vorbelegen, wenn man gerade in einem steckt; sonst "ohne"
-    const sp = state.list === "spaces" && state.space ? state.space : (byId(state.agent) ? byId(state.agent).ws : "");
+    const sp = settings.showSpaces === false ? "" : state.list === "spaces" && state.space ? state.space : (byId(state.agent) ? byId(state.agent).ws : "");
     const inSp = S.agents.find(a => a.ws === sp) || S.shells.find(x => x.ws === sp);
     const pp = inSp ? (inSp.project || inSp.cwd.split("/").pop()) : projects[0];
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Neuer Agent"><div class="grab"></div><h2>Neuer Agent</h2>' +
       '<div class="field"><label for="np">Projekt</label><select id="np">' + projects.map(p => '<option' + (p === pp ? " selected" : "") + '>' + esc(p) + '</option>').join("") + '<option value="__new__">+ Neues Projekt …</option></select>' +
         // Noch kein Projekt: "+ Neues Projekt" ist schon gewählt, ohne Wechsel kommt kein change-Ereignis, also Feld gleich zeigen
         '<div class="newspace' + (projects.length ? "" : " on") + '" id="newProjectBox"><input id="newProjectName" placeholder="Name des Projekts, z. B. mein-tool" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner ' + esc(projRoot) + '/&lt;Name&gt; an. Erlaubt: Buchstaben, Ziffern, Punkt, - und _.</div></div></div>' +
-      '<div class="field"><label for="nws">Space (optional)</label><select id="nws">' +
+      '<div class="field" id="agentNameField"><label for="agentName">Name des Agents</label><input id="agentName" maxlength="60" autocomplete="off" required placeholder="Eindeutiger Name"></div>' +
+      '<div class="field"' + (settings.showSpaces === false ? ' hidden' : '') + '><label for="nws">Space (optional)</label><select id="nws">' +
         '<option value=""' + (sp ? "" : " selected") + '>Ohne: eigener Space mit Projektnamen</option>' +
         S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
         '<option value="new">+ Neuer Space mit eigenem Namen …</option></select>' +
@@ -1832,6 +1835,7 @@
   // Navigation
   const isListTab = t => t === "agents" || t === "spaces";
   function markTabs() {
+    document.querySelectorAll('[data-tab="spaces"]').forEach(b => { b.hidden = settings.showSpaces === false; });
     document.querySelectorAll(".tabbar [data-tab]").forEach(b => { b.removeAttribute("aria-current"); if (b.dataset.tab === state.tab) b.setAttribute("aria-current", "page"); });
     document.querySelectorAll("#listSeg [data-tab]").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === (state.tab === "browser" ? "browser" : state.list)));
   }
@@ -2197,6 +2201,7 @@
     } catch (e) { toast(e.message); }
   }
   function maybeAskCloseSpace(w) {
+    if (settings.showSpaces === false) return;
     if (S.agents.some(a => a.ws === w) || S.shells.some(x => x.ws === w) || !S.spaces.some(s => s.id === w)) return;
     confirmSheet("Space „" + wsLabel(w) + "“ auch schließen?", "Das war das letzte Fenster in diesem Space.", [
       { l: "Space schließen", kind: "primary", act: () => closeSpace(w) },
@@ -2256,11 +2261,14 @@
   async function startNew() {
     const wsv = $("#nws").value;
     const kind = document.querySelector('#kindChips [aria-pressed="true"]').dataset.kind;
+    const name = $("#agentName").value.trim();
+    if (kind !== "shell" && !name) { toast("Bitte einen Agent-Namen angeben"); $("#agentName").focus(); return; }
+    if (kind !== "shell" && S.agents.concat(S.sleeping || []).some(a => a.name && a.name.normalize("NFKC").toLocaleLowerCase() === name.normalize("NFKC").toLocaleLowerCase())) { toast("Diesen Agent-Namen gibt es schon"); return; }
     const np = $("#np").value === "__new__" ? $("#newProjectName").value.trim() : "";
     if ($("#np").value === "__new__" && !np) { toast("Name für das neue Projekt fehlt"); return; }
     if (np && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(np)) { toast("Projektname: nur Buchstaben, Ziffern, Punkt, - und _"); return; }
     if (np && projects.includes(np)) { toast("Projekt „" + np + "“ gibt es schon"); return; }
-    const body = { agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
+    const body = { name, agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
     // Modell und Effort gehören zum gewählten Agent: bei Claude die Claude-Wahl samt Modus, sonst die der Engine
     if (kind !== "claude" && kind !== "shell") { const p = normPick(kind, draft.eng[kind]); draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
     if (wsv === "new") {
@@ -2269,13 +2277,14 @@
     } else if (wsv) body.ws = wsv;
     else body.newSpace = body.project;
     store.set("newDraft", draft);
-    closeSheet(); toast("Starte …");
+    const button = document.querySelector("[data-start]"); button.disabled = true; toast("Starte …");
     try {
       const r = await API.post("/api/agents", body);
+      closeSheet();
       if (np) projects = [];
       toast(kind === "shell" ? "Shell geöffnet" : "Agent gestartet");
       setTimeout(() => (kind === "shell" ? openShell(r.pane) : byId(r.pane) ? openAgent(r.pane) : null), 1500);
-    } catch (e) { toast(e.message); }
+    } catch (e) { button.disabled = false; toast(e.message); }
   }
 
   // Sprachnachricht: im Browser aufnehmen, der Server lässt sie von Groq Whisper abschreiben (wie Riffado).
@@ -2663,6 +2672,14 @@
     }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
+      if (k === "showSpaces") {
+        const previous = settings.showSpaces !== false;
+        settings.showSpaces = !previous;
+        if (!settings.showSpaces && state.list === "spaces") { state.list = "agents"; state.space = null; if (state.tab === "spaces") state.tab = "agents"; }
+        t.setAttribute("aria-checked", String(settings.showSpaces)); markTabs(); renderList();
+        API.put("/api/settings", settings).catch(err => { settings.showSpaces = previous; t.setAttribute("aria-checked", String(previous)); markTabs(); renderList(); toast(err.message); });
+        return;
+      }
       if (k === "quiet") settings.quiet = !settings.quiet; else settings.notify[k] = !settings.notify[k];
       t.setAttribute("aria-checked", k === "quiet" ? settings.quiet : settings.notify[k]);
       API.put("/api/settings", settings).catch(err => toast(err.message));
@@ -2689,6 +2706,7 @@
         const k = t.dataset.kind;
         newKind = k;
         $("#draftCfg").hidden = k !== "claude"; $("#engCfg").hidden = k === "claude" || k === "shell"; $("#firstMsg").hidden = k === "shell";
+        $("#agentNameField").hidden = k === "shell";
         if (!$("#engCfg").hidden) $("#engCfg").innerHTML = pickFields("new", k, draft.eng[k]);
         $("#kindHint").textContent = kindHint(k);
       }
@@ -2904,7 +2922,7 @@
     renderConn(); renderList(); renderBrowser();
     const a = byId(state.agent);
     const pa = prev.agents.find(x => x.id === state.agent);
-    const keyOf = x => x ? JSON.stringify([x.status, x.ctx, x.mode, x.model, x.effort, x.plan, x.subs, x.queue, x.title, x.dialog && x.dialog.hash, x.dialog && x.dialog.checked, x.dialog && x.dialog.options]) : "";
+    const keyOf = x => x ? JSON.stringify([x.name, x.status, x.ctx, x.mode, x.model, x.effort, x.plan, x.subs, x.queue, x.title, x.dialog && x.dialog.hash, x.dialog && x.dialog.checked, x.dialog && x.dialog.options]) : "";
     if (state.tab === "agents" || state.tab === "spaces") {
       if (!a || keyOf(a) !== keyOf(pa) || (state.shell && !shellById(state.shell))) renderMain();
     }
@@ -2924,7 +2942,7 @@
     }
   }
   API.connect(onMessage, online => { wsOnline = online; renderConn(); if (online) loadUpd(); });
-  API.get("/api/settings").then(s => { settings = s; showName(s.name); }).catch(() => {});
+  API.get("/api/settings").then(s => { settings = s; showName(s.name); markTabs(); renderList(); }).catch(() => {});
   loadActivity();
   loadBrief();
   loadShare();

@@ -1,5 +1,12 @@
 // Englische Fassung der Oberflächentexte (Schlüssel: deutscher Text im Code), siehe i18n.js
 window.I18N_EN = {
+"Ansicht": "View",
+"Spaces anzeigen": "Show spaces",
+"Blendet die Space-Ansicht und Auswahl ein oder aus; bestehende Spaces bleiben erhalten.": "Show or hide the spaces view and selector; existing spaces are preserved.",
+"Name des Agents": "Agent name",
+"Eindeutiger Name": "Unique name",
+"Bitte einen Agent-Namen angeben": "Please enter an agent name",
+"Diesen Agent-Namen gibt es schon": "This agent name is already in use",
 "% belegt": "% used",
 "% frei. /compact fasst den bisherigen Verlauf zusammen und macht Platz.": "% free. /compact summarizes the history so far and makes room.",
 "% zum Zeitraum davor": "% vs. the previous period",
