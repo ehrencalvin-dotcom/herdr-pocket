@@ -2,7 +2,7 @@
 import { DialogWatch } from "./dialogwatch.ts";
 import { usageView, limitAlerts } from "./usage.ts";
 import { cleanSnippets } from "./snippets.ts";
-import { diagnose } from "./doctor.ts";
+import { diagnose, render as renderCheck } from "./doctor.ts";
 import { ensureAgentToken, agentAuthOk, NotifyLimit } from "./agentapi.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
@@ -1286,7 +1286,7 @@ async function route(req: Request, url: URL): Promise<Response> {
       origin: ORIGIN, auth: CFG.auth.kind, pushSubs: pushHub.count(),
       browser: { configured: !!BROWSER, on: !!FEATURES.browser, running: !!BROWSER && !!FEATURES.browser ? await cdpReady() : false },
       usageStatusline: usageState(homedir()) === "an", update: update ? { behind: update.behind } : null, commit: process.env.HERDR_POCKET_COMMIT || "",
-    }).map(c => ({ ...c, text: tr(c.text, L()), hint: c.hint ? tr(c.hint, L()) : undefined })) });
+    }).map(c => renderCheck(c, x => tr(x, L()), L())) });
   }
   if (req.method === "GET" && p === "/api/snippets") return json({ snippets: cleanSnippets(readJson("snippets.json", [])) });
   if (req.method === "PUT" && p === "/api/snippets") {
