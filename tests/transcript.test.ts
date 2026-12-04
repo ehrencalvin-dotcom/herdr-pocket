@@ -230,7 +230,7 @@ test("antworten-Block wird aus dem Text gelöst und zu opts, ungültiger bleibt 
   expect(splitAnswers(kaputt)).toEqual({ v: kaputt });
   const L = (o: any) => JSON.stringify(o);
   const f = parseTranscript(L({ type: "assistant", timestamp: "2026-12-03T08:00:00Z", message: { role: "assistant", content: [{ type: "text", text: "Soll ich?\n\n" + blk }] } })).feed as any[];
-  expect(f).toEqual([{ t: "text", v: "Soll ich?", opts: [{ label: "Ja, beides", text: "Ja, mach beides." }, { label: "Nein", text: "Nein." }] }]);
+  expect(f).toEqual([{ t: "text", at: Date.parse("2026-12-03T08:00:00Z"), v: "Soll ich?", opts: [{ label: "Ja, beides", text: "Ja, mach beides." }, { label: "Nein", text: "Nein." }] }]);
 });
 
 test("readSlim: halbes UTF-8-Zeichen am Dateiende verschiebt die Leseposition nicht", async () => {
@@ -246,4 +246,18 @@ test("readSlim: halbes UTF-8-Zeichen am Dateiende verschiebt die Leseposition ni
   expect(await readSlim(f)).toBe('{"a":"eins"}\n');
   appendFileSync(f, line.subarray(cut));
   expect(await readSlim(f)).toBe('{"a":"eins"}\n{"a":"größer"}\n');
+});
+
+// Jede Nachricht im Chat zeigt ihre Zeit: deine Nachrichten und die Antworten des Agents tragen at aus dem Verlauf
+test("Claude: Nachrichten und Antworten tragen ihre Zeit", () => {
+  const t = [
+    { type: "user", timestamp: "2026-12-04T10:00:00.000Z", message: { role: "user", content: "Hallo" }, uuid: "u1" },
+    { type: "assistant", timestamp: "2026-12-04T10:00:05.000Z", message: { role: "assistant", content: [{ type: "text", text: "Hi" }, { type: "tool_use", id: "t1", name: "Read", input: { file_path: "/a" } }] }, uuid: "a1" },
+    { type: "attachment", timestamp: "2026-12-04T10:00:09.000Z", attachment: { type: "queued_command", commandMode: "prompt", origin: { kind: "human" }, prompt: "Noch was" }, uuid: "q1" },
+  ].map(x => JSON.stringify(x)).join("\n");
+  const f = parseTranscript(t).feed as any[];
+  expect(f.find(x => x.t === "user" && x.v === "Hallo").at).toBe(Date.parse("2026-12-04T10:00:00.000Z"));
+  expect(f.find(x => x.t === "text").at).toBe(Date.parse("2026-12-04T10:00:05.000Z"));
+  expect(f.find(x => x.t === "user" && x.v === "Noch was").at).toBe(Date.parse("2026-12-04T10:00:09.000Z"));
+  expect(f.find(x => x.t === "tool").at).toBeUndefined();
 });

@@ -194,6 +194,10 @@ svg { display: block; }
 .msg-bash .bash-out pre { margin: 0; padding: 0 12px 10px; font-size: 12px; line-height: 1.4; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; }
 .msg-bash .bash-out pre.err { color: #d14343; }
 .msg-user.pending { opacity: 0.6; outline: 1px dashed currentColor; outline-offset: -1px; }
+/* Zeit unter jeder Nachricht, klein und zurückhaltend; nicht markierbar, damit sie beim Zitieren nicht mitkommt */
+.msgtime { display: block; margin-top: 4px; font-size: 11px; line-height: 1; opacity: 0.55; white-space: nowrap; -webkit-user-select: none; user-select: none; }
+.msg-user .msgtime { text-align: right; }
+.msg-text .msgtime { display: inline-block; margin: 0 0 0 6px; vertical-align: middle; }
 .msg-user.pending small { display: block; margin-top: 4px; font-size: 12px; opacity: 0.85; }
 .thinking { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--working); font-size: 14px; font-weight: 500; }
 .thinking small { color: var(--muted); font-weight: 400; font-size: 13px; }

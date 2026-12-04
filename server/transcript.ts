@@ -5,13 +5,15 @@ import { browserTool, describeBrowser } from "./browser.ts";
 import { lruSet } from "./bounded.ts";
 
 export type FeedItem =
-  | { t: "user"; v: string }
+  | { t: "user"; v: string; at?: number }
   | { t: "compact"; trigger: string; v: string }
-  | { t: "text"; v: string; opts?: Answer[] }
+  | { t: "text"; v: string; opts?: Answer[]; at?: number }
   | { t: "tool"; k: string; a: string; s: "ok" | "run" | "err" }
   | { t: "diff"; f: string; add: number; del: number; lines: string[]; more?: number }
   | { t: "bash"; cmd: string; at: number; out?: string; err?: string; more?: number };
 export type Answer = { label: string; text: string };
+// Zeit einer Nachricht für den Chat (ms seit 1970); ohne lesbare Zeit kein Feld
+export const stamp = (ts: unknown): { at?: number } => { const at = typeof ts === "number" ? ts : Date.parse(String(ts || "")); return at > 0 ? { at } : {}; };
 export type PlanStep = [string, "done" | "run" | "todo"];
 export type SessionInfo = { last: number; pending: string[]; feed: FeedItem[]; plan: PlanStep[]; subs: number; ctx: number; model: string | null; effort: string | null; cfgAt: number; mode: string | null; changes: FeedItem[]; browserAt: number; openTool: string | null; dropped: { id: string; at: number; reason: string } | null };
 
@@ -140,7 +142,7 @@ export function parseTranscript(text: string): SessionInfo {
       const t = userText(att.prompt);
       if (t && t.trim() && !isInternal(t)) {
         dropped = null;
-        feed.push({ t: "user", v: t });
+        feed.push({ t: "user", v: t, ...stamp(o.timestamp) });
         const ts = Date.parse(o.timestamp);
         if (ts > last) last = ts;
       }
@@ -181,7 +183,7 @@ export function parseTranscript(text: string): SessionInfo {
       const content = Array.isArray(o.message.content) ? o.message.content : [];
       for (const c of content) {
         if (!c || typeof c !== "object") continue;
-        if (c.type === "text" && typeof c.text === "string" && c.text.trim()) { const sa = splitAnswers(c.text); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa }); }
+        if (c.type === "text" && typeof c.text === "string" && c.text.trim()) { const sa = splitAnswers(c.text); if (sa.v.trim() || sa.opts) feed.push({ t: "text", ...sa, ...stamp(o.timestamp) }); }
         if (c?.type !== "tool_use") continue;
         if (c.name === "TodoWrite" && Array.isArray(c.input?.todos)) {
           plan = c.input.todos.filter((x: any) => x && typeof x === "object").map((x: any) => [String(x.content ?? x.activeForm ?? ""), x.status === "completed" ? "done" : x.status === "in_progress" ? "run" : "todo"]);
@@ -252,7 +254,7 @@ export function parseTranscript(text: string): SessionInfo {
         }
         continue;
       }
-      if (t && t.trim() && !isInternal(t)) { feed.push({ t: "user", v: t }); dropped = null; }
+      if (t && t.trim() && !isInternal(t)) { feed.push({ t: "user", v: t, ...stamp(o.timestamp) }); dropped = null; }
     }
   }
 
