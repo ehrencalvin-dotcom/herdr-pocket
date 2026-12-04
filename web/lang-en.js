@@ -1,6 +1,7 @@
 // Englische Fassung der Oberflächentexte (Schlüssel: deutscher Text im Code), siehe i18n.js
 window.I18N_EN = {
 " gibt es schon": " already exists",
+" nicht, zurück auf den vorigen Stand": ", back to the previous version",
 "% belegt": "% used",
 "% frei. /compact fasst den bisherigen Verlauf zusammen und macht Platz.": "% free. /compact summarizes the history so far and makes room.",
 "% zum Zeitraum davor": "% vs. the previous period",
@@ -356,6 +357,8 @@ window.I18N_EN = {
 "Die Anmeldeseite öffnet sich in einem neuen Tab.": "The sign-in page opens in a new tab.",
 "Die Anmeldungen bleiben auf deinem Server. Die App sieht keine Passwörter.": "Sign-ins stay on your server. The app never sees passwords.",
 "Die App läuft aus dem eingehängten Quellordner, aktualisiert wird dort über git.": "The app runs from the mounted source folder, update it there with git.",
+"Die App startete mit": "The app did not start with",
+"Die App startete mit {tag} nicht, zurück auf den vorigen Stand": "The app did not start with {tag}, back to the previous version",
 "Die Beschreibung ist zu lang": "The description is too long",
 "Die Datei enthält verschlüsselte Geheimnisse: Passwort eingeben (oder ohne Geheimnisse importieren)": "The file contains encrypted secrets: enter the password (or import without secrets)",
 "Die ID": "The ID",
@@ -1073,6 +1076,7 @@ window.I18N_EN = {
 "Unterhaltung automatisch komprimiert": "Conversation automatically compacted",
 "Unterhaltung komprimiert": "Conversation compacted",
 "Untätige Agents schlafen legen nach": "Put idle agents to sleep after",
+"Update fehlgeschlagen": "Update failed",
 "Update ging nicht": "Update failed",
 "Update läuft schon": "Update already running",
 "Update und Neustarts gehen erst, wenn der Dienst ctl läuft (docker compose up -d).": "Updates and restarts need the ctl service running (docker compose up -d).",

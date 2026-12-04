@@ -4111,3 +4111,24 @@ test("Aktivität: neue Arten Commit, Mitteilung, Beantwortet mit Farbe, unbekann
     }
   } finally { ACT = []; LANG = "de"; }
 });
+
+test("Update fehlgeschlagen: Warnhinweis in der Update-Gruppe, auf Englisch übersetzt", async () => {
+  const was = UPD;
+  UPD = { ...UPD, failed: "Die App startete mit sha-abc1234 nicht, zurück auf den vorigen Stand" };
+  try {
+    for (const lang of ["de", "en"]) {
+      LANG = lang;
+      const w = await openSettings(); const d = w.document, I = (w as any).I18N;
+      await tick(80);
+      I.apply();
+      const f = d.querySelector("#updGroup .updfail") as any;
+      expect(f).not.toBeNull();
+      expect(f.textContent).toBe(lang === "de" ? "Update fehlgeschlagenDie App startete mit sha-abc1234 nicht, zurück auf den vorigen Stand" : "Update failedThe app did not start with sha-abc1234, back to the previous version");
+      await w.happyDOM.abort(); w.close();
+    }
+    UPD = was;
+    const w = await openSettings(); await tick(80);
+    expect(w.document.querySelector("#updGroup .updfail")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { UPD = was; LANG = "de"; }
+});
