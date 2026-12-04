@@ -142,7 +142,7 @@
   // Zustand
   let S = { ok: false, agents: [], shells: [], spaces: [], sleeping: [] };
   let wsOnline = false, loaded = false;
-  const state = { tab: "agents", list: "agents", space: null, agent: null, shell: null, filter: null, q: "", view: "chat", planOpen: false };
+  const state = { tab: "agents", list: "agents", project: null, agent: null, shell: null, filter: null, q: "", view: "chat", planOpen: false };
   const feeds = {};        // pane -> { feed, screen, dialog }
   let changes = {};        // pane -> diff-Liste
   let screens = {};        // pane -> Bildschirmtext
@@ -254,7 +254,10 @@
 
   const byId = id => S.agents.find(a => a.id === id);
   const shellById = id => S.shells.find(x => x.id === id);
-  const wsLabel = id => (S.spaces.find(s => s.id === id) || {}).label || id;
+  // Projekt = fester Ordner des Agents (home, sonst cwd) bzw. der Shell. Spaces gibt es in der App nicht, der Server legt
+  // sie im Hintergrund an (einer je Projekt).
+  const projDir = x => x.home || x.cwd || "";
+  const projName = d => d.split("/").filter(Boolean).pop() || d;
   // Letzte Nachricht, bei neuen Agents ohne Nachricht die Startzeit
   const recency = a => a.lastActive || a.since || 0;
   // "fertig" gilt als gesehen, wenn der Server es meldet (alle Geräte) oder hier gerade markiert wurde
@@ -298,7 +301,7 @@
       '<span class="dot sleep"></span>' +
       '<span class="title" id="' + cid + 't">' + esc(a.title || a.project) + '</span>' +
       '<span class="time">' + pinHTML(a) + esc(ago(a.lastActive || a.sleptAt)) + '</span>' +
-      '<span class="meta" id="' + cid + 'm"><b class="zz">Schläft</b> · <span data-noi18n>' + esc(S.spaces.some(s => s.id === a.ws) ? wsLabel(a.ws) : a.wsLabel || a.project) + (cfg ? " · " + esc(cfg) : "") + '</span></span>' +
+      '<span class="meta" id="' + cid + 'm"><b class="zz">Schläft</b> · <span data-noi18n>' + esc(a.project) + (cfg ? " · " + esc(cfg) : "") + '</span></span>' +
       '<button type="button" class="cfgmini forget" data-forget="' + esc(a.sessionId) + '" title="Aus der Liste entfernen">Entfernen</button></div>';
   }
   function cardHTML(a, inGroup) {
@@ -321,7 +324,7 @@
       '<span class="dot ' + esc(st) + '"></span>' +
       '<span class="title" id="' + cid + 't">' + (a.tip ? '<span class="tipmark" title="' + esc(I18N.t("Offener Tipp")) + '">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
       '<span class="time">' + (a.muted ? '<span class="mutemark" role="img" title="Mitteilungen aus" aria-label="Mitteilungen aus">' + MUTE_SVG + '</span>' : "") + pinHTML(a) + '<span id="' + cid + 's">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span></span>' +
-      '<span class="meta" data-noi18n>' + esc(wsLabel(a.ws)) + '</span>' +
+      '<span class="meta" data-noi18n>' + esc(home(projDir(a))) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
       (usesBrowser(a) && S.browser ? '<button type="button" class="bmark" data-open-browser title="Browser live ansehen">' + GLOBE_SVG + 'Browser</button>' : "") +
@@ -375,45 +378,43 @@
     $("#quota").hidden = !U && !C;
     $("#tabBadge").textContent = c.blocked;
     $("#tabBadge").hidden = !c.blocked;
-    $("#counts").hidden = state.list === "spaces";
-    $("#q").placeholder = state.list === "spaces" ? "Space oder Projekt suchen" : "Projekt oder Thema suchen";
+    $("#counts").hidden = state.list === "projects";
+    $("#q").placeholder = state.list === "projects" ? "Projekt suchen" : "Projekt oder Thema suchen";
 
     const q = state.q.toLowerCase();
-    const textMatch = a => !q || (a.title + " " + a.project + " " + wsLabel(a.ws)).toLowerCase().includes(q);
+    const textMatch = a => !q || (a.title + " " + a.project + " " + projDir(a)).toLowerCase().includes(q);
     let h = "";
     if (!loaded) h = '<div class="loading">Lade …</div>';
-    else if (state.list === "spaces" && state.space) {
-      const w = state.space;
-      const all = S.agents.filter(a => a.ws === w);
-      const g = all.filter(textMatch).sort((x, y) => RANK[shown(x)] - RANK[shown(y)]).concat(sleepers().filter(x => x.ws === w && textMatch(x)).sort((x, y) => recency(y) - recency(x)));
-      const sh = S.shells.filter(x => x.ws === w);
-      const projects = [...new Set(all.map(a => a.project).concat(sh.map(x => x.cwd.split("/").pop())))];
-      h += '<div class="crumb"><button type="button" data-spaces-back><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>Alle Spaces</button></div>' +
-        '<h2 class="space-h">' + esc(wsLabel(w)) + '</h2><div class="space-sub">' + esc(countText(all.length, sh.length) + (projects.length ? " · " + PL(projects.length, "{n} Projekt", "{n} Projekte") : "")) + '</div>';
+    else if (state.list === "projects" && state.project) {
+      const dir = state.project;
+      const all = S.agents.filter(a => projDir(a) === dir);
+      const g = all.filter(textMatch).sort((x, y) => RANK[shown(x)] - RANK[shown(y)]).concat(sleepers().filter(x => projDir(x) === dir && textMatch(x)).sort((x, y) => recency(y) - recency(x)));
+      const sh = S.shells.filter(x => projDir(x) === dir);
+      h += '<div class="crumb"><button type="button" data-projects-back><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>Alle Projekte</button></div>' +
+        '<h2 class="space-h" data-noi18n>' + esc(projName(dir)) + '</h2><div class="space-sub"><span data-noi18n>' + esc(home(dir)) + '</span> · ' + esc(countText(all.length, sh.length)) + '</div>';
       if (g.length) h += '<div class="section-h"><span>Agents</span></div><div class="list">' + g.map(a => cardHTML(a)).join("") + '</div>';
       if (all.length && !g.length) h += '<div class="empty" data-noi18n>' + esc(T("Kein Agent passt zu „{q}“.", { q: state.q })) + '</div>';
       if (sh.length) h += '<div class="section-h"><span>Shells</span></div><div class="list">' + sh.map(shellHTML).join("") + '</div>';
-      if (!all.length && !sh.length) {
-        h += '<div class="emptyspace">' + TERM_SVG + '<b>Hier läuft nichts mehr</b><span>In diesem Space ist kein Fenster offen.</span><div class="btnrow"><button type="button" class="btn primary" data-new>Agent starten</button><button type="button" class="btn" data-close-space="' + esc(w) + '">Space schließen</button></div></div>';
-      } else {
-        h += '<div class="space-actions"><button type="button" class="btn ghost danger" data-close-space="' + esc(w) + '">Space schließen</button></div>';
-      }
-    } else if (state.list === "spaces") {
-      const rank = w => { const g = S.agents.filter(a => a.ws === w); return g.length ? Math.min(...g.map(a => RANK[shown(a)])) : (S.shells.some(x => x.ws === w) ? 8 : 9); };
-      const ids = S.spaces.map(s => s.id).filter(w => !q || wsLabel(w).toLowerCase().includes(q) || S.agents.some(a => a.ws === w && textMatch(a)) || S.shells.some(x => x.ws === w && x.cwd.toLowerCase().includes(q)));
-      ids.sort((x, y) => rank(x) - rank(y));
-      h += '<div class="spaces">' + ids.map(w => {
-        const g = S.agents.filter(a => a.ws === w);
-        const sh = S.shells.filter(x => x.ws === w);
+      if (!all.length && !sh.length) h += '<div class="emptyspace">' + TERM_SVG + '<b>Hier läuft nichts mehr</b><span>In diesem Projekt ist kein Fenster offen.</span><div class="btnrow"><button type="button" class="btn primary" data-new>Agent starten</button></div></div>';
+      else h += '<div class="space-actions"><button type="button" class="btn ghost danger" data-close-project="' + esc(dir) + '">Projekt beenden</button></div>';
+    } else if (state.list === "projects") {
+      const dirs = [...new Set([...S.agents, ...S.shells, ...sleepers()].map(projDir).filter(Boolean))];
+      const rank = d => { const g = S.agents.filter(a => projDir(a) === d); return g.length ? Math.min(...g.map(a => RANK[shown(a)])) : (S.shells.some(x => projDir(x) === d) ? 8 : 9); };
+      const ids = dirs.filter(d => !q || d.toLowerCase().includes(q) || S.agents.some(a => projDir(a) === d && textMatch(a)));
+      ids.sort((x, y) => rank(x) - rank(y) || projName(x).localeCompare(projName(y), "de"));
+      h += '<div class="spaces">' + ids.map(d => {
+        const g = S.agents.filter(a => projDir(a) === d);
+        const sh = S.shells.filter(x => projDir(x) === d);
+        const zz = sleepers().filter(x => projDir(x) === d).length;
         const c2 = { blocked: 0, working: 0, done: 0 };
         g.forEach(a => { const s = shown(a); if (s in c2) c2[s]++; });
         const pills = ["blocked", "working", "done"].filter(s => c2[s]).map(s => '<span class="pill ' + s + '">' + c2[s] + " " + SHORT[s] + '</span>').join("");
-        const rest = g.length ? '<span class="pill">alle bereit</span>' : (sh.length ? '<span class="pill">nur Shell</span>' : '<span class="pill">leer</span>');
-        return '<button type="button" class="space' + (c2.blocked ? " has-blocked" : "") + (g.length ? "" : " dim") + '" data-space="' + esc(w) + '"><span class="nm">' + esc(wsLabel(w)) + '</span><span class="n">' + esc(countText(g.length, sh.length)) + '</span>' +
-          '<span class="pr" data-noi18n>' + esc([...new Set(g.map(a => a.project).concat(sh.map(x => x.cwd.split("/").pop())))].join(", ") || T("kein Fenster offen")) + '</span>' +
+        const rest = g.length ? '<span class="pill">alle bereit</span>' : (sh.length ? '<span class="pill">nur Shell</span>' : (zz ? '<span class="pill">schläft</span>' : '<span class="pill">leer</span>'));
+        return '<button type="button" class="space' + (c2.blocked ? " has-blocked" : "") + (g.length ? "" : " dim") + '" data-project="' + esc(d) + '"><span class="nm" data-noi18n>' + esc(projName(d)) + '</span><span class="n">' + esc(countText(g.length, sh.length)) + '</span>' +
+          '<span class="pr" data-noi18n>' + esc(home(d)) + '</span>' +
           '<span class="st">' + (pills || rest) + '</span></button>';
       }).join("") + '</div>';
-      if (!ids.length) h = '<div class="empty" data-noi18n>' + esc(q ? T("Kein Space passt zu „{q}“.", { q: state.q }) : T("Keine Spaces.")) + '</div>';
+      if (!ids.length) h = '<div class="empty" data-noi18n>' + esc(q ? T("Kein Projekt passt zu „{q}“.", { q: state.q }) : T("Keine Projekte.")) + '</div>';
     } else {
       // Statusfilter zeigt nur laufende Agents, ohne Filter stehen die schlafenden mit in der Liste
       const all = S.agents.filter(a => textMatch(a) && (!state.filter || shown(a) === state.filter)).concat(state.filter ? [] : sleepers().filter(textMatch));
@@ -1425,7 +1426,7 @@
     keepComposer(() => patchMain(m,
         '<div class="dhead gutter">' + BACK +
           '<span class="dot ' + esc(shown(a)) + '" style="margin-top:0"></span>' +
-          '<div class="t"><b data-noi18n>' + esc(a.title || a.project) + '</b><small data-noi18n>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
+          '<div class="t"><b data-noi18n>' + esc(a.title || a.project) + '</b><small data-noi18n>' + esc(home(a.cwd)) + '</small></div>' +
           (a.status === "working" ? '<button type="button" class="btn danger stopbtn" data-stop title="Agent unterbrechen">Stopp</button>' : "") +
           (hasChat(a) && hasAi() ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
           (SPEAK && hasChat(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
@@ -1473,7 +1474,7 @@
   function shellPane(x) {
     return '<div class="dhead gutter">' + BACK +
         '<span class="sh-ic">' + TERM_SVG + '</span>' +
-        '<div class="t"><b>Shell</b><small data-noi18n>' + esc(home(x.cwd)) + ' · ' + esc(wsLabel(x.ws)) + '</small></div>' +
+        '<div class="t"><b>Shell</b><small data-noi18n>' + esc(home(x.cwd)) + '</small></div>' +
         '<button type="button" class="btn primary" data-agent-here="' + esc(x.id) + '" style="padding:7px 12px;font-size:13.5px">' + esc(hereLabel(false)) + '</button>' +
       '</div>' +
       '<pre class="term" id="term">' + esc(screens[x.id] || "Lade …") + '</pre>' +
@@ -2180,10 +2181,9 @@
   const wtSuggest = () => { const d = new Date(), z = n => String(n).padStart(2, "0"); return "agent/" + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + "-" + z(d.getHours()) + z(d.getMinutes()); };
   async function openSheet() {
     if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
-    // Space nur vorbelegen, wenn man gerade in einem steckt; sonst "ohne"
-    const sp = state.list === "spaces" && state.space ? state.space : (byId(state.agent) ? byId(state.agent).ws : "");
-    const inSp = S.agents.find(a => a.ws === sp) || S.shells.find(x => x.ws === sp);
-    const pp = inSp ? (inSp.project || inSp.cwd.split("/").pop()) : projects[0];
+    // Projekt vorbelegen: das gerade geöffnete Projekt oder das des offenen Agents
+    const here = state.list === "projects" && state.project ? projName(state.project) : (byId(state.agent) ? projName(projDir(byId(state.agent))) : "");
+    const pp = here && projects.includes(here) ? here : projects[0];
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Neuer Agent"><div class="grab"></div><h2>Neuer Agent</h2>' +
       '<div class="field"><label for="np">Projekt</label><select id="np">' + projects.map(p => '<option' + (p === pp ? " selected" : "") + '>' + esc(p) + '</option>').join("") + '<option value="__new__">+ Neues Projekt …</option></select>' +
         // Noch kein Projekt: "+ Neues Projekt" ist schon gewählt, ohne Wechsel kommt kein change-Ereignis, also Feld gleich zeigen
@@ -2191,11 +2191,6 @@
       // Eigener Worktree: nur für bestehende Projekte (ein neues Projekt hat noch kein Repository)
       '<div class="field" id="wtBox"' + (projects.length ? "" : " hidden") + '><div class="wtrow"><span id="wtL">In eigenem Worktree (eigener Branch)</span><button type="button" class="switch" role="switch" data-wt aria-checked="false" aria-labelledby="wtL"></button></div>' +
         '<div class="newspace" id="wtNameBox"><input id="wtBranch" value="' + esc(wtSuggest()) + '" aria-label="Name des Branches" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner &lt;Projekt&gt;-&lt;Branch&gt; im Projektordner als git worktree an und startet den Agent dort. Einen vorhandenen Branch checkt er aus, sonst entsteht er neu vom aktuellen Stand.</div></div></div>' +
-      '<div class="field"><label for="nws">Space (optional)</label><select id="nws">' +
-        '<option value=""' + (sp ? "" : " selected") + '>Neuer Space (Projektname)</option>' +
-        S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
-        '<option value="new">+ Neuer Space, eigener Name …</option></select>' +
-        '<div class="newspace" id="newSpaceBox"><input id="newSpaceName" placeholder="Name des neuen Space" autocomplete="off"></div></div>' +
       '<div class="field"><label>Agent</label><div class="chips" id="kindChips">' + kindChips() + '</div><div class="hint" id="kindHint">' + esc(kindHint(feat().kinds[0])) + '</div></div>' +
       '<div id="draftCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? "" : " hidden") + '>' + cfgFields(draft, "new-") + '</div>' +
       '<div id="engCfg" style="display:grid;gap:14px"' + (feat().kinds[0] === "claude" ? " hidden" : "") + '>' + (feat().kinds[0] === "claude" ? "" : pickFields("new", feat().kinds[0], draft.eng[feat().kinds[0]])) + '</div>' +
@@ -2330,14 +2325,14 @@
   }
 
   // Navigation
-  const isListTab = t => t === "agents" || t === "spaces";
+  const isListTab = t => t === "agents" || t === "projects";
   function markTabs() {
     document.querySelectorAll(".tabbar [data-tab]").forEach(b => { b.removeAttribute("aria-current"); if (b.dataset.tab === state.tab) b.setAttribute("aria-current", "page"); });
     document.querySelectorAll("#listSeg [data-tab]").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === (state.tab === "browser" ? "browser" : state.list)));
   }
   function setTab(t) {
     if (isListTab(t)) {
-      if (state.tab === t && state.list === "spaces") state.space = null;
+      if (state.tab === t && state.list === "projects") state.project = null;
       state.list = t; state.tab = t;
       if (!isDesk()) { state.agent = null; state.shell = null; }
       app.dataset.mview = isDesk() ? "main" : "list";
@@ -2789,18 +2784,11 @@
         try { const u = await API.post("/api/undo/" + r.undo); toast("Sitzung fortgesetzt"); setTimeout(() => openAgent(u.pane), 1500); }
         catch (e) { toast(e.message); }
       });
-      if (!keepShell) setTimeout(() => maybeAskCloseSpace(a.ws), 1500);
     } catch (e) { toast(e.message); }
   }
-  function maybeAskCloseSpace(w) {
-    if (S.agents.some(a => a.ws === w) || S.shells.some(x => x.ws === w) || !S.spaces.some(s => s.id === w)) return;
-    confirmSheet("Space „" + wsLabel(w) + "“ auch schließen?", "Das war das letzte Fenster in diesem Space.", [
-      { l: "Space schließen", kind: "primary", act: () => closeSpace(w) },
-      { l: "Leer behalten" },
-    ]);
-  }
-  async function closeSpace(w) {
-    try { await API.del("/api/spaces/" + enc(w)); if (state.space === w) state.space = null; toast("Space geschlossen"); } catch (e) { toast(e.message); }
+  // Projekt beenden: alle Fenster in diesem Ordner, leere Spaces räumt der Server mit weg
+  async function closeProject(dir) {
+    try { const r = await API.post("/api/projects/close", { dir }); if (state.project === dir) state.project = null; toast(r.closed ? "Projekt beendet" : "Nichts mehr offen"); renderList(); } catch (e) { toast(e.message); }
   }
   async function closeShell(id) {
     const x = shellById(id);
@@ -2808,7 +2796,6 @@
       await API.del("/api/panes/" + enc(id));
       if (state.shell === id) goBack();
       toast("Shell geschlossen");
-      if (x) setTimeout(() => maybeAskCloseSpace(x.ws), 1500);
     } catch (e) { toast(e.message); }
   }
   // Agent in der Shell starten: bei einem eingerichteten Agent direkt, sonst erst fragen welcher.
@@ -2850,7 +2837,6 @@
     } catch (e) { toast(e.message); }
   }
   async function startNew() {
-    const wsv = $("#nws").value;
     const kind = document.querySelector('#kindChips [aria-pressed="true"]').dataset.kind;
     const np = $("#np").value === "__new__" ? $("#newProjectName").value.trim() : "";
     if ($("#np").value === "__new__" && !np) { toast("Name für das neue Projekt fehlt"); return; }
@@ -2864,11 +2850,6 @@
     // Modell und Effort gehören zum gewählten Agent: bei Claude die Claude-Wahl samt Modus, sonst die der Engine
     if (wt) body.worktree = wt;
     if (kind !== "claude" && kind !== "shell") { const p = normPick(kind, draft.eng[kind]); draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
-    if (wsv === "new") {
-      body.newSpace = $("#newSpaceName").value.trim();
-      if (!body.newSpace) { toast("Name für den neuen Space fehlt"); return; }
-    } else if (wsv) body.ws = wsv;
-    else body.newSpace = body.project;
     store.set("newDraft", draft);
     closeSheet(); toast("Starte …");
     try {
@@ -3122,11 +3103,10 @@
     if (t.dataset.shell) { openShell(t.dataset.shell); return; }
     if (t.dataset.agentHere) { agentHereAsk(t.dataset.agentHere); return; }
     if (t.dataset.closeShell) { closeShell(t.dataset.closeShell); return; }
-    if (t.dataset.closeSpace) {
-      const w = t.dataset.closeSpace, na = S.agents.filter(a => a.ws === w).length, ns = S.shells.filter(x => x.ws === w).length;
-      if (!na && !ns) { closeSpace(w); return; }
-      confirmSheet(T("Space „{name}“ schließen?", { name: wsLabel(w) }), T("Dabei werden {was} beendet.", { was: [na ? PL(na, "{n} Agent", "{n} Agents") : "", ns ? PL(ns, "{n} Shell", "{n} Shells") : ""].filter(Boolean).join(" · ") || T("keine Agents") }), [
-        { l: "Space schließen", kind: "danger", act: () => closeSpace(w) }, { l: "Abbrechen" }]);
+    if (t.dataset.closeProject) {
+      const dir = t.dataset.closeProject;
+      confirmSheet(T("Projekt „{name}“ beenden?", { name: projName(dir) }), "Alle Agents und Shells in diesem Ordner werden beendet.", [
+        { l: "Projekt beenden", kind: "danger", act: () => closeProject(dir) }, { l: "Abbrechen" }]);
       return;
     }
     if (t.hasAttribute("data-stop")) {
@@ -3175,8 +3155,8 @@
       if (a && (a.status === "working" || a.status === "blocked")) { toast("Der Agent arbeitet gerade"); return; }
       closeSheet(); setCfg(cfgAgent, k, v); return;
     }
-    if (t.dataset.space) { state.space = t.dataset.space; state.q = ""; $("#q").value = ""; $("#listScroll").scrollTop = 0; renderList(); return; }
-    if (t.hasAttribute("data-spaces-back")) { state.space = null; renderList(); return; }
+    if (t.dataset.project) { state.project = t.dataset.project; state.q = ""; $("#q").value = ""; $("#listScroll").scrollTop = 0; renderList(); return; }
+    if (t.hasAttribute("data-projects-back")) { state.project = null; renderList(); return; }
     if (t.hasAttribute("data-clear")) { const ids = S.agents.filter(a => a.status === "done").map(a => a.id); S.agents.forEach(a => { if (a.status === "done") seenDone[a.id] = a.since; }); store.set("seenDone", seenDone); postSeen(ids); toast("Als gesehen markiert"); renderAll(); return; }
     if (t.dataset.tab) { setTab(t.dataset.tab); return; }
     if (t.hasAttribute("data-new")) { openSheet(); return; }
@@ -3603,7 +3583,7 @@
     const a = byId(state.agent);
     const pa = prev.agents.find(x => x.id === state.agent);
     const keyOf = x => x ? JSON.stringify([x.status, x.ctx, x.mode, x.model, x.effort, x.plan, x.subs, x.queue, x.title, x.dialog && x.dialog.hash, x.dialog && x.dialog.checked, x.dialog && x.dialog.options]) : "";
-    if (state.tab === "agents" || state.tab === "spaces") {
+    if (state.tab === "agents" || state.tab === "projects") {
       if (!a || keyOf(a) !== keyOf(pa) || (state.shell && !shellById(state.shell))) renderMain();
     }
     if (a && pa && a.status !== pa.status) loadFeed(a.id);
@@ -3679,7 +3659,6 @@
     if (e.target && e.target.matches && e.target.matches("[data-talkpick]")) { const p = splitPick(e.target.value); integ.tts.talkEngine = p.engine; integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [p.engine]: p.model }); saveTtsSet({ talkEngine: p.engine, talkModels: { [p.engine]: p.model } }).catch(err => toast(err.message)); return; }
     if (e.target.id === "np") { const wb = $("#wtBox"); if (wb) wb.hidden = e.target.value === "__new__"; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
-    if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }
   });
   // Fenster (Neuer Agent, Einstellungen ...) nach unten wegwischen, wie der Strich oben andeutet
   (() => {
@@ -3727,7 +3706,7 @@
     const target = () => {
       if (isDesk()) return null;
       if (app.dataset.mview === "main" && (state.agent || state.shell)) return { el: $("#p-main"), back: goBack };
-      if (app.dataset.mview === "list" && state.list === "spaces" && state.space) return { el: $("#p-list"), back: () => { state.space = null; renderList(); } };
+      if (app.dataset.mview === "list" && state.list === "projects" && state.project) return { el: $("#p-list"), back: () => { state.project = null; renderList(); } };
       return null;
     };
     const reset = el => { el.style.transition = ""; el.style.transform = ""; el.style.boxShadow = ""; };
