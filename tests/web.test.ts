@@ -4159,6 +4159,32 @@ test("Service Worker: Freigabe mit Erlauben und Ablehnen direkt aus der Mitteilu
   expect(s.shown[1].title).toBe("Allowed");
 });
 
+test("Service Worker: nach Erlauben oder Ablehnen aus der Mitteilung sinkt der Zähler am App-Symbol", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  let okNow = true;
+  const s = loadSw(src, "de-DE", () => Promise.resolve({ ok: okNow, status: okNow ? 200 : 409 }));
+  const badge: any[] = [];
+  s.self.navigator.setAppBadge = async (n?: number) => { badge.push(n); };
+  s.self.navigator.clearAppBadge = async () => { badge.push("clear"); };
+  await s.push({ title: "a wartet", body: "x", pane: "w1:p1", hash: "h1", actions: true, status: "blocked", waiting: 2 });
+  await s.click({ pane: "w1:p1", hash: "h1" }, "approve");
+  expect(badge).toEqual([2, 1]);
+  // Fehlgeschlagen: Zähler bleibt
+  okNow = false;
+  await s.click({ pane: "w1:p2", hash: "h2" }, "deny");
+  expect(badge).toEqual([2, 1]);
+  okNow = true;
+  await s.click({ pane: "w1:p2", hash: "h2" }, "deny");
+  expect(badge).toEqual([2, 1, "clear"]);
+  // Bei 0 nicht weiter nach unten
+  await s.click({ pane: "w1:p2", hash: "h3" }, "deny");
+  expect(badge).toEqual([2, 1, "clear"]);
+  // Älterer Server ohne Zahl: Wert unbekannt, nichts anfassen
+  await s.push({ title: "b wartet", body: "", pane: "w1:p3", hash: "h4", actions: true, status: "blocked" });
+  await s.click({ pane: "w1:p3", hash: "h4" }, "approve");
+  expect(badge).toEqual([2, 1, "clear", undefined]);
+});
+
 test("Git: Datei verwerfen nur nach Rückfrage, danach lädt Git neu, Fehler als Toast", async () => {
   const w = await boot();
   const d = w.document;

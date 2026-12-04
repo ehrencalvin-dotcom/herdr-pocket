@@ -54,15 +54,25 @@ self.addEventListener("push", e => {
 
 // Zähler am App-Symbol: so viele Agents warten (vom Server mitgeschickt), bei älteren Servern nur ein Punkt für wartend.
 // Ohne Badging-API (Firefox, ältere Browser) passiert nichts.
+// badgeNow: zuletzt gesetzte Zahl (null: unbekannt), damit eine Antwort aus der Mitteilung den Zähler senken kann.
+// Geht verloren, wenn der Browser den Service Worker beendet; die App setzt beim Öffnen ohnehin den richtigen Wert.
+let badgeNow = null;
 function setBadge(d) {
   const nav = self.navigator || {};
   try {
     if (typeof d.waiting === "number") {
+      badgeNow = Math.max(0, d.waiting);
       if (d.waiting > 0 && nav.setAppBadge) return nav.setAppBadge(d.waiting).catch(() => {});
       if (d.waiting <= 0 && nav.clearAppBadge) return nav.clearAppBadge().catch(() => {});
-    } else if (d.status === "blocked" && nav.setAppBadge) return nav.setAppBadge().catch(() => {});
+    } else if (d.status === "blocked" && nav.setAppBadge) { badgeNow = null; return nav.setAppBadge().catch(() => {}); }
   } catch (_) {}
   return Promise.resolve();
+}
+// Eine Freigabe weniger offen: Zähler um 1 senken, bei 0 wegräumen
+function badgeDown() {
+  if (badgeNow == null || badgeNow <= 0) return Promise.resolve();
+  badgeNow -= 1;
+  return setBadge({ waiting: badgeNow });
 }
 
 async function openApp(pane) {
@@ -86,7 +96,7 @@ async function answerFromNotification(pane, hash, approve) {
     });
     ok = !!r && r.ok;
   } catch (_) { ok = false; }
-  if (ok) return self.registration.showNotification(approve ? t.approved : t.denied, { icon: "/icon-192.png", badge: "/icon-192.png", tag: pane, data: { pane } });
+  if (ok) return Promise.all([self.registration.showNotification(approve ? t.approved : t.denied, { icon: "/icon-192.png", badge: "/icon-192.png", tag: pane, data: { pane } }), badgeDown()]);
   await self.registration.showNotification(t.failed, { icon: "/icon-192.png", badge: "/icon-192.png", tag: pane, data: { pane } });
   return openApp(pane);
 }
