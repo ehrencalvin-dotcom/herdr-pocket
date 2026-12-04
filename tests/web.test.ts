@@ -3808,6 +3808,230 @@ test("Einstellungen: Push-Details schalten notify.detail, Vorgabe aus, ganzes Ob
   await w.happyDOM.abort(); w.close();
 });
 
+test("Service Worker: Push mit wartenden Agents setzt den Zähler am App-Symbol, ohne API nichts", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  const s = loadSw(src, "de-DE", () => Promise.resolve({ ok: true }));
+  const badge: any[] = [];
+  s.self.navigator.setAppBadge = async (n?: number) => { badge.push(n); };
+  s.self.navigator.clearAppBadge = async () => { badge.push("clear"); };
+  await s.push({ title: "x wartet auf dich", body: "", pane: "w1:p1", status: "blocked", waiting: 2 });
+  await s.push({ title: "x ist fertig", body: "", pane: "w1:p1", status: "done", waiting: 0 });
+  // Älterer Server ohne Zahl: bei wartend wenigstens ein Punkt
+  await s.push({ title: "x wartet auf dich", body: "", pane: "w1:p1", status: "blocked" });
+  // Mitteilung ohne Status (Auftrag fertig): Zähler bleibt
+  await s.push({ title: "Auftrag fertig", body: "", pane: "" });
+  expect(badge).toEqual([2, "clear", undefined]);
+  expect(s.shown.length).toBe(4);
+  // Ohne Badging-API: Mitteilung kommt trotzdem
+  const t = loadSw(src, "de-DE", () => Promise.resolve({ ok: true }));
+  await t.push({ title: "x", body: "", pane: "w1:p1", status: "blocked", waiting: 1 });
+  expect(t.shown.length).toBe(1);
+});
+
+test("Zähler am App-Symbol: Anzahl wartender Agents bei jedem Zustand, null räumt ihn weg", async () => {
+  const badge: any[] = [];
+  const w = await boot(w => { (w as any).navigator.setAppBadge = async (n: number) => { badge.push(n); }; (w as any).navigator.clearAppBadge = async () => { badge.push("clear"); }; });
+  expect(badge[badge.length - 1]).toBe(1);
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => ({ ...a, status: "blocked" })) } });
+  await tick(20);
+  expect(badge[badge.length - 1]).toBe(2);
+  FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => ({ ...a, status: "done" })) } });
+  await tick(20);
+  expect(badge[badge.length - 1]).toBe("clear");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("App-Kurzbefehle: Manifest nennt Wartende Agents und Neuer Agent mit Icon", async () => {
+  const m = JSON.parse(await Bun.file(join(WEB, "manifest.webmanifest")).text());
+  expect(m.shortcuts.map((x: any) => x.url)).toEqual(["/#waiting", "/#new"]);
+  expect(m.shortcuts.map((x: any) => x.name)).toEqual(["Waiting agents", "New agent"]);
+  for (const x of m.shortcuts) expect(x.icons[0].src).toBe("/icon-192.png");
+});
+
+test("App-Kurzbefehl #waiting filtert die Liste auf wartend, #new öffnet Neuer Agent", async () => {
+  let w = await boot(undefined, "/#waiting");
+  await tick(250);
+  let d = w.document;
+  expect(d.querySelector('[data-filter="blocked"]')!.getAttribute("aria-pressed")).toBe("true");
+  expect([...d.querySelectorAll("#listBody .card")].length).toBe(1);
+  expect(w.location.hash).toBe("");
+  // App war schon offen: Kurzbefehl ändert nur den Hash
+  w.location.hash = "#new";
+  await tick(250);
+  expect(d.querySelector('#sheetHost [aria-label="Neuer Agent"]')).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
+  w = await boot(undefined, "/#new");
+  await tick(250);
+  d = w.document;
+  expect(d.querySelector('#sheetHost [aria-label="Neuer Agent"]')).not.toBeNull();
+  expect(w.location.hash).toBe("");
+  await w.happyDOM.abort(); w.close();
+});
+
+async function rvComment(w: any, row: any, text: string) {
+  row.click();
+  await tick(30);
+  const ta = w.document.getElementById("rvText") as any;
+  expect(ta).not.toBeNull();
+  ta.value = text;
+  (w.document.querySelector("[data-rv-save]") as any).click();
+  await tick(30);
+}
+
+test("Review: Zeilenkommentare im Diff sammeln, markieren, löschen und als eine Nachricht senden", async () => {
+  const w = await boot(); const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(150);
+  // Sitzungs-Diff (a.ts im Projektordner): Tippen auf die neue Zeile
+  const plus = d.querySelector('.changes .diff:not(.gdiff) [data-rvk="+"]') as any;
+  expect(plus).not.toBeNull();
+  expect(d.querySelector("[data-rv-send]")).toBeNull();
+  await rvComment(w, plus, "Bitte <umbenennen>");
+  expect(d.querySelector(".rvc")!.textContent).toContain("Bitte <umbenennen>");
+  expect(d.querySelector(".rvc")!.closest("[data-noi18n], .dwrap")).not.toBeNull();
+  expect(d.querySelector('[data-rvk="+"].rvon')).not.toBeNull();
+  expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (1)");
+  // Git-Diff einer anderen Datei: gelöschte Zeile kommentieren
+  (d.querySelector('[data-gfile="src/a.ts"]') as any).click();
+  await tick(120);
+  await rvComment(w, d.querySelector('.gdiff [data-rvk="-"]'), "Warum weg?");
+  // Leerer Kommentar wird nicht gespeichert
+  await rvComment(w, d.querySelector('.gdiff [data-rvk="+"]'), "   ");
+  (d.querySelector("[data-close-btn]") as any)?.click();
+  await tick(20);
+  await rvComment(w, d.querySelector('.gdiff [data-rvk="+"]'), "Gleich wieder weg");
+  expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (3)");
+  const saved = JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"];
+  expect(saved.length).toBe(3);
+  // Einzeln löschen
+  const del = [...d.querySelectorAll("[data-rvdel]")].find((b: any) => b.closest(".rvc")!.textContent.includes("Gleich wieder weg")) as any;
+  del.click();
+  await tick(30);
+  expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (2)");
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"].length).toBe(2);
+  // Nebeneinander: Zellen der jeweiligen Seite antippbar, Kommentare bleiben sichtbar
+  (d.querySelector('[data-diffmode="split"]') as any).click();
+  await tick(30);
+  expect(d.querySelector('.dt.split td[data-rvk="+"].rvon')).not.toBeNull();
+  expect(d.querySelector('.dt.split td[data-rvk="-"].rvon')).not.toBeNull();
+  expect(d.querySelectorAll(".rvc").length).toBe(2);
+  (d.querySelector('[data-diffmode="unified"]') as any).click();
+  await tick(30);
+  calls.length = 0;
+  (d.querySelector("[data-rv-send]") as any).click();
+  await tick(60);
+  const sent = calls.find(c => c.p === "/api/agents/w1:p2/prompt")!;
+  expect(sent.body).toEqual({ text: "Review deiner Änderungen:\n\na.ts:1\n> +b\nBitte <umbenennen>\n\nsrc/a.ts, entfernte Zeile 1 (alter Stand)\n> -alt\nWarum weg?\n\nBitte arbeite die Punkte ab." });
+  // Nach dem Senden leer, zurück im Chat
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"]).toBeUndefined();
+  expect(d.querySelector('[data-view="chat"]')!.getAttribute("aria-pressed")).toBe("true");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Review: Kommentare bleiben bis zum Senden pro Agent erhalten; auf Englisch englische Nachricht", async () => {
+  LANG = "en";
+  try {
+    const w = await boot(w => { w.localStorage.setItem("herdr:reviews", JSON.stringify({ "w1:p2": [{ id: "r1", f: "a.ts", k: "+", n: 1, line: "b", text: "Rename it" }], "w1:p1": [{ id: "r2", f: "x.ts", k: " ", n: 3, line: "c", text: "Anderer Agent" }] })); });
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    (w as any).I18N.apply();
+    expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Send review (1)");
+    expect(d.querySelector(".rvc")!.textContent).toContain("Rename it");
+    calls.length = 0;
+    (d.querySelector("[data-rv-send]") as any).click();
+    await tick(60);
+    expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body.text).toBe("Review of your changes:\n\na.ts:1\n> +b\nRename it\n\nPlease work through these points.");
+    // Der andere Agent behält seine Kommentare
+    expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p1"].length).toBe(1);
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
+});
+
+test("Agent-Menü: Verlauf als Markdown kopieren und teilen", async () => {
+  quickFeed = [{ t: "user", v: "Mach X" }, { t: "tool", k: "Bash", a: "ls -la\n  | grep `x`", s: "ok" }, { t: "text", v: "Erledigt **fett**" }, { t: "diff", f: "/home/alex/src/idlegame/a.ts", add: 1, del: 2, lines: ["@@ -1 +1 @@", "-a", "+b"] }, { t: "user", v: "Danke" }];
+  try {
+    let copied = "", shared: any = null;
+    const w = await boot(win => {
+      Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (v: string) => { copied = v; } } });
+      (win as any).navigator.share = async (o: any) => { shared = o; };
+    });
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    const item = (label: string) => [...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === label) as any;
+    (d.querySelector("[data-agent-menu]") as any).click();
+    item("Verlauf als Markdown kopieren").click();
+    await tick(60);
+    expect(copied.startsWith("# idlegame: Prio 1\n")).toBe(true);
+    expect(copied).toContain("- Agent: Claude (Sonnet 5.5)");
+    expect(copied).toContain("- Ordner: ~/src/idlegame");
+    expect(copied).toMatch(/- Datum: \S/);
+    expect(copied).toContain("## Du\n\nMach X\n\n## Claude\n\n- Werkzeug Bash: `` ls -la | grep `x` ``\n\nErledigt **fett**\n\n- Bearbeitet: a.ts (+1 −2)\n\n## Du\n\nDanke");
+    expect(d.getElementById("toast")!.textContent).toBe("Verlauf als Markdown kopiert");
+    (d.querySelector("[data-agent-menu]") as any).click();
+    item("Verlauf als Markdown teilen").click();
+    await tick(60);
+    expect(shared.title).toBe("idlegame: Prio 1");
+    expect(shared.text).toBe(copied.replace(/- Datum: .*/, shared.text.match(/- Datum: .*/)[0]));
+    await w.happyDOM.abort(); w.close();
+    // Ohne navigator.share kein Teilen im Menü
+    const w2 = await boot(win => { (win as any).navigator.share = undefined; });
+    (w2.document.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    (w2.document.querySelector("[data-agent-menu]") as any).click();
+    const labels = [...w2.document.querySelectorAll("#sheetHost button")].map((b: any) => b.textContent);
+    expect(labels).toContain("Verlauf als Markdown kopieren");
+    expect(labels).not.toContain("Verlauf als Markdown teilen");
+    await w2.happyDOM.abort(); w2.close();
+  } finally { quickFeed = null; }
+});
+
+test("Stopp-Knopf: nur solange der Agent arbeitet, nach Rückfrage Esc an den Agent (opencode zweimal)", async () => {
+  const a2 = STATE.agents[1] as any;
+  try {
+    let w = await boot(); let d = w.document;
+    (d.querySelector('[data-agent="w1:p1"]') as any).click();
+    await tick(100);
+    expect(d.querySelector(".dhead [data-stop]")).toBeNull();
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    const stop = d.querySelector(".dhead [data-stop]") as any;
+    expect(stop.textContent).toBe("Stopp");
+    calls.length = 0;
+    stop.click();
+    await tick(20);
+    expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Den Agent unterbrechen?");
+    expect(d.querySelector("#sheetHost .hint")!.textContent).toBe("Er hört mitten im Schritt auf.");
+    expect(calls.some(c => c.p.endsWith("/keys"))).toBe(false);
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+    await tick(60);
+    expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body)).toEqual([{ keys: ["esc"] }]);
+    expect(d.getElementById("toast")!.textContent).toBe("Unterbrochen");
+    // Agent hört auf: Knopf weg
+    FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, status: "done" } : a) } });
+    await tick(30);
+    expect(d.querySelector(".dhead [data-stop]")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+    // opencode braucht Esc zweimal
+    a2.kind = "opencode";
+    w = await boot(); d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    calls.length = 0;
+    (d.querySelector(".dhead [data-stop]") as any).click();
+    await tick(20);
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+    await tick(600);
+    expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body)).toEqual([{ keys: ["esc"] }, { keys: ["esc"] }]);
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.kind; }
+});
+
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
 function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
   const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];
@@ -3816,7 +4040,7 @@ function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) =
   const f = (url: string, init: any) => { fetched.push({ url, ...init, body: init && init.body ? JSON.parse(init.body) : undefined }); return fetchImpl(url, init); };
   new Function("self", "fetch", "Response", "URL", src)(self, f, Response, URL);
   const wait = async (ev: any) => { let p: any; await h[ev.type]({ ...ev.e, waitUntil: (x: any) => { p = x; } }); await p; };
-  return { h, shown, opened, fetched,
+  return { h, self, shown, opened, fetched,
     push: (d: any) => wait({ type: "push", e: { data: { json: () => d } } }),
     click: (data: any, action = "") => { let closed = false; return wait({ type: "notificationclick", e: { action, notification: { data, close: () => { closed = true; } } } }).then(() => closed); } };
 }

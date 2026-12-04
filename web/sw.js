@@ -49,8 +49,21 @@ self.addEventListener("push", e => {
     opts.data.hash = d.hash;
     opts.requireInteraction = true;
   }
-  e.waitUntil(self.registration.showNotification(d.title || "herdr", opts));
+  e.waitUntil(Promise.all([self.registration.showNotification(d.title || "herdr", opts), setBadge(d)]));
 });
+
+// Zähler am App-Symbol: so viele Agents warten (vom Server mitgeschickt), bei älteren Servern nur ein Punkt für wartend.
+// Ohne Badging-API (Firefox, ältere Browser) passiert nichts.
+function setBadge(d) {
+  const nav = self.navigator || {};
+  try {
+    if (typeof d.waiting === "number") {
+      if (d.waiting > 0 && nav.setAppBadge) return nav.setAppBadge(d.waiting).catch(() => {});
+      if (d.waiting <= 0 && nav.clearAppBadge) return nav.clearAppBadge().catch(() => {});
+    } else if (d.status === "blocked" && nav.setAppBadge) return nav.setAppBadge().catch(() => {});
+  } catch (_) {}
+  return Promise.resolve();
+}
 
 async function openApp(pane) {
   const url = pane ? "/#agent-" + pane.replace(/:/g, "-") : "/";

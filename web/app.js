@@ -499,11 +499,11 @@
     if (x.t === "diff") return diffHTML(x, false);
     return "";
   }
-  function diffHTML(x, withComment) {
+  function diffHTML(x, withComment, file) {
     // Im Chat kurz und untereinander, im Tab Änderungen vollständig in der gewählten Ansicht
     const lines = withComment ? x.lines : x.lines.slice(0, 40), more = (x.more || 0) + x.lines.length - lines.length;
     return '<div class="diff"><div class="h"><span class="k" style="font-weight:600">' + (/^@@ -0,0 /.test(x.lines[0] || "") ? "Neu" : "Bearbeitet") + '</span><code>' + esc(home(x.f)) + '</code><span class="add">+' + x.add + '</span><span class="del">−' + x.del + '</span>' + (withComment ? '<button type="button" data-comment="' + esc(home(x.f)) + '">Kommentieren</button>' : "") + '</div>' +
-      diffBody(lines, withComment ? diffMode() : "unified") + (more > 0 ? '<div class="hint gdpad">' + esc(PL(more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "") + '</div>';
+      diffBody(lines, withComment ? diffMode() : "unified", file) + (more > 0 ? '<div class="hint gdpad">' + esc(PL(more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "") + '</div>';
   }
   // Diff-Ansicht: "split" (vorher links, nachher rechts) oder "unified" (untereinander). Ohne Wahl: breit nebeneinander.
   const diffMode = () => store.get("diffMode", null) || (innerWidth >= 900 ? "split" : "unified");
@@ -536,17 +536,24 @@
     }
     return [A.replace(/<\/mark><mark>/g, ""), B.replace(/<\/mark><mark>/g, "")];
   }
-  function diffBody(lines, mode) {
+  // file: Pfad für Zeilenkommentare (Review); ohne file sind die Zeilen nicht antippbar
+  function diffBody(lines, mode, file) {
     const rows = diffRows(lines), num = v => v == null ? "" : String(v);
     if (!rows.length) return "";
     const pair = r => r.l && r.r ? wordDiff(r.l.v, r.r.v) : [r.l ? esc(r.l.v) : "", r.r ? esc(r.r.v) : ""];
+    // Review: Zeile antippbar machen (Art, Nummer, Inhalt) und vorhandene Kommentare darunter zeigen
+    const cms = file ? reviewOf(state.agent).filter(c => c.f === file) : [];
+    const hit = (k, x) => x ? cms.filter(c => c.k === k && c.n === x.n && c.line === x.v) : [];
+    const rv = (k, x, extra) => file && x ? ' data-rvk="' + k + '" data-rvn="' + esc(num(x.n)) + '" data-rvl="' + esc(x.v) + '" data-rvf="' + esc(file) + '"' + (hit(k, x).length ? ' class="' + (extra ? extra + " " : "") + 'rvon"' : extra ? ' class="' + extra + '"' : "") : extra ? ' class="' + extra + '"' : "";
+    const cmRows = (list, span) => list.map(c => '<tr class="rvc"><td colspan="' + span + '"><span class="rvt" data-noi18n>' + esc(c.text) + '</span><button type="button" class="rvdel" data-rvdel="' + esc(c.id) + '" data-i18n title="Kommentar löschen" aria-label="Kommentar löschen">×</button></td></tr>').join("");
     let h = "";
     if (mode === "split") {
       for (const r of rows) {
         if (r.t === "h") { h += '<tr class="hk"><td colspan="4">' + (r.v ? esc(r.v) : "⋯") + '</td></tr>'; continue; }
-        if (r.t === "s") { h += '<tr><td class="ln">' + num(r.l.n) + '</td><td>' + esc(r.l.v) + '</td><td class="ln">' + num(r.r.n) + '</td><td>' + esc(r.r.v) + '</td></tr>'; continue; }
+        if (r.t === "s") { h += '<tr' + rv(" ", r.r) + '><td class="ln">' + num(r.l.n) + '</td><td>' + esc(r.l.v) + '</td><td class="ln">' + num(r.r.n) + '</td><td>' + esc(r.r.v) + '</td></tr>' + cmRows(hit(" ", r.r), 4); continue; }
         const [A, B] = pair(r), cl = r.l ? "m" : "e", cr = r.r ? "p" : "e";
-        h += '<tr><td class="ln ' + cl + '">' + (r.l ? num(r.l.n) : "") + '</td><td class="' + cl + '">' + A + '</td><td class="ln ' + cr + '">' + (r.r ? num(r.r.n) : "") + '</td><td class="' + cr + '">' + B + '</td></tr>';
+        h += '<tr><td' + rv("-", r.l, "ln " + cl) + '>' + (r.l ? num(r.l.n) : "") + '</td><td' + rv("-", r.l, cl) + '>' + A + '</td><td' + rv("+", r.r, "ln " + cr) + '>' + (r.r ? num(r.r.n) : "") + '</td><td' + rv("+", r.r, cr) + '>' + B + '</td></tr>' +
+          cmRows(hit("-", r.l).concat(hit("+", r.r)), 4);
       }
       return '<div class="dwrap"><table class="dt split"><colgroup><col class="lnc"><col><col class="lnc"><col></colgroup>' + h + '</table></div>';
     }
@@ -554,11 +561,11 @@
     for (let k = 0; k < rows.length; k++) {
       const r = rows[k];
       if (r.t === "h") { h += '<tr class="hk"><td colspan="3">' + (r.v ? esc(r.v) : "⋯") + '</td></tr>'; continue; }
-      if (r.t === "s") { h += '<tr><td class="ln">' + num(r.l.n) + '</td><td class="ln">' + num(r.r.n) + '</td><td> ' + esc(r.l.v) + '</td></tr>'; continue; }
+      if (r.t === "s") { h += '<tr' + rv(" ", r.r) + '><td class="ln">' + num(r.l.n) + '</td><td class="ln">' + num(r.r.n) + '</td><td> ' + esc(r.l.v) + '</td></tr>' + cmRows(hit(" ", r.r), 3); continue; }
       const blk = []; while (k < rows.length && rows[k].t === "c") blk.push(rows[k++]); k--;
       const ps = blk.map(pair);
-      blk.forEach((b, i) => { if (b.l) h += '<tr><td class="ln m">' + num(b.l.n) + '</td><td class="ln m"></td><td class="m">-' + ps[i][0] + '</td></tr>'; });
-      blk.forEach((b, i) => { if (b.r) h += '<tr><td class="ln p"></td><td class="ln p">' + num(b.r.n) + '</td><td class="p">+' + ps[i][1] + '</td></tr>'; });
+      blk.forEach((b, i) => { if (b.l) h += '<tr' + rv("-", b.l) + '><td class="ln m">' + num(b.l.n) + '</td><td class="ln m"></td><td class="m">-' + ps[i][0] + '</td></tr>' + cmRows(hit("-", b.l), 3); });
+      blk.forEach((b, i) => { if (b.r) h += '<tr' + rv("+", b.r) + '><td class="ln p"></td><td class="ln p">' + num(b.r.n) + '</td><td class="p">+' + ps[i][1] + '</td></tr>' + cmRows(hit("+", b.r), 3); });
     }
     return '<div class="dwrap"><table class="dt uni"><colgroup><col class="lnc"><col class="lnc"><col></colgroup>' + h + '</table></div>';
   }
@@ -717,13 +724,64 @@
   function changesHTML(a) {
     const d = changes[a.id];
     const dm = diffMode();
-    let h = '<div class="changes' + (dm === "split" ? " wide" : "") + '"><div class="segw dmode"><button type="button" data-diffmode="split" aria-pressed="' + (dm === "split") + '">Nebeneinander</button><button type="button" data-diffmode="unified" aria-pressed="' + (dm === "unified") + '">Untereinander</button></div>' + gitHTML(a) + '<div class="gsec">In dieser Sitzung</div>';
+    let h = '<div class="changes' + (dm === "split" ? " wide" : "") + '"><div class="segw dmode"><button type="button" data-diffmode="split" aria-pressed="' + (dm === "split") + '">Nebeneinander</button><button type="button" data-diffmode="unified" aria-pressed="' + (dm === "unified") + '">Untereinander</button></div>' + reviewBarHTML(a) + gitHTML(a) + '<div class="gsec">In dieser Sitzung</div>';
     if (!d) return h + '<div class="loading">Lade …</div></div>';
     if (!d.length) return h + '<div class="empty">Seit Beginn der Sitzung hat dieser Agent keine Dateien geändert.</div></div>';
     const add = d.reduce((n, x) => n + x.add, 0), del = d.reduce((n, x) => n + x.del, 0);
     return h + '<div class="sum"><b>' + esc(PL(d.length, "{n} Datei", "{n} Dateien")) + '</b><span style="color:var(--done);font-weight:600">+' + add + '</span><span style="color:#d14343;font-weight:600">−' + del + '</span><span class="hint">Bearbeitungen von Claude, nur lesen</span></div>' +
-      d.map(x => diffHTML(x, true)).join("") + '</div>';
+      d.map(x => diffHTML(x, true, relPath(a, x.f))).join("") + '</div>';
   }
+  // Review mit Zeilenkommentaren: pro Agent gesammelt (auch über Dateien und Neustarts der App), bis zum Senden
+  // Eintrag: { id, f: Datei, k: "+" | "-" | " ", n: Zeilennummer (neuer Stand, bei "-" alter Stand), line: Inhalt, text }
+  const reviews = store.get("reviews", {}) || {};
+  const reviewOf = id => (id && Array.isArray(reviews[id]) ? reviews[id] : []);
+  const relPath = (a, f) => f.startsWith(a.cwd + "/") ? f.slice(a.cwd.length + 1) : home(f);
+  function saveReviews(id, list) {
+    if (list.length) reviews[id] = list; else delete reviews[id];
+    store.set("reviews", reviews);
+  }
+  function reviewBarHTML(a) {
+    const list = reviewOf(a.id);
+    if (!list.length) return "";
+    return '<div class="rvbar"><div class="rvhint">' + esc(PL(list.length, "{n} Kommentar zu Zeilen", "{n} Kommentare zu Zeilen")) + '</div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-rv-send>' + esc(T("Review senden ({n})", { n: list.length })) + '</button><button type="button" class="btn ghost" data-rv-clear>Alle verwerfen</button></div></div>';
+  }
+  // Nachricht an den Agent: je Kommentar Ort, die Diff-Zeile als Zitat und der Kommentar
+  function reviewText(list) {
+    const loc = c => !c.n ? c.f : c.k === "-" ? T("{datei}, entfernte Zeile {zeile} (alter Stand)", { datei: c.f, zeile: String(c.n) }) : c.f + ":" + c.n;
+    return T("Review deiner Änderungen:") + "\n\n" + list.map(c => loc(c) + "\n> " + (c.k === " " ? "" : c.k) + c.line + "\n" + c.text).join("\n\n") + "\n\n" + T("Bitte arbeite die Punkte ab.");
+  }
+  let rvTarget = null;
+  function reviewSheet(t) {
+    rvTarget = { agent: state.agent, f: t.dataset.rvf, k: t.dataset.rvk, n: t.dataset.rvn ? Number(t.dataset.rvn) : null, line: t.dataset.rvl };
+    const where = rvTarget.n ? (rvTarget.k === "-" ? T("{datei}, entfernte Zeile {zeile} (alter Stand)", { datei: rvTarget.f, zeile: String(rvTarget.n) }) : rvTarget.f + ":" + rvTarget.n) : rvTarget.f;
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Kommentar zur Zeile"><div class="grab"></div><h2>Kommentar zur Zeile</h2>' +
+      '<div class="hint" data-noi18n><code>' + esc(where) + '</code></div>' +
+      '<pre class="rvline" data-noi18n>' + esc((rvTarget.k === " " ? " " : rvTarget.k) + rvTarget.line) + '</pre>' +
+      '<div class="field"><label for="rvText">Kommentar</label><textarea id="rvText" rows="3" placeholder="Was soll der Agent hier ändern?"></textarea></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-rv-save style="flex:1">Merken</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+    const ta = $("#rvText"); if (ta) try { ta.focus(); } catch (_) {}
+  }
+  function reviewSave() {
+    const ta = $("#rvText"), r = rvTarget; if (!ta || !r) return;
+    const text = ta.value.trim();
+    if (!text) { toast("Bitte einen Kommentar eintippen"); return; }
+    saveReviews(r.agent, reviewOf(r.agent).concat([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), f: r.f, k: r.k, n: r.n, line: r.line, text }]));
+    rvTarget = null; closeSheet(); renderMain();
+  }
+  function reviewSend() {
+    const id = state.agent, list = reviewOf(id); if (!id || !list.length) return;
+    act(() => API.post("/api/agents/" + enc(id) + "/prompt", { text: reviewText(list) }), "Review gesendet")
+      .then(() => { saveReviews(id, reviewOf(id).filter(c => !list.includes(c))); state.view = "chat"; renderMain(); loadFeed(id); }).catch(() => {});
+  }
+  // Tippen auf eine Diff-Zeile im Tab Änderungen: Kommentar dazu (nicht beim Markieren von Text)
+  document.addEventListener("click", e => {
+    const t = e.target.closest && e.target.closest(".changes [data-rvk]");
+    if (!t || e.target.closest("button, a")) return;
+    const sel = window.getSelection && window.getSelection();
+    if (sel && !sel.isCollapsed && String(sel).trim()) return;
+    reviewSheet(t);
+  });
   // Git-Stand des Agent-Ordners (Tab Änderungen): Branch, Push, PR mit CI, geänderte Dateien mit Diff, letzte Commits
   const gits = {};          // pane -> Antwort von /git oder { error }
   const gdiff = {};         // pane + "\0" + Pfad -> { lines, more, binary } | "load" | { error }
@@ -752,12 +810,12 @@
     try { gdiff[k] = await API.get("/api/agents/" + enc(id) + "/git/diff?path=" + enc(path)); } catch (e) { gdiff[k] = { error: e.message }; }
     if (state.agent === id && state.view === "changes") renderMain();
   }
-  function gdiffHTML(d) {
+  function gdiffHTML(d, path) {
     if (d === "load") return '<div class="loading">Lade Diff …</div>';
     if (d.error) return '<div class="hint gdpad" data-noi18n>' + esc(T(d.error)) + '</div>';
     if (d.binary) return '<div class="hint gdpad">Binärdatei, kein Text-Diff.</div>';
     if (!d.lines.length) return '<div class="hint gdpad">Keine Unterschiede im Inhalt (nur Rechte oder Leerzeichen).</div>';
-    return diffBody(d.lines, diffMode()) +
+    return diffBody(d.lines, diffMode(), path) +
       (d.more ? '<div class="hint gdpad">' + esc(PL(d.more, "… und {n} weitere Zeile", "… und {n} weitere Zeilen")) + '</div>' : "");
   }
   function gitHTML(a) {
@@ -784,7 +842,7 @@
     h += s.files.map(f => {
       const d = gdiff[a.id + "\0" + f.path];
       return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(T(f.kind)) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>' + esc(T("vorgemerkt")) + '</small>' : "") + CHEV + '</button>' +
-        (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div><div class="gdact"><button type="button" class="btn ghost danger" data-gdiscard="' + esc(f.path) + '">Verwerfen</button></div>' : "") + '</div>';
+        (d ? '<div class="diff gdiff">' + gdiffHTML(d, f.path) + '</div><div class="gdact"><button type="button" class="btn ghost danger" data-gdiscard="' + esc(f.path) + '">Verwerfen</button></div>' : "") + '</div>';
     }).join("");
     if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span data-noi18n>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
     return h + '</div>';
@@ -886,6 +944,27 @@
       return true;
     }
     return false;
+  }
+  // Verlauf als Markdown (kopieren, teilen): Kopf mit Projekt, Agent und Datum, dann die Nachrichten im Wechsel,
+  // Werkzeuge, Befehle und Dateiänderungen knapp als Zeile
+  const chatTitle = a => a.project + (a.title && a.title !== a.project ? ": " + a.title : "");
+  async function chatMarkdown(a) {
+    if (!feeds[a.id]) await loadFeed(a.id);
+    const feed = (feeds[a.id] || {}).feed || [];
+    const code = v => { let s = String(v || "").replace(/\s+/g, " ").trim(); if (s.length > 200) s = s.slice(0, 199) + "…"; return s.includes("`") ? "`` " + s + " ``" : "`" + s + "`"; };
+    const who = kindName(a), model = a.model ? (isClaude(a) ? modelName(a.model) : engModelName(a.kind, a.model)) : "";
+    const out = ["# " + chatTitle(a), "", "- " + T("Agent") + ": " + who + (model ? " (" + model + ")" : ""), "- " + T("Ordner") + ": " + home(a.cwd), "- " + T("Datum") + ": " + new Date().toLocaleString(I18N.locale())];
+    let role = null;
+    const say = (r, text) => { if (r !== role) { out.push("", "## " + (r === "user" ? T("Du") : who)); role = r; } out.push("", text); };
+    for (const x of feed) {
+      if (x.t === "user") say("user", String(x.v || "").trim());
+      else if (x.t === "text") say("agent", String(x.v || "").trim());
+      else if (x.t === "tool") say("agent", "- " + T("Werkzeug") + " " + x.k + ": " + code(x.a));
+      else if (x.t === "bash") say("user", "- " + T("Befehl") + ": " + code(x.cmd));
+      else if (x.t === "diff") say("agent", "- " + T(/^@@ -0,0 /.test((x.lines || [])[0] || "") ? "Neu" : "Bearbeitet") + ": " + relPath(a, x.f) + " (+" + x.add + " −" + x.del + ")");
+      else if (x.t === "compact") say("agent", "- " + T("Verlauf zusammengefasst"));
+    }
+    return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
   }
   function gitPrompt(text, label) {
     const id = state.agent; if (!id) return;
@@ -1244,6 +1323,7 @@
         '<div class="dhead gutter">' + BACK +
           '<span class="dot ' + esc(shown(a)) + '" style="margin-top:0"></span>' +
           '<div class="t"><b data-noi18n>' + esc(a.title || a.project) + '</b><small data-noi18n>' + esc(home(a.cwd)) + ' · ' + esc(wsLabel(a.ws)) + '</small></div>' +
+          (a.status === "working" ? '<button type="button" class="btn danger stopbtn" data-stop title="Agent unterbrechen">Stopp</button>' : "") +
           (hasChat(a) && hasAi() ? '<button type="button" class="iconbtn" data-talk title="Live-Gespräch über diesen Agent" aria-label="Live-Gespräch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg></button>' : "") +
           (SPEAK && hasChat(a) ? '<button type="button" class="iconbtn readtg" data-autoread aria-pressed="' + !!autoRead[readKey(a)] + '" title="Antworten automatisch vorlesen">' + SPEAK_SVG + '</button>' : "") +
           '<button type="button" class="iconbtn" data-agent-menu title="Mehr"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>' +
@@ -2559,6 +2639,17 @@
       toast("Gesendet: " + label);
     } catch (e) { toast(e.message); }
   }
+  // Stopp: unterbricht den laufenden Schritt mit Esc (Claude Code und Codex einmal; opencode will Esc zweimal,
+  // das erste zeigt nur "esc again to interrupt")
+  async function stopAgent(id) {
+    const a = byId(id); if (!a) return;
+    try {
+      await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] });
+      if (a.kind === "opencode") { await new Promise(r => setTimeout(r, 300)); await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] }); }
+      toast("Unterbrochen");
+      setTimeout(() => loadFeed(id), 600); setTimeout(refreshState, 1200);
+    } catch (e) { toast(e.message); }
+  }
   // Beendet Claude und schließt das Fenster, die Sitzung steht danach unter "Schlafend"
   async function sleepAgent(id) {
     const a = byId(id); if (!a) return;
@@ -2785,8 +2876,8 @@
       '<div class="btnrow"><button type="button" class="btn primary" data-handoff-copy style="flex:1">Kopieren</button><button type="button" class="btn" data-close-btn>Schließen</button></div></div></div>';
   }
   // Tippen auf Code im Text (Befehle, Codes) kopiert ihn
-  function copyText(v) {
-    const ok = () => toast("Kopiert: " + (v.length > 30 ? v.slice(0, 30) + "…" : v));
+  function copyText(v, okText) {
+    const ok = () => toast(okText || "Kopiert: " + (v.length > 30 ? v.slice(0, 30) + "…" : v));
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(ok, () => toast("Kopieren ging nicht"));
     else { const ta = document.createElement("textarea"); ta.value = v; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); ok(); } catch (_) { toast("Kopieren ging nicht"); } ta.remove(); }
   }
@@ -2822,6 +2913,15 @@
       return;
     }
     if (t.dataset.diffmode) { store.set("diffMode", t.dataset.diffmode); renderMain(); return; }
+    if (t.hasAttribute("data-rv-save")) { reviewSave(); return; }
+    if (t.hasAttribute("data-rv-send")) { reviewSend(); return; }
+    if (t.dataset.rvdel) { const id = state.agent; saveReviews(id, reviewOf(id).filter(c => c.id !== t.dataset.rvdel)); renderMain(); return; }
+    if (t.hasAttribute("data-rv-clear")) {
+      const id = state.agent, n = reviewOf(id).length;
+      confirmSheet(PL(n, "{n} Kommentar verwerfen?", "{n} Kommentare verwerfen?"), "", [
+        { l: "Verwerfen", kind: "danger", act: () => { saveReviews(id, []); renderMain(); } }, { l: "Abbrechen" }]);
+      return;
+    }
     if (t.hasAttribute("data-git-reload")) { loadGit(state.agent, true); return; }
     if (t.dataset.gfile != null) {
       const k = state.agent + "\0" + t.dataset.gfile;
@@ -2913,9 +3013,16 @@
         { l: "Space schließen", kind: "danger", act: () => closeSpace(w) }, { l: "Abbrechen" }]);
       return;
     }
+    if (t.hasAttribute("data-stop")) {
+      const id = state.agent; if (!id) return;
+      confirmSheet("Den Agent unterbrechen?", "Er hört mitten im Schritt auf.", [{ l: "Unterbrechen", kind: "danger", act: () => stopAgent(id) }, { l: "Abbrechen" }]);
+      return;
+    }
     if (t.hasAttribute("data-agent-menu")) {
       const a = byId(state.agent); if (!a) return;
       confirmSheet(a.project, a.title, [
+        { l: "Verlauf als Markdown kopieren", act: () => chatMarkdown(a).then(md => copyText(md, "Verlauf als Markdown kopiert")) },
+        ...(navigator.share ? [{ l: "Verlauf als Markdown teilen", act: () => chatMarkdown(a).then(md => navigator.share({ title: chatTitle(a), text: md })).catch(e => { if (e && e.name !== "AbortError") toast("Teilen ging nicht"); }) }] : []),
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
         // Stumm: keine Push-Nachrichten für diesen Agent, er bleibt sonst wie er ist
         { l: a.muted ? "Mitteilungen an" : "Mitteilungen aus", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/mute", { muted: !a.muted }), a.muted ? "Mitteilungen wieder an" : "Keine Mitteilungen mehr von diesem Agent").then(refreshState).catch(() => {}) },
@@ -3352,6 +3459,14 @@
   function refreshState() { API.get("/api/state").then(onState).catch(() => {}); }
   // Anheften läuft noch beim Server: ein älterer Stand dazwischen soll den Knopf nicht kurz zurückschalten
   const pinPending = {};
+  // Zähler am App-Symbol: so viele Agents warten auf dich (nur wo der Browser das kann)
+  function appBadge() {
+    const n = S.agents.filter(a => a.status === "blocked").length;
+    try {
+      if (n && navigator.setAppBadge) navigator.setAppBadge(n).catch(() => {});
+      else if (!n && navigator.clearAppBadge) navigator.clearAppBadge().catch(() => {});
+    } catch (_) {}
+  }
   function onState(next) {
     const prev = S;
     for (const k in pinPending) {
@@ -3359,6 +3474,7 @@
       if (a) a.pinned = pinPending[k];
     }
     S = next; loaded = true;
+    appBadge();
     if (prev.agents.length) autoSpeak(prev);
     noteDialogs();
     // Ein Agent ist weg: Ansicht schließen
@@ -3412,6 +3528,23 @@
     navigator.serviceWorker.register("/sw.js").catch(() => {});
     navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.type === "open" && e.data.pane) openAgent(e.data.pane); });
   }
+  // App-Kurzbefehle (lange auf das App-Symbol drücken): #waiting zeigt nur wartende Agents, #new öffnet "Neuer Agent".
+  // Beim Start und, falls die App schon offen war, beim Wechsel des Hashes.
+  function shortcutHash() {
+    if (location.hash !== "#waiting" && location.hash !== "#new") return;
+    const sc = location.hash.slice(1);
+    setHash(location.pathname);
+    const ws = setInterval(() => {
+      if (!loaded) return;
+      clearInterval(ws);
+      if (sc === "new") { openSheet(); return; }
+      if (state.agent && !isDesk()) goBack();
+      state.filter = "blocked"; if (state.tab !== "agents") setTab("agents"); else renderList();
+    }, 100);
+    setTimeout(() => clearInterval(ws), 10000);
+  }
+  shortcutHash();
+  window.addEventListener("hashchange", shortcutHash);
   // Direkt-Link auf den Browser: #browser
   if (location.hash === "#browser") { const wb = setInterval(() => { if (loaded) { clearInterval(wb); openBrowser(); } }, 200); setTimeout(() => clearInterval(wb), 10000); }
   // Direkt-Link aus der Push-Nachricht: #agent-w8-p3

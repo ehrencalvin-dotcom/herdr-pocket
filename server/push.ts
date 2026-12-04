@@ -5,7 +5,8 @@ import { readJson, writeJson, STATE_DIR, type Settings } from "./store.ts";
 import type { Status } from "./model.ts";
 import type { Dialog } from "./prompt.ts";
 
-export type Payload = { title: string; body: string; pane: string; hash?: string; actions?: boolean };
+// status: neuer Zustand des Agents; waiting: so viele Agents warten gerade (Zähler am App-Symbol, Service Worker)
+export type Payload = { title: string; body: string; pane: string; hash?: string; actions?: boolean; status?: Status; waiting?: number };
 type Sub = { endpoint: string; keys: { p256dh: string; auth: string } };
 type Sender = (sub: Sub, data: string) => Promise<unknown>;
 
@@ -49,7 +50,7 @@ const PUSH_TEXT: Record<string, string> = { blocked: "wartet auf dich", done: "i
 // und dann Knöpfe Erlauben/Ablehnen; ohne sichtbaren Befehl keine Knöpfe, damit niemand blind freigibt.
 // reply: letzte Antwort des Agents, bei "fertig" als Text der Mitteilung (nur mit notify.detail)
 export function pushPayload(a: { id: string; project: string }, to: Status, lang: Lang = "de", d?: Dialog | null, detail = false, reply = ""): Payload {
-  const p: Payload = { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id };
+  const p: Payload = { title: `${a.project} ${tr(PUSH_TEXT[to] || to, lang)}`, body: to === "blocked" ? tr("Freigabe nötig", lang) : "", pane: a.id, status: to };
   if (to === "done" && detail && reply) { const t = plainReply(reply); p.body = t.length > 160 ? t.slice(0, 159) + "…" : t; }
   if (to === "blocked" && d && detail) {
     const text = (d.detail || d.question || "").replace(/\s+/g, " ").trim();
@@ -57,6 +58,11 @@ export function pushPayload(a: { id: string; project: string }, to: Status, lang
     if (d.kind === "permission" && text) { p.hash = d.hash; p.actions = true; }
   }
   return p;
+}
+
+// Wartende Agents nach dem Wechsel von pane auf to; zählt pane genau einmal, auch wenn der Schnappschuss noch den alten Stand hat
+export function waitingCount(agents: { id: string; status: string }[], pane: string, to: Status): number {
+  return agents.filter(x => x.id !== pane && x.status === "blocked").length + (to === "blocked" ? 1 : 0);
 }
 
 // VAPID-Schlüssel einmal erzeugen und behalten
