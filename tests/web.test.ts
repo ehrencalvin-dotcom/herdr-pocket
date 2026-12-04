@@ -4376,3 +4376,20 @@ test("Englisch: Dateiarten in der Git-Ansicht und „(Vorgabe)“ im Modell-Men�
     await w.happyDOM.abort(); w.close();
   } finally { LANG = "de"; }
 });
+
+test("Englisch: Platzhalter der Auftragsaufgabe nennt den gewählten Agent, auch Codex", async () => {
+  LANG = "en";
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-tab="jobs"]') as any).click();
+    await tick(80);
+    (d.querySelector("[data-job-new]") as any).click();
+    await tick(80);
+    (d.querySelector('[data-jengine="codex"]') as any).click();
+    await tick(80);
+    (w as any).I18N.apply();
+    const ph = d.getElementById("jPrompt")!.getAttribute("placeholder")!;
+    expect(ph.startsWith("What should Codex do?")).toBe(true);
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
+});
