@@ -42,6 +42,7 @@ beforeAll(() => {
       const J = (d: any) => Response.json(d);
       if (u.pathname.startsWith("/api/setup")) { const r = setupApi(req.method, u.pathname, body); if (r) return J(r); }
       if (u.pathname === "/api/browser/power") { const r = browserApi(req.method, body); if (r) return J(r); }
+      if (u.pathname.endsWith("/prompt") && body && (body.afterReset || body.at)) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body }); return J({ queued: true, at: body.at || Date.now() + 3600_000 }); }
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname.endsWith("/prompt") && promptDelay) await new Promise(r => setTimeout(r, promptDelay));
       if ((u.pathname.endsWith("/file") || u.pathname.endsWith("/image")) && uploadDelay) await new Promise(r => setTimeout(r, uploadDelay));
@@ -3970,4 +3971,72 @@ test("Englisch: neue Oberflächen (Worktree, Vorlagen, Systemzustand, Push-Detai
     expect(I.tr("Datei ist nicht geändert: a/b.ts")).toBe("File is not changed: a/b.ts");
     await w.happyDOM.abort(); w.close();
   } finally { LANG = "de"; }
+});
+
+test("Später senden: langes Drücken am Senden-Knopf, nach dem Limit (nur Claude) oder zur Uhrzeit, Warteschlange zeigt die Zeit", async () => {
+  const st = STATE as any, wasU = st.usage, a2 = st.agents[1], wasQ = a2.queue;
+  const five = Date.now() + 2 * 3600_000, week = Date.now() + 3 * 86400_000;
+  st.usage = { five: { pct: 90, resetsAt: five }, week: { pct: 40, resetsAt: week } };
+  const at = Date.now() + 5 * 3600_000;
+  a2.queue = [{ id: "q1", text: "Später bitte", at }];
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    // Warteschlange mit Zeitpunkt
+    const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    expect(d.querySelector(".queued small")!.textContent).toContain("Wird um " + hhmm(at) + " gesendet");
+    const longPress = async () => {
+      const b = d.querySelector("[data-send]") as any;
+      b.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+      await tick(650);
+      b.dispatchEvent(new w.Event("pointerup", { bubbles: true }));
+      b.click();
+      await tick(30);
+    };
+    // Ohne Text: Hinweis, kein Menü
+    await longPress();
+    expect(d.querySelector("#sheetHost .sheet")).toBeNull();
+    (d.getElementById("msg") as any).value = "Weiter mit Prio 2";
+    calls.length = 0;
+    await longPress();
+    // Langes Drücken sendet nicht sofort
+    expect(calls.some(c => c.p.endsWith("/prompt"))).toBe(false);
+    expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Später senden");
+    const five_b = d.querySelector('#sheetHost [data-later="five"]') as any;
+    expect(five_b.textContent).toBe("Wenn das 5-Stunden-Limit zurückgesetzt ist (um " + hhmm(five) + ")");
+    expect(d.querySelector('#sheetHost [data-later="week"]')).not.toBeNull();
+    five_b.click();
+    await tick(80);
+    expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body).toEqual({ text: "Weiter mit Prio 2", afterReset: "five" });
+    expect((d.getElementById("msg") as any).value).toBe("");
+    expect(d.querySelector("#toast")!.textContent).toContain("Wird um");
+    // Uhrzeit: heute, oder morgen, wenn schon vorbei
+    (d.getElementById("msg") as any).value = "Abends";
+    await longPress();
+    (d.getElementById("laterTime") as any).value = "23:59";
+    calls.length = 0;
+    (d.querySelector('#sheetHost [data-later="at"]') as any).click();
+    await tick(80);
+    const b = calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body;
+    expect(b.text).toBe("Abends");
+    const t = new Date(b.at);
+    expect([t.getHours(), t.getMinutes()]).toEqual([23, 59]);
+    expect(b.at).toBeGreaterThan(Date.now());
+    expect(b.at - Date.now()).toBeLessThan(86400_000);
+    await w.happyDOM.abort(); w.close();
+    // Ohne Limit in der Zukunft oder bei Codex: nur die Uhrzeit
+    st.usage = { five: { pct: 10, resetsAt: Date.now() - 1000 } };
+    const w2 = await boot(); const d2 = w2.document;
+    (d2.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    (d2.getElementById("msg") as any).value = "x";
+    const b2 = d2.querySelector("[data-send]") as any;
+    b2.dispatchEvent(new w2.Event("contextmenu", { bubbles: true, cancelable: true }));
+    await tick(30);
+    expect(d2.querySelector('#sheetHost [data-later="five"]')).toBeNull();
+    expect(d2.querySelector('#sheetHost [data-later="week"]')).toBeNull();
+    expect(d2.querySelector('#sheetHost [data-later="at"]')).not.toBeNull();
+    await w2.happyDOM.abort(); w2.close();
+  } finally { st.usage = wasU; a2.queue = wasQ; }
 });

@@ -711,7 +711,7 @@
     if (F.panel) h += panelHTML(F.panel);
     if (F.tip) h += tipHTML(F.tip);
     if (F.dropped && a.status !== "working") h += dropHTML(F.dropped);
-    h += (a.queue || []).map(q => '<div class="queued"><div data-noi18n>' + esc(q.text) + '</div><small>Wird nach diesem Zug gesendet<button type="button" data-qnow="' + esc(q.id) + '">Jetzt senden</button><button type="button" data-qdel="' + esc(q.id) + '">Verwerfen</button></small></div>').join("");
+    h += (a.queue || []).map(q => '<div class="queued"><div data-noi18n>' + esc(q.text) + '</div><small>' + (q.at ? esc(T("Wird um {zeit} gesendet", { zeit: whenShort(q.at) })) : esc(T("Wird nach diesem Zug gesendet"))) + '<button type="button" data-qnow="' + esc(q.id) + '">Jetzt senden</button><button type="button" data-qdel="' + esc(q.id) + '">Verwerfen</button></small></div>').join("");
     return h;
   }
   function changesHTML(a) {
@@ -2439,7 +2439,49 @@
     if (v) drafts[key] = v; else delete drafts[key];
     store.set("drafts", drafts);
   }
-  async function send() {
+  // Zeitpunkt kurz: heute nur die Uhrzeit, sonst mit Wochentag
+  function whenShort(ms) {
+    const d = new Date(ms), hm = d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
+    return d.toDateString() === new Date().toDateString() ? hm : d.toLocaleDateString(I18N.locale(), { weekday: "short" }) + " " + hm;
+  }
+  // Später senden: langes Drücken (oder Kontextmenü) am Senden-Knopf. Nach dem Zurücksetzen eines Limits nur bei
+  // Claude-Agents (die Abo-Anzeige ist die von Claude), eine feste Uhrzeit bei jedem Agent.
+  let laterTimer = null, laterFired = false;
+  function openLater() {
+    const a = byId(state.agent); if (!a || state.shell || !$("#msg")) return;
+    if (!readDraft(a.id).trim()) { toast("Erst eine Nachricht eintippen"); return; }
+    const U = isClaude(a) && S.usage, now = Date.now(), btn = [];
+    if (U && U.five && U.five.resetsAt > now) btn.push('<button type="button" class="btn" data-later="five">' + esc(T("Wenn das 5-Stunden-Limit zurückgesetzt ist (um {zeit})", { zeit: whenShort(U.five.resetsAt) })) + '</button>');
+    if (U && U.week && U.week.resetsAt > now) btn.push('<button type="button" class="btn" data-later="week">' + esc(T("Wenn das Wochenlimit zurückgesetzt ist ({zeit})", { zeit: whenShort(U.week.resetsAt) })) + '</button>');
+    const d = new Date(now + 3600_000), z = n => String(n).padStart(2, "0");
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Später senden"><div class="grab"></div><h2>Später senden</h2>' +
+      '<div class="hint">Die Nachricht wartet in der Warteschlange und geht raus, sobald der Zeitpunkt da und der Agent frei ist.</div>' +
+      (btn.length ? '<div class="stack">' + btn.join("") + '</div>' : "") +
+      '<div class="field"><label for="laterTime">Um Uhrzeit …</label><div class="laterrow"><input type="time" id="laterTime" value="' + z(d.getHours()) + ':' + z(d.getMinutes()) + '"><button type="button" class="btn primary" data-later="at">Um diese Uhrzeit senden</button></div></div>' +
+      '<div class="stack"><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+  }
+  function laterPick(kind) {
+    if (kind === "at") {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(($("#laterTime") || {}).value || "");
+      if (!m) { toast("Bitte eine Uhrzeit wählen"); return; }
+      const d = new Date(); d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+      if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+      closeSheet(); send({ at: d.getTime() });
+    } else { closeSheet(); send({ afterReset: kind }); }
+  }
+  document.addEventListener("pointerdown", e => {
+    const b = e.target.closest && e.target.closest("[data-send]");
+    if (!b || state.shell || !state.agent) return;
+    clearTimeout(laterTimer); laterFired = false;
+    laterTimer = setTimeout(() => { laterFired = true; openLater(); }, 550);
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(t => document.addEventListener(t, () => { clearTimeout(laterTimer); laterTimer = null; }, true));
+  document.addEventListener("contextmenu", e => {
+    const b = e.target.closest && e.target.closest("[data-send]");
+    if (!b || state.shell || !state.agent) return;
+    e.preventDefault(); clearTimeout(laterTimer); laterFired = false; openLater();
+  });
+  async function send(later) {
     if (sending || !$("#msg")) return;
     const key = keyNow(), shell = state.shell, agent = shell ? null : state.agent;
     if (!key) return;
@@ -2470,8 +2512,9 @@
         await API.post("/api/agents/" + enc(agent) + "/answer", { hash: a.dialog.hash, text: v });
         toast("Antwort gesendet"); setTimeout(refreshState, 600);
       } else {
-        const r = await API.post("/api/agents/" + enc(agent) + "/prompt", { text: v });
-        toast(r.queued ? "In der Warteschlange" : "Gesendet");
+        const r = await API.post("/api/agents/" + enc(agent) + "/prompt", Object.assign({ text: v }, later || {}));
+        toast(r.queued && r.at ? T("Wird um {zeit} gesendet", { zeit: whenShort(r.at) }) : r.queued ? "In der Warteschlange" : "Gesendet");
+        if (later) setTimeout(refreshState, 400);
         // Slash-Befehle öffnen oft ein Menü im Terminal: gleich nachsehen
         if (v.startsWith("/")) { setTimeout(() => loadFeed(agent), 700); setTimeout(() => loadFeed(agent), 2000); }
       }
@@ -3018,7 +3061,8 @@
       autoGrow(ta); ta.focus(); return;
     }
     if (t.hasAttribute("data-mic")) { dictate(t); return; }
-    if (t.hasAttribute("data-send")) { send(); return; }
+    if (t.hasAttribute("data-send")) { if (laterFired) { laterFired = false; return; } send(); return; }
+    if (t.dataset.later) { laterPick(t.dataset.later); return; }
     if (t.hasAttribute("data-optimize")) { optimizeMsg(); return; }
     if (t.hasAttribute("data-optimize-undo")) {
       const ta = $("#msg"), u = optUndo; optUndo = null;
