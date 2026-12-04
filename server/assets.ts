@@ -3,11 +3,11 @@
 // Version. So kann keine neu eingebundene Datei vergessen werden.
 import { statSync } from "fs";
 import { join } from "path";
+import { iconLetter } from "./appicon.ts";
 
 // Der erste Buchstabe wird als Textknoten ausgegeben; nur Unicode-Buchstaben sind erlaubt.
 export function faviconSvg(name: string): string {
-  const first = Array.from((name || "").trim())[0] || "";
-  const letter = /^\p{L}$/u.test(first) ? Array.from(first.toUpperCase())[0] : "H";
+  const letter = iconLetter(name);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0d7a70"/><text x="16" y="23" text-anchor="middle" font-family="Arial,sans-serif" font-size="23" font-weight="700" fill="#fff">${letter}</text></svg>`;
 }
 

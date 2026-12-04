@@ -4,6 +4,7 @@ import { usageView } from "./usage.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
 import { faviconSvg, versionPage } from "./assets.ts";
+import { AppIcons, IconError, iconLetter, manifestFor, ICON_SIZES, type IconSize } from "./appicon.ts";
 import { statSync, mkdirSync, readFileSync, readdirSync } from "fs";
 import { homedir } from "os";
 import { join, extname, normalize } from "path";
@@ -260,6 +261,7 @@ let settings: Settings = { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>("
 const L = () => settings.lang || "en";
 // Name der App (Einstellungen), auch Absendername von Mails
 const appName = () => settings.name || "herdr";
+const appIcons = new AppIcons(STATE_DIR);
 setAppLang(L());
 if (!SLEEP_HOURS.includes(settings.sleepHours)) settings.sleepHours = DEFAULT_SLEEP_HOURS;
 let pins: string[] = readJson("pins.json", []);
@@ -1162,6 +1164,16 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "GET" && p === "/api/activity") return json({ entries: activity.recent(200) });
   if (req.method === "GET" && p === "/api/settings") return json(settings);
+  // App-Icons: welcher Buchstabe gilt und ob passende Icons gespeichert sind; die Seite zeichnet sie sonst und schickt sie
+  if (req.method === "GET" && p === "/api/app-icon") { const letter = iconLetter(appName()); return json({ letter, v: appIcons.version(letter) }); }
+  if (req.method === "POST" && p === "/api/app-icon") {
+    const b: any = await body();
+    const letter = iconLetter(appName());
+    if (b.letter !== letter) return fail(409, "Der Name der App hat sich geändert");
+    const png = {} as Record<IconSize, Uint8Array>;
+    for (const s of ICON_SIZES) png[s] = typeof b["png" + s] === "string" && b["png" + s].length < 500_000 ? new Uint8Array(Buffer.from(b["png" + s], "base64")) : new Uint8Array(0);
+    try { return json({ letter, v: appIcons.save(letter, png) }); } catch (e) { if (e instanceof IconError) return fail(e.status, e.message); throw e; }
+  }
   if (req.method === "PUT" && (r = m(/^\/api\/agents\/([^/]+)\/pin$/))) {
     const a = poller.snapshot.agents.find(x => x.id === r![1]);
     if (!a) return fail(404, "Agent nicht gefunden");
@@ -1204,6 +1216,14 @@ export const extraRoutes: ((req: Request, url: URL) => Promise<Response | null>)
 
 async function serveStatic(p: string): Promise<Response> {
   if (p === "/favicon.svg") return new Response(faviconSvg(appName()), { headers: { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "no-store" } });
+  // App-Icons mit dem Buchstaben des Namens (von der Seite gezeichnet, siehe appicon.ts), sonst die festen aus web/
+  const ic = /^\/icon-(192|512)\.png$/.exec(p);
+  const own = ic ? appIcons.file(Number(ic[1]) as IconSize, iconLetter(appName())) : null;
+  if (own) return new Response(own as unknown as BodyInit, { headers: { "content-type": "image/png", "cache-control": "no-cache" } });
+  if (p === "/manifest.webmanifest") {
+    const base = await Bun.file(join(WEB, "manifest.webmanifest")).json();
+    return new Response(JSON.stringify(manifestFor(base, appName(), appIcons.version(iconLetter(appName())))), { headers: { "content-type": "application/manifest+json", "cache-control": "no-cache" } });
+  }
   const rel = normalize(p === "/" ? "/index.html" : p).replace(/^(\.\.[/\\])+/, "");
   const f = Bun.file(join(WEB, rel));
   if (!rel.startsWith("/") || !(await f.exists())) return new Response("Nicht gefunden", { status: 404 });
