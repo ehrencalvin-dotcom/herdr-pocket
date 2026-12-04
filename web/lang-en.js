@@ -5,6 +5,7 @@ window.I18N_EN = {
 "% belegt": "% used",
 "% frei. /compact fasst den bisherigen Verlauf zusammen und macht Platz.": "% free. /compact summarizes the history so far and makes room.",
 "% zum Zeitraum davor": "% vs. the previous period",
+"(Ältere Nachrichten sind nicht enthalten.)": "(Older messages are not included.)",
 "(Kopie)": "(copy)",
 "(Vorgabe)": "(default)",
 "(gerade": "(currently",

@@ -975,12 +975,37 @@
   // Verlauf als Markdown (kopieren, teilen): Kopf mit Projekt, Agent und Datum, dann die Nachrichten im Wechsel,
   // Werkzeuge, Befehle und Dateiänderungen knapp als Zeile
   const chatTitle = a => a.project + (a.title && a.title !== a.project ? ": " + a.title : "");
+  // Naheliegende Geheimnisse maskieren, bevor der Verlauf das Gerät verlässt (dieselben Regeln wie redact() in server/bugreport.ts;
+  // Werte nach token= u. Ä. enden zusätzlich am &, damit der Rest einer URL lesbar bleibt)
+  const SECRET_RULES = [
+    [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<privater-schlüssel>"],
+    [/\bsk-ant-[\w-]{10,}/g, "<schlüssel>"],
+    [/\bsk-[A-Za-z0-9_-]{20,}/g, "<schlüssel>"],
+    [/\bgsk_[A-Za-z0-9]{10,}/g, "<schlüssel>"],
+    [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, "<schlüssel>"],
+    [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "<schlüssel>"],
+    [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, "<schlüssel>"],
+    [/\bAKIA[0-9A-Z]{16}\b/g, "<schlüssel>"],
+    [/\bAIza[0-9A-Za-z_-]{30,}/g, "<schlüssel>"],
+    [/\b\d{6,12}:AA[A-Za-z0-9_-]{30,}/g, "<telegram-token>"],
+    [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "<jwt>"],
+    [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "$1 <geheim>"],
+    [/\b(Authorization["']?\s*[:=]\s*["']?)(?!(?:Bearer|Basic|token)\s)[^\s"',;<]{6,}/gi, "$1<geheim>"],
+    [/\b((?:api[_-]?key|secret|token|password|passwort|pwd|auth)["']?\s*[:=]\s*["']?)[^\s"',;&<]{6,}/gi, "$1<geheim>"],
+    [/(https?:\/\/)[^\s/:@]+:[^\s/@]+@/g, "$1<zugang>@"],
+  ];
+  const redactSecrets = t => SECRET_RULES.reduce((s, [re, rep]) => s.replace(re, rep), String(t));
+  // Farb- und Steuercodes aus dem Terminal raus, Zeilenumbruch und Tab bleiben
+  const stripCtl = t => String(t).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
   async function chatMarkdown(a) {
     if (!feeds[a.id]) await loadFeed(a.id);
-    const feed = (feeds[a.id] || {}).feed || [];
+    const F = feeds[a.id] || {}, feed = F.feed || [];
+    // Der Server schickt nur das Ende des Verlaufs: ausdrücklich (truncated) oder erkennbar an voller Länge bzw. einem Anfang ohne deine Nachricht
+    const cut = typeof F.truncated === "boolean" ? F.truncated : feed.length >= 300 || (feed.length > 0 && feed[0].t !== "user" && feed[0].t !== "bash");
     const code = v => { let s = String(v || "").replace(/\s+/g, " ").trim(); if (s.length > 200) s = s.slice(0, 199) + "…"; return s.includes("`") ? "`` " + s + " ``" : "`" + s + "`"; };
     const who = kindName(a), model = a.model ? (isClaude(a) ? modelName(a.model) : engModelName(a.kind, a.model)) : "";
     const out = ["# " + chatTitle(a), "", "- " + T("Agent") + ": " + who + (model ? " (" + model + ")" : ""), "- " + T("Ordner") + ": " + home(paneHome(a)), "- " + T("Datum") + ": " + new Date().toLocaleString(I18N.locale())];
+    if (cut) out.push("", T("(Ältere Nachrichten sind nicht enthalten.)"));
     let role = null;
     const say = (r, text) => { if (r !== role) { out.push("", "## " + (r === "user" ? T("Du") : who)); role = r; } out.push("", text); };
     for (const x of feed) {
@@ -991,7 +1016,7 @@
       else if (x.t === "diff") say("agent", "- " + T(/^@@ -0,0 /.test((x.lines || [])[0] || "") ? "Neu" : "Bearbeitet") + ": " + relPath(a, x.f) + " (+" + x.add + " −" + x.del + ")");
       else if (x.t === "compact") say("agent", "- " + T("Verlauf zusammengefasst"));
     }
-    return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+    return redactSecrets(stripCtl(out.join("\n"))).replace(/\n{3,}/g, "\n\n") + "\n";
   }
   function gitPrompt(text, label) {
     const id = state.agent; if (!id) return;

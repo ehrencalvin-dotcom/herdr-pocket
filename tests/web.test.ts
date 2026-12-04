@@ -115,7 +115,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
       if (u.pathname.endsWith("/commands") && manyCmds) return J({ commands: Array.from({ length: 20 }, (_, i) => ({ name: "cmd" + i, desc: "" })) });
       if (u.pathname.endsWith("/commands")) return J({ commands: [{ name: "clear", desc: "Leeren" }, { name: "compact", desc: "Zusammenfassen" }, { name: "commit-commands:commit", desc: "Commit" }, { name: "mcp", desc: "MCP" }] });
-      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null, tip: quickTip });
+      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null, tip: quickTip, ...quickFeedExtra });
       if (u.pathname.endsWith("/feed") && withBash) return J({ feed: [{ t: "text", v: "Bitte so:\n```\n! ping -c 1 gw\n```" }, { t: "bash", cmd: "ping -c 1 gw", at: Date.parse("2026-12-02T22:47:17Z"), out: "PING gw\n1 received", err: "warn <x>" }, { t: "bash", cmd: "sleep 9", at: Date.parse("2026-12-02T22:50:00Z") }, { t: "text", v: "Ok" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/feed") && withHist) return J({ feed: [{ t: "user", v: "erste" }, { t: "text", v: "Antwort" }, { t: "user", v: "zweite\nmit Zeile" }, { t: "user", v: "dritte" }], screen: null, dialog: null, tip: null, auth: null, panel: null });
       if (u.pathname.endsWith("/feed") && withSpinner) return J({ feed: [{ t: "user", v: "a" }, { t: "tool", k: "Bash", a: "x", s: "ok" }, { t: "tool", k: "Bash", a: "y", s: "ok" }, { t: "user", v: "b" }, { t: "tool", k: "Bash", a: "z", s: "ok" }, { t: "tool", k: "Read", a: "q", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: { secs: 647, tokens: "11.2k", note: "thinking" }, pending: ["Und das <hier> bitte auch"] });
@@ -178,6 +178,7 @@ let withSpinner = false;
 let withHist = false;
 let withBash = false;
 let quickFeed: any[] | null = null;
+let quickFeedExtra: any = {};
 let quickTip: any = null;
 let manyCmds = false;
 let blockSend = false;
@@ -4058,6 +4059,47 @@ test("Agent-Menü: Verlauf als Markdown kopieren und teilen", async () => {
     expect(labels).not.toContain("Verlauf als Markdown teilen");
     await w2.happyDOM.abort(); w2.close();
   } finally { quickFeed = null; }
+});
+
+test("Verlauf als Markdown: ohne Steuerzeichen, Geheimnisse maskiert, Hinweis bei gekürztem Verlauf", async () => {
+  const md = async (feed: any[], extra: any = {}) => {
+    quickFeed = feed; quickFeedExtra = extra;
+    let copied = "";
+    const w = await boot(win => { Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (v: string) => { copied = v; } } }); });
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    (d.querySelector("[data-agent-menu]") as any).click();
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Verlauf als Markdown kopieren") as any).click();
+    await tick(60);
+    await w.happyDOM.abort(); w.close();
+    return copied;
+  };
+  const OLD = "(Ältere Nachrichten sind nicht enthalten.)";
+  try {
+    const secrets = [
+      "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123' https://x.test/?token=supersecret123&q=1",
+      "Schlüssel sk-ant-api03-abcdefghijklmnopqrstuv und sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX",
+      "gh ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 und github_pat_11ABCDEFGHIJKLMNOPQRSTUV",
+      "slack xoxb-1234567890-abcdefghij aws AKIAABCDEFGHIJKLMNOP",
+      "password=hunter2hunter api_key: 'k3y-geheim-123'",
+    ];
+    let out = await md([{ t: "user", v: "Farbe \x1b[31mrot\x1b[0m\x07 Ende" }, { t: "text", v: secrets.join("\n") }, { t: "bash", cmd: "export TOKEN=abcdef123456 \x1b[?25l" }]);
+    expect(out).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
+    expect(out).toContain("Farbe rot Ende");
+    for (const leak of ["abcdefghijklmnopqrstuvwxyz0123", "supersecret123", "sk-ant-api03", "sk-proj-", "ghp_", "github_pat_", "xoxb-", "AKIAABCDEFGHIJKLMNOP", "hunter2hunter", "k3y-geheim-123", "abcdef123456"]) expect(out).not.toContain(leak);
+    expect(out).toContain("Authorization: Bearer <geheim>");
+    expect(out).toContain("&q=1");
+    expect(out).not.toContain(OLD);
+    // Verlauf beginnt mitten in der Sitzung: Hinweis unter dem Kopf
+    out = await md([{ t: "text", v: "Antwort" }, { t: "user", v: "Danke" }]);
+    expect(out).toMatch(/- Datum: [^\n]*\n\n\(Ältere Nachrichten sind nicht enthalten\.\)\n\n## Claude/);
+    // Server sagt es ausdrücklich
+    out = await md([{ t: "user", v: "Hallo" }], { truncated: true });
+    expect(out).toContain(OLD);
+    out = await md([{ t: "text", v: "Hallo" }], { truncated: false });
+    expect(out).not.toContain(OLD);
+  } finally { quickFeed = null; quickFeedExtra = {}; }
 });
 
 test("Stopp-Knopf: nur solange der Agent arbeitet, nach Rückfrage Esc an den Agent (opencode zweimal)", async () => {
