@@ -3364,6 +3364,8 @@ test("Sheets: Fokus hinein, Hintergrund inert, Escape schließt und gibt den Fok
   // Das Sheet lädt vorher /api/projects: unter Last (ganze Suite) bis zu 8 s warten statt fester 80 ms
   for (let i = 0; i < 400 && !(d.querySelector('#sheetHost [role="dialog"]') && d.getElementById("sheetHost")!.contains(d.activeElement)); i++) await tick(20);
   const dlg = d.querySelector('#sheetHost [role="dialog"]') as any;
+  // Zur Fehlersuche (wackelt nur auf CI): was steckt im Sheet-Host, wo ist der Fokus
+  if (dlg?.getAttribute("aria-modal") !== "true") console.log("SHEET-DIAG", d.getElementById("sheetHost")!.innerHTML.slice(0, 300), "FOCUS", d.activeElement?.outerHTML?.slice(0, 120));
   expect(dlg.getAttribute("aria-modal")).toBe("true");
   expect(d.getElementById("sheetHost")!.contains(d.activeElement)).toBe(true);
   expect(d.querySelector(".panes")!.hasAttribute("inert")).toBe(true);
