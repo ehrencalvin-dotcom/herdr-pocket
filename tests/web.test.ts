@@ -4830,3 +4830,41 @@ test("Projekte statt Spaces: Übersicht je Ordner, Projekt beenden, Start ohne S
   expect(post.body.newSpace).toBeUndefined();
   await w.happyDOM.abort(); w.close();
 });
+
+// Kanal Releases: Version und Release-Notizen statt Commits und CI; Kanal umschaltbar
+test("Update: Kanal Releases zeigt Version und Notizen, Entwicklung die Commits", async () => {
+  const was = UPD;
+  UPD = { ...UPD, channel: "release", available: true, blocker: null, behind: 3, version: "v1.0.0", newer: false, ci: "ok",
+    release: { tag: "v1.1.0", sha: "b".repeat(40), name: "v1.1.0", notes: "## Neu\n- **Projekte** statt Spaces", url: "https://github.com/x/y/releases/tag/v1.1.0", at: Date.parse("2026-12-04T12:00:00Z") } };
+  try {
+    let w = await openSettings(); let d = w.document;
+    const g = d.getElementById("updGroup")!;
+    expect(g.textContent).toContain("v1.1.0");
+    expect(g.textContent).toContain("Projekte");
+    expect(g.querySelector("strong")!.textContent).toBe("Projekte");
+    expect(g.textContent).toContain("v1.0.0");
+    expect(g.textContent).not.toContain("laufen noch");
+    expect(g.querySelector(".updlist")).toBeNull();
+    expect(g.querySelector('a[href="https://github.com/x/y/releases/tag/v1.1.0"]')).not.toBeNull();
+    expect((g.querySelector("[data-upd-apply]") as any).disabled).toBe(false);
+    expect(g.querySelector('[data-upd-channel="release"]')!.getAttribute("aria-pressed")).toBe("true");
+    calls.length = 0;
+    (g.querySelector('[data-upd-channel="dev"]') as any).click();
+    await new Promise(r => setTimeout(r, 50));
+    expect(calls.find(c => c.m === "PUT" && c.p === "/api/settings")?.body.updateChannel).toBe("dev");
+    await w.happyDOM.abort(); w.close();
+    // Laufender Stand ist neuer als der Release: kein Knopf, Hinweis
+    UPD = { ...UPD, available: false, behind: 0, newer: true, version: null, blocker: "Dieser Stand ist neuer als der letzte Release (v1.1.0)" };
+    w = await openSettings(); d = w.document;
+    expect(d.querySelector("[data-upd-apply]")).toBeNull();
+    expect(d.getElementById("updGroup")!.textContent).toContain("neuer als der letzte Release");
+    await w.happyDOM.abort(); w.close();
+    // Ordner folgt nicht main: Hinweis statt Kanalwahl
+    UPD = { ...was, channel: "dev", note: "Releases gibt es nur auf main, dieser Ordner folgt docker" };
+    w = await openSettings(); d = w.document;
+    expect(d.querySelector("[data-upd-channel]")).toBeNull();
+    expect(d.getElementById("updGroup")!.textContent).toContain("dieser Ordner folgt docker");
+    expect(d.querySelector(".updlist")).not.toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { UPD = was; }
+});

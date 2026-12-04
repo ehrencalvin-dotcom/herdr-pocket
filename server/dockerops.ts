@@ -2,7 +2,7 @@
 // Ein Stand gilt als übernehmbar, wenn GitHub Actions für den Commit grün ist und das Image dazu in GHCR liegt.
 import { mkdirSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
-import { ciState, blocker, UpdateError, type UpdateInfo } from "./update.ts";
+import { ciOf, blocker, UpdateError, type UpdateInfo } from "./update.ts";
 import { ctlRequest, ctlAvailable, type CtlCmd } from "./ctlclient.ts";
 
 type Ctl = (stateDir: string, cmd: CtlCmd, tag?: string) => Promise<{ ok: boolean; msg: string }>;
@@ -23,7 +23,7 @@ async function ghJson(f: typeof fetch, path: string): Promise<any> {
   return r.json();
 }
 
-async function imageExists(f: typeof fetch, repo: string, tag: string): Promise<boolean> {
+export async function imageExists(f: typeof fetch, repo: string, tag: string): Promise<boolean> {
   try {
     const t = await f("https://ghcr.io/token?scope=repository:" + repo + ":pull&service=ghcr.io");
     if (!t.ok) return false;
@@ -46,7 +46,7 @@ export async function checkImageUpdate(commit: string, repo: string, f: typeof f
     sha: String(c.sha), at: Date.parse(c.commit?.committer?.date || "") || 0, subject: String(c.commit?.message || "").split("\n")[0],
   })).reverse().slice(0, 30);
   let ci = "unknown" as UpdateInfo["ci"];
-  try { ci = ciState((await ghJson(f, "/repos/" + repo + "/commits/" + latest + "/check-runs?per_page=100")).check_runs || []); } catch {}
+  ci = await ciOf(f, repo, latest);
   if (ci === "ok" && !(await imageExists(f, repo.toLowerCase(), imageTag(latest)))) ci = "pending";
   return { ...base, behind: Number(cmp.ahead_by) || commits.length, commits, ci, ciUrl: "https://github.com/" + repo + "/commit/" + latest };
 }

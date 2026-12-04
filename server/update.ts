@@ -9,9 +9,13 @@ import type { Exec } from "./git.ts";
 
 export type Ci = "ok" | "fail" | "pending" | "none" | "unknown";
 export type UpdateCommit = { sha: string; at: number; subject: string };
+export type Release = { tag: string; sha: string; name: string; notes: string; url: string; at: number };
 export type UpdateInfo = {
   branch: string; current: string; latest: string; behind: number; ahead: number; dirty: boolean;
   commits: UpdateCommit[]; ci: Ci; ciUrl: string; github: string | null; checkedAt: number; error?: string;
+  // Kanal "release" (server/release.ts): neuester Release, Tag des laufenden Stands, laufender Stand neuer als der
+  // Release; note: Hinweis zum Kanal (z. B. Ordner folgt nicht main)
+  channel?: "release" | "dev"; release?: Release | null; version?: string | null; newer?: boolean; note?: string;
 };
 export class UpdateError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
@@ -27,6 +31,20 @@ export function ciState(runs: { status: string; conclusion: string | null }[]): 
   if (runs.some(r => r.status === "completed" && !["success", "skipped", "neutral"].includes(r.conclusion || ""))) return "fail";
   if (runs.some(r => r.status !== "completed")) return "pending";
   return "ok";
+}
+
+// Zustand des Workflows CI (ci.yml, Ereignis push) für einen Commit. Andere Läufe am Commit (Release, Image) zählen
+// nicht, sonst wäre ein Commit während eines Releases "laufend" oder nach einem abgebrochenen Release "rot".
+export async function ciOf(f: typeof fetch, repo: string, sha: string): Promise<Ci> {
+  try {
+    const r = await f("https://api.github.com/repos/" + repo + "/actions/runs?head_sha=" + sha + "&event=push&per_page=50", { headers: { accept: "application/vnd.github+json", "user-agent": "herdr-pocket" } });
+    if (!r.ok) return "unknown";
+    const runs = (((await r.json()) as any).workflow_runs || []).filter((x: any) => x.path === ".github/workflows/ci.yml")
+      .sort((a: any, b: any) => String(b.created_at).localeCompare(String(a.created_at)));
+    if (!runs.length) return "none";
+    if (runs[0].status !== "completed") return "pending";
+    return runs[0].conclusion === "success" ? "ok" : "fail";
+  } catch { return "unknown"; }
 }
 
 async function git(exec: Exec, root: string, args: string[], timeoutMs = 30_000) {
@@ -50,16 +68,21 @@ export async function checkUpdate(exec: Exec, root: string, fetchFn: typeof fetc
   let ci: Ci = "unknown", ciUrl = "";
   if (github && behind) {
     ciUrl = "https://github.com/" + github + "/commit/" + latest;
-    try {
-      const r = await fetchFn("https://api.github.com/repos/" + github + "/commits/" + latest + "/check-runs?per_page=100", { headers: { accept: "application/vnd.github+json", "user-agent": "herdr-pocket" } });
-      if (r.ok) ci = ciState(((await r.json()) as any).check_runs || []);
-    } catch {}
+    ci = await ciOf(fetchFn, github, latest);
   }
   return { branch, current, latest, behind, ahead, dirty, commits, ci, ciUrl, github, checkedAt: now };
 }
 
 // Warum ein Update gerade nicht geht (null = geht)
 export function blocker(u: UpdateInfo): string | null {
+  if (u.channel === "release") {
+    if (!u.release) return "Noch kein Release veröffentlicht";
+    if (u.newer) return "Dieser Stand ist neuer als der letzte Release (" + u.release.tag + ")";
+    if (!u.behind) return "Schon auf dem neuesten Stand";
+    if (u.ci === "pending") return "Das Image für diesen Release fehlt noch, das Update geht erst, wenn es gebaut ist";
+    if (u.dirty) return "Im App-Ordner gibt es lokale Änderungen, erst committen oder verwerfen";
+    return null;
+  }
   if (!u.behind) return "Schon auf dem neuesten Stand";
   if (u.dirty) return "Im App-Ordner gibt es lokale Änderungen, erst committen oder verwerfen";
   if (u.ahead) return "Der App-Ordner hat eigene Commits, die nicht auf GitHub sind";

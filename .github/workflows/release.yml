@@ -1,0 +1,75 @@
+# Release auf Knopfdruck (Actions, "Release", "Run workflow") oder per: gh workflow run release.yml -f stufe=minor
+# Nimmt den aktuellen Stand von main, aber nur, wenn der Workflow CI dafür grün ist und das Image sha-<commit> in GHCR
+# liegt. Dann: Tag vX.Y.Z, GitHub Release mit automatisch erzeugten Notizen (PR-Titel seit dem letzten Release),
+# Image-Tags vX.Y.Z und latest auf dasselbe Image. Die App bietet im Kanal Releases nur solche Releases an.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      stufe:
+        description: "Versionsstufe"
+        type: choice
+        options: [minor, patch, major]
+        default: minor
+
+permissions:
+  contents: write
+  packages: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      STUFE: ${{ inputs.stufe }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Stand prüfen
+        id: pruefen
+        run: |
+          SHA=$(git rev-parse HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          # Nur der Workflow CI (push) zählt, nicht dieser Lauf und nicht der Image-Bau
+          CI=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=$SHA&event=push&per_page=50" \
+            --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")] | sort_by(.created_at) | last | (.status // "none") + " " + (.conclusion // "")')
+          echo "CI für $SHA: $CI"
+          [ "$CI" = "completed success" ] || { echo "::error::CI für $SHA ist nicht grün ($CI). Erst warten, bis die Tests durch sind."; exit 1; }
+          IMG=$(echo "$IMAGE" | tr 'A-Z' 'a-z'); echo "img=$IMG" >> "$GITHUB_OUTPUT"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx imagetools inspect "$IMG:sha-$SHA" >/dev/null || { echo "::error::Image $IMG:sha-$SHA fehlt noch. Erst warten, bis der Workflow Image durch ist."; exit 1; }
+          OLD=$(git tag --points-at "$SHA" -l 'v*' | head -1)
+          [ -z "$OLD" ] || { echo "::error::Dieser Stand ist schon veröffentlicht als $OLD."; exit 1; }
+          VER=$(bun scripts/release-version.ts "$STUFE")
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Neue Version: $VER"
+      - name: Tag und Release
+        env:
+          SHA: ${{ steps.pruefen.outputs.sha }}
+          VER: ${{ steps.pruefen.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$VER" -m "$VER" "$SHA"
+          git push origin "$VER"
+          gh release create "$VER" --verify-tag --title "$VER" --generate-notes
+      - name: Image-Tags
+        env:
+          SHA: ${{ steps.pruefen.outputs.sha }}
+          VER: ${{ steps.pruefen.outputs.version }}
+          IMG: ${{ steps.pruefen.outputs.img }}
+        run: docker buildx imagetools create -t "$IMG:$VER" -t "$IMG:latest" "$IMG:sha-$SHA"
