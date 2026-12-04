@@ -71,7 +71,7 @@ import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { checkReleaseImage, checkReleaseGit, channelFor } from "./release.ts";
-import { appState, canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, readMarker, worktreeLock, GUARD_MISSING, PR_CHANGED, type AppState } from "./prtest.ts";
+import { appState, checkPrUpdate, canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, readMarker, worktreeLock, GUARD_MISSING, PR_CHANGED, type AppState } from "./prtest.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
 import { BrowserPower, PowerError } from "./browserpower.ts";
@@ -154,13 +154,21 @@ async function diagnostics(ua: string): Promise<string> {
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
 let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, updateFailed = "";
 let appSt: AppState | null = null;   // Zustand des App-Ordners aus der letzten Prüfung (nur ohne Docker)
-const updateView = () => ({ ...(update || {}), state: appSt?.kind ?? "production", lock: appSt?.lock ?? null, pr: appSt?.marker ? { number: appSt.marker.number, title: appSt.marker.title } : null, error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
+const updateView = () => ({ ...(update || {}), state: appSt?.kind ?? "production", lock: appSt?.lock ?? null, pr: appSt?.marker ? { number: appSt.marker.number, title: appSt.marker.title, state: update?.pr?.number === appSt.marker.number ? update.pr.state : undefined } : null, error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
 // Updates kommen nur aus Releases (server/release.ts). Ohne Docker zuerst der Zustand des App-Ordners: nur auf main
 // gibt es Updates, auf einem fremden Zweig oder im PR-Test wird nicht geholt.
 async function checkNow(): Promise<UpdateInfo> {
   let github = true;
   if (!DOCKER) {
     appSt = await appState(exec, APP_ROOT, STATE_DIR);
+    if (appSt.kind === "prtest" && appSt.marker && !appSt.lock) {
+      // Im PR-Test: Update heißt neuer Stand des PR; geschlossen oder gemergt ist kein Fehler
+      const m = appSt.marker;
+      const r = await checkPrUpdate(exec, APP_ROOT, POCKET_REPO, m);
+      const dirty = !!(await exec(["git", "-C", APP_ROOT, "status", "--porcelain", "--untracked-files=no"], { timeoutMs: 10_000 })).out.trim();
+      return { branch: appSt.branch, current: appSt.head, latest: r.latest, behind: r.behind, ahead: 0, dirty, commits: [], ci: r.ci, ciUrl: "", github: POCKET_REPO, checkedAt: Date.now(),
+        channel: "release", release: null, version: null, newer: false, lock: null, pr: { number: m.number, title: m.title, state: r.prState } };
+    }
     if (appSt.kind !== "production") {
       const where = appSt.branch && appSt.branch !== "HEAD" ? appSt.branch : appSt.head.slice(0, 7);
       return { branch: appSt.branch, current: appSt.head, latest: appSt.head, behind: 0, ahead: 0, dirty: false, commits: [], ci: "ok", ciUrl: "", github: null, checkedAt: Date.now(),
@@ -173,6 +181,33 @@ async function checkNow(): Promise<UpdateInfo> {
     ? (DOCKER === "image" ? await checkReleaseImage(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkReleaseGit(exec, APP_ROOT))
     : (DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT));
   return { ...u, channel, lock: appSt?.lock ?? null, ...(note ? { note } : {}) };
+}
+// Wechsel auf den Kopf eines PRs (Endpunkt /api/prtest/switch und Update im PR-Test): frische Berechtigung, Wächter,
+// Sperre, CI grün, dann switchPr mit dem geprüften Stand
+async function prSwitch(number: number, sha: string): Promise<Response> {
+  if (!Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(sha)) return fail(400, "PR-Nummer oder Stand fehlt");
+  if (!(await prAllowed(true))) return fail(403, "Keine Berechtigung, PRs zu testen");
+  const unit = unitOf();
+  if (!unit || !guardReady(homedir(), unit)) return fail(409, GUARD_MISSING);
+  const lock = await worktreeLock(exec, APP_ROOT);
+  if (lock) return fail(409, lock);
+  updateBusy = true; broadcast({ type: "update", data: updateView() });
+  try {
+    const pr = (await listPrs(exec, APP_ROOT, POCKET_REPO)).find(x => x.number === number);
+    if (!pr) throw new UpdateError(409, "Diesen PR gibt es nicht mehr oder er ist geschlossen");
+    if (pr.sha !== sha) throw new UpdateError(409, PR_CHANGED);
+    if (pr.tooOld) throw new UpdateError(409, "Dieser PR ist zu alt zum Testen, erst auf main rebasen");
+    if (pr.ci !== "ok") throw new UpdateError(409, "Die Tests auf GitHub sind für diesen PR nicht grün");
+    const m = await switchPr(exec, { root: APP_ROOT, stateDir: STATE_DIR, repo: POCKET_REPO, bun: process.execPath, unit, number, expectSha: sha, title: pr.title });
+    activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Testversion gestartet", d: "PR #" + m.number + " " + m.title });
+    // Antwort noch rausschicken, dann beenden: systemd startet mit dem PR-Stand (Restart=on-failure)
+    setTimeout(() => process.exit(75), 800);
+    return json({ ok: true, marker: m, restarting: true });
+  } catch (e: any) {
+    updateBusy = false; broadcast({ type: "update", data: updateView() });
+    if (e instanceof UpdateError) return fail(e.status, e.message);
+    throw e;
+  }
 }
 async function runUpdateCheck() {
   try { update = await checkNow(); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
@@ -1055,6 +1090,18 @@ async function route(req: Request, url: URL): Promise<Response> {
   if (req.method === "POST" && p === "/api/update/apply") {
     if (updateBusy) return fail(409, "Update läuft schon");
     if (DOCKER === "dev") return fail(409, "Entwicklungsmodus, Update über git im Quellordner");
+    if (!DOCKER) {
+      // Im PR-Test heißt Update: auf den neuen Stand desselben PRs, mit denselben Prüfungen wie beim Wechsel
+      const st = await appState(exec, APP_ROOT, STATE_DIR);
+      if (st.kind === "prtest" && st.marker) {
+        try {
+          const u = await checkNow();
+          const why = blocker(u);
+          if (why) return fail(409, why);
+          return await prSwitch(st.marker.number, u.latest);
+        } catch (e: any) { if (e instanceof UpdateError) return fail(e.status, e.message); throw e; }
+      }
+    }
     updateBusy = true; broadcast({ type: "update", data: updateView() });
     if (DOCKER === "image") {
       try {
@@ -1098,30 +1145,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     if (req.method === "POST" && p === "/api/prtest/switch") {
       if (updateBusy) return fail(409, "Update läuft schon");
       const b = await body();
-      const number = Number(b.number), sha = String(b.sha || "");
-      if (!Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(sha)) return fail(400, "PR-Nummer oder Stand fehlt");
-      if (!(await prAllowed(true))) return fail(403, "Keine Berechtigung, PRs zu testen");
-      const unit = unitOf();
-      if (!unit || !guardReady(homedir(), unit)) return fail(409, GUARD_MISSING);
-      const lock = await worktreeLock(exec, APP_ROOT);
-      if (lock) return fail(409, lock);
-      updateBusy = true; broadcast({ type: "update", data: updateView() });
-      try {
-        const pr = (await listPrs(exec, APP_ROOT, POCKET_REPO)).find(x => x.number === number);
-        if (!pr) throw new UpdateError(409, "Diesen PR gibt es nicht mehr oder er ist geschlossen");
-        if (pr.sha !== sha) throw new UpdateError(409, PR_CHANGED);
-        if (pr.tooOld) throw new UpdateError(409, "Dieser PR ist zu alt zum Testen, erst auf main rebasen");
-        if (pr.ci !== "ok") throw new UpdateError(409, "Die Tests auf GitHub sind für diesen PR nicht grün");
-        const m = await switchPr(exec, { root: APP_ROOT, stateDir: STATE_DIR, repo: POCKET_REPO, bun: process.execPath, unit, number, expectSha: sha, title: pr.title });
-        activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Testversion gestartet", d: "PR #" + m.number + " " + m.title });
-        // Antwort noch rausschicken, dann beenden: systemd startet mit dem PR-Stand (Restart=on-failure)
-        setTimeout(() => process.exit(75), 800);
-        return json({ ok: true, marker: m, restarting: true });
-      } catch (e: any) {
-        updateBusy = false; broadcast({ type: "update", data: updateView() });
-        if (e instanceof UpdateError) return fail(e.status, e.message);
-        throw e;
-      }
+      return prSwitch(Number(b.number), String(b.sha || ""));
     }
     if (req.method === "POST" && p === "/api/prtest/leave") {
       if (updateBusy) return fail(409, "Update läuft schon");

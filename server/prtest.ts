@@ -82,6 +82,26 @@ export function rollupCi(checks: unknown): PrItem["ci"] {
   return s.includes("ok") ? "ok" : "none";
 }
 
+// Update-Prüfung im PR-Test (Spec Abschnitt 9): neue Commits auf dem PR, CI des neuen Kopfes, Zustand des PR.
+// Geschlossen oder gemergt ist kein Fehler: behind 0, der Zustand steht in prState, automatisch geschieht nichts.
+export async function checkPrUpdate(exec: Exec, root: string, repo: string, m: PrMarker): Promise<{ latest: string; behind: number; ci: PrItem["ci"]; prState: "open" | "closed" | "merged" }> {
+  const r = await safe(exec)(["gh", "pr", "view", String(m.number), "--repo", repo, "--json", "state,headRefOid,statusCheckRollup"], { timeoutMs: 30_000 });
+  if (r.code !== 0) throw new UpdateError(502, "gh pr view ging nicht: " + (r.err || r.out).trim().slice(0, 300));
+  let o: any;
+  try { o = JSON.parse(r.out); } catch { o = null; }
+  if (!o || typeof o !== "object") throw new UpdateError(502, "gh pr view lieferte keine Antwort");
+  const st = String(o.state || "").toUpperCase();
+  const prState = st === "MERGED" ? "merged" : st === "CLOSED" ? "closed" : "open";
+  const ci = rollupCi(o.statusCheckRollup);
+  if (prState !== "open") return { latest: m.sha, behind: 0, ci, prState };
+  await git(exec, root, ["fetch", "--quiet", "origin", "pull/" + m.number + "/head"], 120_000);
+  const latest = await git(exec, root, ["rev-parse", "FETCH_HEAD"]);
+  if (latest === m.sha) return { latest, behind: 0, ci, prState };
+  // Neue Commits zählen; nach einem Force-Push (alter Stand kein Vorfahr) zählt der neue Kopf als ein Update
+  const c = await safe(exec)(["git", "-C", root, "rev-list", "--count", m.sha + ".." + latest], { timeoutMs: 10_000 });
+  return { latest, behind: Math.max(1, c.code === 0 ? Number(c.out.trim()) || 0 : 0), ci, prState };
+}
+
 // Hat der PR-Stand den Wächter? Sonst kann er sich nicht gesund melden ("zu alt zum Testen", Spec Abschnitt 6)
 async function hasGuard(exec: Exec, root: string, n: number, sha: string): Promise<boolean> {
   const has = async () => (await safe(exec)(["git", "-C", root, "cat-file", "-e", sha + ":" + GUARD_FILE], { timeoutMs: 10_000 })).code === 0;

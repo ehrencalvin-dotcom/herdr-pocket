@@ -80,7 +80,7 @@ async function setupPr() {
     await sh(dev, "git", "checkout", "-q", "--detach", from === "main" ? "origin/main" : from);
     writeFileSync(join(dev, file), body);
     await sh(dev, "git", "add", "."); await sh(dev, "git", "commit", "-qm", ref);
-    await sh(dev, "git", "push", "-q", "origin", "HEAD:" + ref);
+    await sh(dev, "git", "push", "-q", "origin", "+HEAD:" + ref);
     return sh(dev, "git", "rev-parse", "HEAD");
   };
   const pr7 = await commitTo("refs/pull/7/head", "a.txt", "pr7\n");
@@ -349,4 +349,47 @@ test("takeRollback: einmal lesen, dann weg", async () => {
   writeFileSync(join(state, "pr-rollback.json"), "kaputt");
   expect(takeRollback(state)).toBeNull();
   expect(existsSync(join(state, "pr-rollback.json"))).toBe(false);
+});
+
+// ---------- Task 5: Update auf neuen PR-Stand, geschlossene PRs ----------
+import { checkPrUpdate } from "../server/prtest.ts";
+import { blocker } from "../server/update.ts";
+
+const view = (state: string, sha: string, rollup: any[] = [{ name: "ci", conclusion: "SUCCESS" }]) => ({ "pr view 7": { out: JSON.stringify({ state, headRefOid: sha, statusCheckRollup: rollup }) } });
+
+test("checkPrUpdate: neue Commits auf dem PR werden angeboten", async () => {
+  const x = await setupPr();
+  await switchPr(exec, opts(x));
+  const m = readMarker(x.state)!;
+  const same = await checkPrUpdate(ghExec(view("OPEN", x.pr7)), x.app, "o/r", m);
+  expect(same).toEqual({ latest: x.pr7, behind: 0, ci: "ok", prState: "open" });
+  const neu = await x.commitTo("refs/pull/7/head", "a.txt", "pr7 neu\n", x.pr7);
+  const r = await checkPrUpdate(ghExec(view("OPEN", neu, [{ name: "ci", status: "IN_PROGRESS" }])), x.app, "o/r", m);
+  expect(r).toEqual({ latest: neu, behind: 1, ci: "pending", prState: "open" });
+  expect(blocker({ ...({} as any), pr: { number: 7, title: "", state: "open" }, behind: 1, ci: "pending", dirty: false })).toContain("nicht grün");
+  expect(blocker({ ...({} as any), pr: { number: 7, title: "", state: "open" }, behind: 1, ci: "ok", dirty: false })).toBeNull();
+  // Update wechselt auf den neuen Kopf und behält prodSha und Sicherung
+  const m2 = await switchPr(exec, opts(x, { expectSha: neu }));
+  expect(m2).toMatchObject({ sha: neu, prodSha: x.prod, backup: m.backup });
+});
+
+test("checkPrUpdate: Force-Push zählt als ein Update", async () => {
+  const x = await setupPr();
+  await switchPr(exec, opts(x));
+  const m = readMarker(x.state)!;
+  const neu = await x.commitTo("refs/pull/7/head", "a.txt", "anders\n");   // zweigt von main ab, alter Kopf kein Vorfahr
+  expect((await checkPrUpdate(ghExec(view("OPEN", neu)), x.app, "o/r", m)).behind).toBe(1);
+});
+
+test("checkPrUpdate: geschlossener und gemergter PR", async () => {
+  const x = await setupPr();
+  await switchPr(exec, opts(x));
+  const m = readMarker(x.state)!;
+  const neu = await x.commitTo("refs/pull/7/head", "a.txt", "nach dem Schließen\n", x.pr7);
+  for (const [st, want] of [["CLOSED", "closed"], ["MERGED", "merged"]] as const) {
+    const r = await checkPrUpdate(ghExec(view(st, neu)), x.app, "o/r", m);
+    expect(r).toMatchObject({ behind: 0, latest: m.sha, prState: want });
+    expect(blocker({ ...({} as any), pr: { number: 7, title: "", state: want }, behind: 0 })).toContain(want === "merged" ? "gemergt" : "geschlossen");
+  }
+  await expect(checkPrUpdate(ghExec({ "pr view 7": { code: 1, out: "" } }), x.app, "o/r", m)).rejects.toThrow("gh pr view");
 });
