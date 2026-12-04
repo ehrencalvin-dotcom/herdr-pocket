@@ -45,6 +45,7 @@ import { STATE_DIR, ensureDir, readJson, writeJson, DEFAULT_SETTINGS, type Setti
 import { call } from "./herdr.ts";
 import { browserHealth, subPath, proxyHttp, isUpgrade, protocolsOf, targetUrl, openBridge, type Bridge } from "./browser.ts";
 import { PushHub, setupVapid, shouldNotify, pushPayload } from "./push.ts";
+import { addWorktree, WorktreeError } from "./worktree.ts";
 import { gitInfo, fileDiff, push as gitPush, commit as gitCommit, discard as gitDiscard, GitError, type Exec } from "./git.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
@@ -1184,8 +1185,11 @@ async function route(req: Request, url: URL): Promise<Response> {
       if (b.newSpace === true) b.newSpace = name;
     }
     if (!/^[^/\\]+$/.test(name) || name.startsWith(".")) return fail(400, "Projekt ungültig");
-    const cwd = join(PROJECTS_ROOT, name);
+    let cwd = join(PROJECTS_ROOT, name);
     try { if (!statSync(cwd).isDirectory()) throw 0; } catch { return fail(404, "Projektordner fehlt"); }
+    // Eigener Worktree: neuer Ordner <projekt>-<branch> neben dem Projekt, der Agent startet dort
+    let worktree: string | undefined;
+    if (typeof b.worktree === "string" && b.worktree.trim()) { const w = await addWorktree(exec, cwd, PROJECTS_ROOT, b.worktree); cwd = w.dir; worktree = w.name; }
     const agent = b.agent ? String(b.agent) : "claude";
     // Modell und Effort gelten für den gewählten Agent und werden gegen seinen Katalog geprüft (Actions.startAgent).
     // Ältere Oberflächen schicken immer Claudes Modell mit und Codex in eigenen Feldern: das hier abfangen.
@@ -1195,7 +1199,7 @@ async function route(req: Request, url: URL): Promise<Response> {
       else if (model && CLAUDE_MODELS.some(x => x.id === model) && !catalogOf(modelCatalogs(), agent)?.models.some(x => x.id === model)) { model = undefined; effort = undefined; }
     }
     const pane = await actions.startAgent({ ws: b.ws || undefined, newSpace: b.newSpace || undefined, cwd, mode: b.mode, model, effort, prompt: b.prompt, shell: !!b.shell, agent });
-    return json({ pane });
+    return json({ pane, worktree });
   }
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git$/))) {
@@ -1452,7 +1456,7 @@ export const server = Bun.serve({
     try {
       return await route(req, url);
     } catch (e: any) {
-      if (e instanceof ActionError || e instanceof GitError) return fail(e.status, e.message);
+      if (e instanceof ActionError || e instanceof GitError || e instanceof WorktreeError) return fail(e.status, e.message);
       console.error(e);
       return fail(500, "Interner Fehler");
     }
