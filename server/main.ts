@@ -71,6 +71,7 @@ import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { checkReleaseImage, checkReleaseGit, channelFor } from "./release.ts";
+import { appState, type AppState } from "./prtest.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
 import { BrowserPower, PowerError } from "./browserpower.ts";
@@ -152,19 +153,26 @@ async function diagnostics(ua: string): Promise<string> {
 }
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
 let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, updateFailed = "";
-const updateView = () => ({ ...(update || {}), error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
-// Kanal "release" (Standard): nur veröffentlichte Releases; "dev": jeder grüne Stand von main (server/release.ts)
+let appSt: AppState | null = null;   // Zustand des App-Ordners aus der letzten Prüfung (nur ohne Docker)
+const updateView = () => ({ ...(update || {}), state: appSt?.kind ?? "production", lock: appSt?.lock ?? null, pr: appSt?.marker ? { number: appSt.marker.number, title: appSt.marker.title } : null, error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
+// Updates kommen nur aus Releases (server/release.ts). Ohne Docker zuerst der Zustand des App-Ordners: nur auf main
+// gibt es Updates, auf einem fremden Zweig oder im PR-Test wird nicht geholt.
 async function checkNow(): Promise<UpdateInfo> {
-  let branch: string | null = null, github = true;
+  let github = true;
   if (!DOCKER) {
-    const r = await exec(["git", "-C", APP_ROOT, "rev-parse", "--abbrev-ref", "HEAD"], { timeoutMs: 10_000 }); branch = r.code === 0 ? r.out.trim() : null;
+    appSt = await appState(exec, APP_ROOT, STATE_DIR);
+    if (appSt.kind !== "production") {
+      const where = appSt.branch && appSt.branch !== "HEAD" ? appSt.branch : appSt.head.slice(0, 7);
+      return { branch: appSt.branch, current: appSt.head, latest: appSt.head, behind: 0, ahead: 0, dirty: false, commits: [], ci: "ok", ciUrl: "", github: null, checkedAt: Date.now(),
+        channel: "release", release: null, version: null, newer: false, lock: appSt.lock, note: "Der App-Ordner steht auf " + where + ", Updates gibt es nur auf main" };
+    }
     const o = await exec(["git", "-C", APP_ROOT, "remote", "get-url", "origin"], { timeoutMs: 10_000 }); github = o.code === 0 && !!githubRepo(o.out.trim());
   }
-  const { channel, note } = channelFor(settings.updateChannel, DOCKER, branch, github);
+  const { channel, note } = channelFor(DOCKER, github);
   const u = channel === "release"
     ? (DOCKER === "image" ? await checkReleaseImage(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkReleaseGit(exec, APP_ROOT))
     : (DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT));
-  return { ...u, channel, ...(note ? { note } : {}) };
+  return { ...u, channel, lock: appSt?.lock ?? null, ...(note ? { note } : {}) };
 }
 async function runUpdateCheck() {
   try { update = await checkNow(); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
@@ -1427,12 +1435,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    const prevChannel = settings.updateChannel;
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust,
-      updateChannel: b.updateChannel === "dev" || b.updateChannel === "release" ? b.updateChannel : settings.updateChannel };
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
     setAppLang(lang);
     writeJson("settings.json", settings);
-    if (settings.updateChannel !== prevChannel) runUpdateCheck().catch(() => {});   // Anzeige gleich zum neuen Kanal
     return json(settings);
   }
   for (const h of extraRoutes) { const res = await h(req, url); if (res) return res; }
