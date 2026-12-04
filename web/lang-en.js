@@ -760,6 +760,7 @@ window.I18N_EN = {
 "Nach Status": "By status",
 "Nach dem Bestätigen im Browser geht es hier von selbst weiter.": "After you confirm in the browser, this continues on its own.",
 "Nachricht": "Message",
+"Nachricht nicht zugestellt, der Agent dafür läuft nicht mehr": "Message not delivered, its agent is no longer running",
 "Nachricht von der KI verbessern lassen": "Let the AI improve the message",
 "Nachrichten": "Messages",
 "Nachts nur Freigaben, 22:00 bis 7:00": "Only approvals at night, 22:00 to 7:00",
