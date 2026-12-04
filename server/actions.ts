@@ -119,7 +119,7 @@ export class Actions {
   }
 
   // Startauftrag, der wegen eines blockierenden Terminals nicht raus konnte: main.ts reiht ihn in die Warteschlange
-  onPending: ((pane: string, text: string) => void) | null = null;
+  onPending: ((pane: string, text: string, cwd?: string) => void) | null = null;
 
   // Was im Terminal gerade das Eingabefeld verdeckt, als Hinweis für dich. null = frei
   async blocker(pane: string): Promise<string | null> {
@@ -389,7 +389,7 @@ export class Actions {
         try { await this.sendPrompt(pane, o.prompt); }
         catch (e) {
           // Terminal blockt (z. B. Ordner-Vertrauen): Auftrag geht raus, sobald der Agent frei ist
-          if (e instanceof ActionError && e.status === 409 && this.onPending) this.onPending(pane, o.prompt);
+          if (e instanceof ActionError && e.status === 409 && this.onPending) this.onPending(pane, o.prompt, o.cwd);
           else throw e;
         }
       }

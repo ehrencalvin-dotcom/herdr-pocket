@@ -4,13 +4,13 @@ import { writeAtomic } from "./atomic.ts";
 import type { Status } from "./model.ts";
 
 // at: frühester Zeitpunkt (ms), z. B. wenn das Limit zurückgesetzt wird
-// cwd: Ordner des Agents beim Einreihen; geht nur an einen Agent im selben Ordner (Pane-IDs werden neu vergeben)
+// cwd: fester Ordner (home) des Agents beim Einreihen; geht nur an einen Agent mit demselben (Pane-IDs werden neu vergeben)
 export type QueueEntry = { id: string; text: string; at?: number; cwd?: string };
 
-// Derselbe Agent: gleicher Ordner oder einer liegt im anderen (gerade läuft ein Befehl in einem Unterordner)
+// Derselbe Agent: derselbe feste Ordner der Pane (home), nur ein abschließender Schrägstrich zählt nicht
 function sameDir(a: string, b: string): boolean {
-  const x = a.replace(/\/+$/, ""), y = b.replace(/\/+$/, "");
-  return x === y || x.startsWith(y + "/") || y.startsWith(x + "/");
+  const n = (x: string) => x.length > 1 ? x.replace(/\/+$/, "") : x;
+  return n(a) === n(b);
 }
 
 export class PromptQueue {

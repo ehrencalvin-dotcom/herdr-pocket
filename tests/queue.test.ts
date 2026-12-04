@@ -94,13 +94,13 @@ test("Eintrag mit Ordner geht nur an einen Agent im selben Ordner (Pane-ID neu v
   expect(new PromptQueue(f).list("w1:p3")[0].cwd).toBe("/home/a/src/c");
 });
 
-test("Ordnerbindung: Unterordner (Befehl läuft gerade dort) gilt als derselbe Agent, Namensvetter nicht", () => {
-  const q = new PromptQueue(join(tmpdir(), `q-sub-${Date.now()}.json`));
-  q.push("w1:p2", "a", undefined, "/home/a/src/app");
-  expect(q.stale("w1:p2", "/home/a/src/app/web")).toEqual([]);
-  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/app/web")!.text).toBe("a");
-  q.push("w1:p2", "b", undefined, "/home/a/src/app/web");
-  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/a/src/app")!.text).toBe("b");
-  q.push("w1:p2", "c", undefined, "/home/a/src/app");
-  expect(q.stale("w1:p2", "/home/a/src/app2").map(e => e.text)).toEqual(["c"]);
+test("Ordnerbindung ist streng: Unter- und Oberordner sind andere Agents, auch / und Home", () => {
+  const q = new PromptQueue(join(tmpdir(), `q-strict-${Date.now()}.json`));
+  q.push("w1:p2", "a", undefined, "/home/dennis");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/dennis/src/x")).toBeNull();
+  expect(q.stale("w1:p2", "/home/dennis/src/x").map(e => e.text)).toEqual(["a"]);
+  q.push("w1:p2", "b", undefined, "/");
+  expect(q.stale("w1:p2", "/home").map(e => e.text)).toEqual(["b"]);
+  q.push("w1:p2", "c", undefined, "/home/dennis/src/app/");
+  expect(q.onStatus("w1:p2", "idle", Date.now(), "/home/dennis/src/app")!.text).toBe("c");
 });

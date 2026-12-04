@@ -295,7 +295,7 @@ setInterval(() => { for (const [k, t] of talks) if (Date.now() - t.last > 10 * 6
 // Geteilte Inhalte (Teilen-Menü des Handys): bis zur Wahl des Agents eine Stunde aufgehoben
 const shares = new Map<string, { at: number; title: string; text: string; url: string; files: { path: string; name: string; img: boolean }[] }>();
 // Startauftrag, den ein blockierendes Terminal (z. B. Ordner-Vertrauen) aufhält: geht raus, sobald der Agent frei ist
-actions.onPending = (pane, text) => { queue.push(pane, text, undefined, agentOf(pane)?.cwd); scheduleState(); };
+actions.onPending = (pane, text, cwd) => { queue.push(pane, text, undefined, cwd || homeOf(agentOf(pane))); scheduleState(); };
 const queue = new PromptQueue(join(STATE_DIR, "queue.json"));
 // Agents, an die gerade eine Nachricht aus der Warteschlange geht (Statuswechsel und Wiederholung teilen sich das)
 const delivering = new Set<string>();
@@ -427,7 +427,7 @@ async function stateJson() {
     const tp = a.kind === "claude" && a.sessionId && mtimeOf(a) ? transcriptPath(a.cwd, a.sessionId) : "";
     const welcome = !i && a.kind === "claude" ? await welcomeOf(a.id) : null;
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
-    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), muted: isPinned(mutes, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i, handoff: handoffCommand(a.kind, a.cwd, a.sessionId) };
+    return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), muted: isPinned(mutes, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i, handoff: handoffCommand(a.kind, homeOf(a) || a.cwd, a.sessionId) };
   }));
   return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
@@ -501,7 +501,7 @@ poller.addEventListener("status", (e: any) => {
   try {
     // Läuft schon eine Zustellung (Wiederholung alle 20 s), nicht eine zweite Nachricht hinterher tippen
     dropStale(agent);
-    const next = delivering.has(agent.id) ? null : queue.onStatus(agent.id, to, Date.now(), agent.cwd);
+    const next = delivering.has(agent.id) ? null : queue.onStatus(agent.id, to, Date.now(), homeOf(agent));
     if (next) {
       delivering.add(agent.id);
       actions.sendPrompt(agent.id, next.text).catch(err => {
@@ -515,9 +515,10 @@ poller.addEventListener("status", (e: any) => {
 });
 
 // Nachrichten für einen Agent, dessen Pane inzwischen ein anderer Agent (anderer Ordner) hat: nicht zustellen, melden
-function dropStale(a: { id: string; project: string; cwd: string }) {
-  for (const e of queue.stale(a.id, a.cwd)) {
-    const entry = activity.add({ s: "end", pane: a.id, project: a.project, w: "Nachricht nicht zugestellt, der Agent dafür läuft nicht mehr", d: e.text.slice(0, 200) });
+function homeOf(a: { cwd: string; home?: string } | null | undefined): string | undefined { return a ? a.home || a.cwd : undefined; }
+function dropStale(a: { id: string; project: string; cwd: string; home?: string }) {
+  for (const e of queue.stale(a.id, homeOf(a))) {
+    const entry = activity.add({ s: "end", pane: a.id, project: a.project, w: "Nachricht nicht zugestellt, der Agent dafür läuft nicht mehr", d: e.text.slice(0, 4000) });
     broadcast({ type: "activity", entry });
   }
 }
@@ -527,7 +528,7 @@ setInterval(() => {
   for (const id of queue.due(poller.snapshot.agents)) {
     if (delivering.has(id)) continue;
     const a = agentOf(id); if (a) dropStale(a);
-    const next = a && queue.onStatus(id, a.status, Date.now(), a.cwd);
+    const next = a && queue.onStatus(id, a.status, Date.now(), homeOf(a));
     if (!next) continue;
     delivering.add(id);
     actions.sendPrompt(id, next.text).catch(() => queue.restore(id, next)).finally(() => { delivering.delete(id); scheduleState(); });
@@ -709,9 +710,9 @@ async function route(req: Request, url: URL): Promise<Response> {
     // Später zustellen (fester Zeitpunkt oder nach dem Zurücksetzen des Limits): immer über die Warteschlange
     let at: number | undefined;
     try { at = sendAt(b, usageView(readJson("usage.json", null))); } catch (e: any) { return fail(400, e.message); }
-    if (at) { queue.push(a.id, text, at, a.cwd); scheduleState(); return json({ queued: true, at }); }
+    if (at) { queue.push(a.id, text, at, homeOf(a)); scheduleState(); return json({ queued: true, at }); }
     if (a.status === "working" && !b.now) {
-      queue.push(a.id, text, undefined, a.cwd); scheduleState();
+      queue.push(a.id, text, undefined, homeOf(a)); scheduleState();
       if (b.runline) { markRunSent(a, text); broadcast({ type: "feed", pane: a.id }); }
       return json({ queued: true });
     }
@@ -884,7 +885,7 @@ async function route(req: Request, url: URL): Promise<Response> {
               for (const task of tasksToForward(b.event, e.tasks)) {
                 const cur = agentOf(a.id);
                 try {
-                  if (cur && cur.status === "working") { queue.push(a.id, task, undefined, cur.cwd); scheduleState(); }
+                  if (cur && cur.status === "working") { queue.push(a.id, task, undefined, homeOf(cur)); scheduleState(); }
                   else await actions.sendPrompt(a.id, task);
                   send({ t: "handoff", v: task });
                 } catch (err: any) { send({ t: "error", v: "Auftrag nicht übergeben: " + (err?.message || err) }); }
