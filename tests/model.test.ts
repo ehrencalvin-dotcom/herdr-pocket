@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { buildSnapshot } from "../server/model.ts";
+import { buildSnapshot, homeOf } from "../server/model.ts";
 import { Poller } from "../server/poller.ts";
 import { HerdrError } from "../server/herdr.ts";
 import panes from "./fixtures/pane-list.json";
@@ -99,4 +99,10 @@ test("Statusereignis sieht schon den neuen Stand (Zähler wartender Agents stimm
   st = ["blocked", "blocked"];
   await p.tick();
   expect(seen).toEqual([2, 2]);
+});
+
+test("homeOf: Git und Warteschlange arbeiten im festen Ordner, nicht dort, wo gerade ein Befehl läuft", () => {
+  expect(homeOf({ cwd: "/tmp/build", home: "/home/a/src/app" })).toBe("/home/a/src/app");
+  expect(homeOf({ cwd: "/home/a/src/app" })).toBe("/home/a/src/app");
+  expect(homeOf(null)).toBeUndefined();
 });

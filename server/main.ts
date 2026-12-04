@@ -58,7 +58,7 @@ import { isLongRequest, IDLE_TIMEOUT } from "./longreq.ts";
 import { CostIndex } from "./costs.ts";
 import { readTail } from "./transcript.ts";
 import type { Agent, Status } from "./model.ts";
-import { lookForQuestion } from "./model.ts";
+import { lookForQuestion, homeOf } from "./model.ts";
 import { checkUpdate, applyUpdate, blocker, UpdateError, type UpdateInfo } from "./update.ts";
 import { redact, prepare, submit, ghReady, newIssueUrl, ReportError, kindOf } from "./bugreport.ts";
 import { hostname, userInfo } from "os";
@@ -515,7 +515,6 @@ poller.addEventListener("status", (e: any) => {
 });
 
 // Nachrichten für einen Agent, dessen Pane inzwischen ein anderer Agent (anderer Ordner) hat: nicht zustellen, melden
-function homeOf(a: { cwd: string; home?: string } | null | undefined): string | undefined { return a ? a.home || a.cwd : undefined; }
 function dropStale(a: { id: string; project: string; cwd: string; home?: string }) {
   for (const e of queue.stale(a.id, homeOf(a))) {
     const entry = activity.add({ s: "end", pane: a.id, project: a.project, w: "Nachricht nicht zugestellt, der Agent dafür läuft nicht mehr", d: e.text.slice(0, 4000) });
@@ -1204,6 +1203,7 @@ async function route(req: Request, url: URL): Promise<Response> {
   }
   if (req.method === "POST" && p === "/api/agents") {
     const b = await body();
+    if (!b.shell && !(FEATURES.kinds || []).includes(b.agent ? String(b.agent) : "claude")) return fail(400, "Dieser Agent ist nicht eingerichtet");
     let name = String(b.project || "");
     if (b.newProject) {
       try { name = createProject(PROJECTS_ROOT, String(b.newProject)); }
@@ -1233,22 +1233,22 @@ async function route(req: Request, url: URL): Promise<Response> {
   // Git-Stand des Agent-Ordners, Diff einer Datei, Push
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    return json(await gitInfo(exec, a.cwd, FEATURES.gh && url.searchParams.get("pr") !== "0"));
+    return json(await gitInfo(exec, homeOf(a)!, FEATURES.gh && url.searchParams.get("pr") !== "0"));
   }
   if (req.method === "GET" && (r = m(/^\/api\/agents\/([^/]+)\/git\/diff$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    return json(await fileDiff(exec, a.cwd, url.searchParams.get("path") || ""));
+    return json(await fileDiff(exec, homeOf(a)!, url.searchParams.get("path") || ""));
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/git\/push$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
-    const out = await gitPush(exec, a.cwd);
+    const out = await gitPush(exec, homeOf(a)!);
     activity.add({ s: "push", pane: a.id, project: a.project, w: LABEL.push, d: out.split("\n")[0] || a.title });
     return json({ ok: true, out });
   }
   if (req.method === "POST" && (r = m(/^\/api\/agents\/([^/]+)\/git\/discard$/))) {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await body();
-    await gitDiscard(exec, a.cwd, String(b.path || ""));
+    await gitDiscard(exec, homeOf(a)!, String(b.path || ""));
     activity.add({ s: "commit", pane: a.id, project: a.project, w: LABEL.discard, d: String(b.path || "").slice(0, 200) });
     return json({ ok: true });
   }
@@ -1256,7 +1256,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const a = agentOf(r[1]); if (!a) return fail(404, "Agent nicht gefunden");
     const b = await req.json().catch(() => ({}));
     const paths = Array.isArray(b.paths) ? b.paths.filter((x: unknown) => typeof x === "string").slice(0, 500) : undefined;
-    const subject = await gitCommit(exec, a.cwd, String(b.message || ""), paths);
+    const subject = await gitCommit(exec, homeOf(a)!, String(b.message || ""), paths);
     activity.add({ s: "commit", pane: a.id, project: a.project, w: LABEL.commit, d: subject.slice(0, 200) });
     return json({ ok: true, subject });
   }

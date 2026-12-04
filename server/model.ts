@@ -14,6 +14,9 @@ export const EMPTY: Snapshot = { ok: false, error: "noch keine Daten", agents: [
 const STATUSES = new Set(["blocked", "working", "done", "idle"]);
 const toStatus = (s: string): Status => (STATUSES.has(s) ? (s as Status) : "idle");
 
+// Fester Ordner eines Agents (Git, Warteschlange, Übergabe); ältere Stände ohne home: der aktuelle
+export function homeOf(a: { cwd: string; home?: string } | null | undefined): string | undefined { return a ? a.home || a.cwd : undefined; }
+
 export function buildSnapshot(panes: any[], workspaces: any[], prev?: Snapshot, now = Date.now()): Snapshot {
   const prevById = new Map((prev?.agents || []).map(a => [a.id, a]));
   const agents: Agent[] = [];
