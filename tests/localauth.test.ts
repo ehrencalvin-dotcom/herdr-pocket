@@ -150,3 +150,17 @@ test("Passwort ändern beendet alle anderen Sitzungen, die eigene bleibt", async
   expect(a.check(req(t1))).toBe(true);
   expect(a.check(req(t2))).toBe(false);
 });
+
+test("Gegen Durchprobieren mit wechselnden Adressen: höchstens 60 Fehlversuche in 15 Minuten insgesamt", async () => {
+  const { a, tick } = make();
+  await a.setPassword("ein langes passwort");
+  for (let i = 0; i < 60; i++) { await a.login("falsch", undefined, undefined, "", "10.0.0." + i).catch(() => {}); tick(1000); }
+  await expect(a.login("ein langes passwort", undefined, undefined, "", "10.9.9.9")).rejects.toThrow("Zu viele Fehlversuche");
+}, 60_000);
+
+test("Je Adresse genügen 10 Fehlversuche für die Sperre", async () => {
+  const { a, tick } = make();
+  await a.setPassword("ein langes passwort");
+  for (let i = 0; i < 10; i++) { await a.login("falsch", undefined, undefined, "", "6.6.6.7").catch(() => {}); tick(1000); }
+  await expect(a.login("ein langes passwort", undefined, undefined, "", "6.6.6.7")).rejects.toThrow("Zu viele Fehlversuche");
+});

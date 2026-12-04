@@ -115,7 +115,7 @@ export class LocalAuth {
   private tickets = new Map<string, number>();
 
   constructor(private dir: string, private origin: string, private now = () => Date.now()) {
-    this.fails = new LoginThrottle({ perIp: 20, global: 500, windowMs: 15 * 60_000, now: this.now });
+    this.fails = new LoginThrottle({ perIp: 10, global: 60, windowMs: 15 * 60_000, now: this.now });
   }
   get rpId() { try { return new URL(this.origin).hostname; } catch { return "localhost"; } }
   get secure() { return this.origin.startsWith("https:"); }

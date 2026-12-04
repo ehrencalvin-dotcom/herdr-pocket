@@ -73,3 +73,12 @@ test("LoginThrottle: globale Obergrenze gegen verteilte Versuche, Speicher bleib
   for (let i = 0; i < 1000; i++) u.fail("10.0." + (i >> 8) + "." + (i & 255));
   expect(u.size()).toBeLessThanOrEqual(50);
 });
+
+test("behindTunnel: cf-connecting-ip zählt nur mit eigenem Tunnel-Container und vom Loopback", () => {
+  const { behindTunnel } = require("../server/security.ts");
+  expect(behindTunnel("127.0.0.1", "1")).toBe(true);
+  expect(behindTunnel("::ffff:127.0.0.1", "1")).toBe(true);
+  expect(behindTunnel("127.0.0.1", undefined)).toBe(false);
+  expect(behindTunnel("192.168.30.12", "1")).toBe(false);
+  expect(behindTunnel(undefined, "1")).toBe(false);
+});

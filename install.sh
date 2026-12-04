@@ -565,6 +565,7 @@ DOCKER_AGENTS=${POCKET_DOCKER:-$(case "$(envval COMPOSE_FILE)" in *compose.docke
 # absolute Pfade: Compose löst COMPOSE_FILE sonst relativ zum aktuellen Ordner auf
 files="$D/compose.yaml"; [ -n "$SRCDIR" ] && files="$files:$D/compose.dev.yaml"; [ "$DOCKER_AGENTS" = 1 ] && files="$files:$D/compose.docker.yaml"
 profiles=""; on BROWSER && profiles="browser"; [ "$CF_ON" = j ] && profiles="${profiles:+$profiles,}cloudflare"
+[ "$CF_ON" = j ] && APP_ENV+=("HERDR_APP_TRUST_CF_IP=1")   # eigener Tunnel-Container: Adresse des Aufrufers aus cf-connecting-ip (Login-Bremse je Adresse)
 
 if [ "${POCKET_PULL:-1}" = 1 ]; then
   docker pull -q "$IMAGE:$TAG" >/dev/null 2>&1 && ok "Image geladen ($IMAGE:$TAG)" || warn "Laden von $IMAGE:$TAG ging nicht, nutze das vorhandene"

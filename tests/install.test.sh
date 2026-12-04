@@ -229,7 +229,12 @@ echo "ORIGIN=https://herdr.example.com" >> "$S/install.conf"; echo "HOST=127.0.0
 FAKE_CF=1 inst --yes; c=$?
 check "cloudflared als Systemdienst und Token: Abbruch" test $c != 0
 check "cloudflared: Hinweis" out "cloudflared service uninstall"
+inst --yes; c=$?
+check "eigener Tunnel-Container: Lauf endet mit 0" test $c = 0
+check "eigener Tunnel-Container: App glaubt cf-connecting-ip" grep -qx 'HERDR_APP_TRUST_CF_IP=1' "$D/app.env"
 rm -f "$D/cloudflared.token"; write_conf
+inst --yes
+check "ohne eigenen Tunnel: App glaubt cf-connecting-ip nicht" not grep -q 'HERDR_APP_TRUST_CF_IP' "$D/app.env"
 
 # Ungültige Werte mit --yes: klarer Abbruch statt einer App, die in Schleife neu startet
 sed -i 's/^ACCESS=.*/ACCESS=vpn/' "$S/install.conf"; echo "HOST=::1" >> "$S/install.conf"; echo "ORIGIN=herdr.example.com" >> "$S/install.conf"

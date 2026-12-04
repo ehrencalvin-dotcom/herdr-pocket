@@ -103,3 +103,9 @@ export function clientIp(req: Request, socketIp: string | undefined, behindCloud
   if (behindCloudflare) { const c = req.headers.get("cf-connecting-ip"); if (c) return c.trim().slice(0, 64); }
   return socketIp || "?";
 }
+
+// cf-connecting-ip nur glauben, wenn der Installer den Tunnel selbst als Container betreibt (HERDR_APP_TRUST_CF_IP=1)
+// und die Verbindung vom eigenen Rechner kommt; sonst könnte jeder Proxy auf localhost den Kopf vom Client durchreichen.
+export function behindTunnel(socketIp: string | undefined, trust: string | undefined): boolean {
+  return trust === "1" && !!socketIp && /^(127\.|::1$|::ffff:127\.)/.test(socketIp);
+}

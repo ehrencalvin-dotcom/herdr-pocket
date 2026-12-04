@@ -22,7 +22,7 @@ import { nextTip, answerTip } from "./agenttips.ts";
 import { describeDrop, matchSent, pruneDismissed } from "./dropped.ts";
 import { sessionUsage } from "./cost.ts";
 import { accessVerifier } from "./auth.ts";
-import { allowedHosts, hostOk, originOk, pageHeaders, checkCsrf as csrfOk, clientIp } from "./security.ts";
+import { allowedHosts, hostOk, originOk, pageHeaders, checkCsrf as csrfOk, clientIp, behindTunnel } from "./security.ts";
 import { loadConfig, ConfigError } from "./config.ts";
 import { imagePath, imageName } from "./images.ts";
 import { MAX_UPLOAD, saveUpload, uploadPath } from "./uploads.ts";
@@ -1397,7 +1397,7 @@ export const server = Bun.serve({
     if (LOCAL) {
       // Adresse für die Bremse: kommt die Verbindung von diesem Rechner (Tunnel), zählt die von Cloudflare gemeldete
       const sock = srv.requestIP(req)?.address;
-      const ip = clientIp(req, sock, !!sock && /^(127\.|::1$|::ffff:127\.)/.test(sock));
+      const ip = clientIp(req, sock, behindTunnel(sock, process.env.HERDR_APP_TRUST_CF_IP));
       const r = await loginRoute(req, url, LOCAL.check(req), ip); if (r) return r;
     }
     if (verify && !(await verify(req))) {
