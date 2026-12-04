@@ -4375,7 +4375,7 @@ test("Englisch: neue Oberflächen (Worktree, Vorlagen, Systemzustand, Push-Detai
   } finally { LANG = "de"; }
 });
 
-test("Später senden: langes Drücken am Senden-Knopf, nach dem Limit (nur Claude) oder zur Uhrzeit, Warteschlange zeigt die Zeit", async () => {
+test("Später senden: langes Drücken am Senden-Knopf, nach dem Limit oder zur Uhrzeit, Warteschlange zeigt die Zeit", async () => {
   const st = STATE as any, wasU = st.usage, a2 = st.agents[1], wasQ = a2.queue;
   const five = Date.now() + 2 * 3600_000, week = Date.now() + 3 * 86400_000;
   st.usage = { five: { pct: 90, resetsAt: five }, week: { pct: 40, resetsAt: week } };
@@ -4427,7 +4427,7 @@ test("Später senden: langes Drücken am Senden-Knopf, nach dem Limit (nur Claud
     expect(b.at).toBeGreaterThan(Date.now());
     expect(b.at - Date.now()).toBeLessThan(86400_000);
     await w.happyDOM.abort(); w.close();
-    // Ohne Limit in der Zukunft oder bei Codex: nur die Uhrzeit
+    // Ohne Limit in der Zukunft: nur die Uhrzeit
     st.usage = { five: { pct: 10, resetsAt: Date.now() - 1000 } };
     const w2 = await boot(); const d2 = w2.document;
     (d2.querySelector('[data-agent="w1:p2"]') as any).click();
@@ -4625,3 +4625,25 @@ test("Einstellungen: Schlüssel- und Passwortfelder mit autocomplete=new-passwor
   for (const i of pw) expect(i.id + "=" + i.getAttribute("autocomplete")).toBe(i.id + "=new-password");
   await w.happyDOM.abort(); w.close();
 }, 15_000);
+
+test("Später senden bei Codex: Knöpfe nach dem Zurücksetzen aus Codex' eigenem Abo, nicht aus Claudes", async () => {
+  const st = STATE as any, ag = st.agents[1], was = { ...ag }, wasU = st.usage, wasC = st.usageCodex;
+  const five = Date.now() + 3 * 3600_000;
+  Object.assign(ag, { kind: "codex", model: "gpt-6-luna", effort: "medium", status: "idle", mode: null });
+  st.usage = { five: { pct: 10, resetsAt: Date.now() + 3600_000 }, week: null };
+  st.usageCodex = { five: { pct: 95, resetsAt: five }, week: null };
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(150);
+    (d.getElementById("msg") as any).value = "Später weiter";
+    (d.querySelector("[data-send]") as any).dispatchEvent(new w.Event("contextmenu", { bubbles: true, cancelable: true }));
+    await tick(30);
+    const b = d.querySelector('#sheetHost [data-later="five"]') as any;
+    expect(b).not.toBeNull();
+    const hhmm = new Date(five).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    expect(b.textContent).toContain(hhmm);
+    expect(d.querySelector('#sheetHost [data-later="week"]')).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { Object.assign(ag, was); st.usage = wasU; st.usageCodex = wasC; }
+});

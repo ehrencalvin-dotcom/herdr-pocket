@@ -287,6 +287,7 @@ window.I18N_EN = {
 "Claude zeigt danach einen Code an. Kopiere ihn und füge ihn hier ein.": "Claude then shows a code. Copy it and paste it here.",
 "Claude, Codex und opencode können ihn jetzt bedienen.": "Claude, Codex and opencode can use it now.",
 "Claude-Abo fast aufgebraucht": "Claude subscription almost used up",
+"Codex-Abo fast aufgebraucht": "Codex subscription almost used up",
 "Claude-Abo für Claude Code": "Claude subscription for Claude Code",
 "Cloudflare Access aktiv": "Cloudflare Access active",
 "Code als zweiter Schritt nach dem Passwort (Google Authenticator, Aegis, 1Password …).": "Code as a second step after the password (Google Authenticator, Aegis, 1Password …).",

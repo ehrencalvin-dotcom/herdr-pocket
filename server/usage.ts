@@ -50,3 +50,10 @@ export function sendAt(b: { at?: unknown; afterReset?: unknown }, u: Usage | nul
   if (!Number.isFinite(t) || t <= now || t > now + 30 * 86_400_000) throw new Error("Zeitpunkt ungültig (in der Zukunft, höchstens 30 Tage)");
   return t;
 }
+
+// Abo der Agent-Art: Claude aus usage.json (Statuszeile), Codex aus seinen Sitzungsdateien; opencode hat keins
+export function usageFor(kind: string | undefined, src: { claude: () => Usage | null; codex: () => Usage | null }): Usage | null {
+  if (kind === "codex") return src.codex();
+  if (!kind || kind === "claude") return src.claude();
+  return null;
+}

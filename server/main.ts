@@ -1,6 +1,6 @@
 // herdr App: HTTP-API, WebSocket und statische Dateien.
 import { DialogWatch } from "./dialogwatch.ts";
-import { usageView, limitAlerts, sendAt } from "./usage.ts";
+import { usageView, limitAlerts, sendAt, usageFor } from "./usage.ts";
 import { cleanSnippets } from "./snippets.ts";
 import { diagnose, render as renderCheck } from "./doctor.ts";
 import { ensureAgentToken, agentAuthOk, NotifyLimit } from "./agentapi.ts";
@@ -205,6 +205,8 @@ const poller = new Poller();
 poller.sessionFallback = (a, all) => (a.kind === "codex" && (FEATURES.kinds || []).includes("codex") ? codexSessionFallback(a, all) : null);
 const actions = new Actions(undefined as any, () => poller.snapshot);
 // Ein Modellkatalog für alle Stellen, an denen ein Modell gewählt wird (models.ts)
+// Abo-Verbrauch je Agent-Art (Senden nach dem Zurücksetzen, Warnung bei 80 und 95 Prozent)
+const USAGE_SRC = { claude: () => usageView(readJson("usage.json", null)), codex: () => (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 const modelCatalogs = () => catalogs({ kinds: FEATURES.kinds || [], home: homedir(), localModel: FEATURES.localModel, apiModel: aiSettings.baseUrl ? aiSettings.model : "" });
 actions.catalogs = modelCatalogs;
 
@@ -474,7 +476,7 @@ setInterval(() => {
   const um = (() => { try { return statSync(join(STATE_DIR, "usage.json")).mtimeMs; } catch { return 0; } })();
   if (um !== usageMtime) { usageMtime = um; scheduleState(); usageAlerts(); }
   // Codex-Abo: steht in der neuesten Verlaufsdatei, bei Änderung neu senden
-  if ((FEATURES.kinds || []).includes("codex")) { const cu = JSON.stringify(codexUsage()); if (cu !== codexUsageKey) { codexUsageKey = cu; scheduleState(); } }
+  if ((FEATURES.kinds || []).includes("codex")) { const cu = JSON.stringify(codexUsage()); if (cu !== codexUsageKey) { codexUsageKey = cu; scheduleState(); usageAlerts(); } }
   const tm = tipMtimeNow();
   if (tm !== tipMtime) { const first = tipMtime < 0; tipMtime = tm; if (!first) { scheduleState(); for (const a of poller.snapshot.agents) broadcast({ type: "feed", pane: a.id }); } }
   for (const a of poller.snapshot.agents) {
@@ -708,7 +710,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     const text = String(b.text || "").trim(); if (!text) return fail(400, "Leere Nachricht");
     // Später zustellen (fester Zeitpunkt oder nach dem Zurücksetzen des Limits): immer über die Warteschlange
     let at: number | undefined;
-    try { at = sendAt(b, usageView(readJson("usage.json", null))); } catch (e: any) { return fail(400, e.message); }
+    try { at = sendAt(b, usageFor(a.kind, USAGE_SRC)); } catch (e: any) { return fail(400, e.message); }
     if (at) { queue.push(a.id, text, at, homeOf(a)); scheduleState(); return json({ queued: true, at }); }
     if (a.status === "working" && !b.now) {
       queue.push(a.id, text, undefined, homeOf(a)); scheduleState();
@@ -1504,13 +1506,17 @@ export const server = Bun.serve({
 });
 
 // Abo fast aufgebraucht (80 und 95 Prozent): einmal je Fenster eine Push-Nachricht, gemerkt in usage-alerts.json
+// Je Abo (Claude, Codex) eigene Liste der gemeldeten Schwellen
 function usageAlerts() {
   if (!settings.notify.blocked) return;
-  const r = limitAlerts(usageView(readJson("usage.json", null)), readJson<string[]>("usage-alerts.json", []));
-  writeJson("usage-alerts.json", r.sent);
-  for (const al of r.alerts) {
-    const at = new Date(al.resetsAt).toLocaleTimeString(L() === "en" ? "en-GB" : "de-DE", { hour: "2-digit", minute: "2-digit", weekday: al.win === "week" ? "short" : undefined });
-    pushHub.notifyAll({ title: `${tr("Claude-Abo fast aufgebraucht", L())}: ${al.pct} %`, body: `${tr(al.win === "five" ? "5-Stunden-Fenster" : "Wochenlimit", L())}, ${tr("wird zurückgesetzt um", L())} ${at}`, pane: "" }).catch(e => console.error("Push:", e));
+  for (const kind of ["claude", "codex"] as const) {
+    const file = kind === "claude" ? "usage-alerts.json" : "usage-alerts-codex.json";
+    const r = limitAlerts(usageFor(kind, USAGE_SRC), readJson<string[]>(file, []));
+    writeJson(file, r.sent);
+    for (const al of r.alerts) {
+      const at = new Date(al.resetsAt).toLocaleTimeString(L() === "en" ? "en-GB" : "de-DE", { hour: "2-digit", minute: "2-digit", weekday: al.win === "week" ? "short" : undefined });
+      pushHub.notifyAll({ title: `${tr(kind === "claude" ? "Claude-Abo fast aufgebraucht" : "Codex-Abo fast aufgebraucht", L())}: ${al.pct} %`, body: `${tr(al.win === "five" ? "5-Stunden-Fenster" : "Wochenlimit", L())}, ${tr("wird zurückgesetzt um", L())} ${at}`, pane: "" }).catch(e => console.error("Push:", e));
+    }
   }
 }
 

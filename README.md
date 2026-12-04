@@ -75,7 +75,7 @@ herdr-pocket is a small [Bun](https://bun.sh) server that talks to the herdr soc
 **Everything else**
 - Claude subscription usage (5-hour and weekly limits) in the header, via a tiny status line script
 - Web push notifications when an agent waits for you or is done, with quiet hours; allow or deny a permission prompt right from the notification, mute single agents, optional detail (the command waiting for approval, the start of the last answer)
-- Alerts when the Claude 5-hour or weekly limit passes 80 and 95 percent, and "send later": a message that waits until the limit resets or until a set time
+- Alerts when the 5-hour or weekly limit of Claude or Codex passes 80 and 95 percent, and "send later": a message that waits until that agent's limit resets or until a set time
 - Prompt templates (snippets) stored on the server, one tap to insert
 - MCP server `herdr` for the agents themselves (Claude, Codex, opencode): `notify_user` sends you a push, `list_agents` shows what the other agents do; set up by the installer
 - *Settings > System status* checks herdr, the agent tools, disk space, https, sign-in, push, browser and updates and says what to fix

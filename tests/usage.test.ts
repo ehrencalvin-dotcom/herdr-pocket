@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { usageView } from "../server/usage.ts";
+import { usageView, usageFor, sendAt } from "../server/usage.ts";
 
 const raw = { at: 1000, rate_limits: { five_hour: { used_percentage: 23.5, resets_at: 5000 }, seven_day: { used_percentage: 41.2, resets_at: 90000 } } };
 
@@ -43,4 +43,18 @@ test("sendAt: fester Zeitpunkt, nach dem Zurücksetzen eines Fensters, sonst sof
   expect(() => sendAt({ at: now + 40 * 86_400_000 }, u, now)).toThrow("Zeitpunkt");
   expect(() => sendAt({ afterReset: "five" }, null, now)).toThrow("Limit");
   expect(() => sendAt({ afterReset: "five" }, { ...u, five: { pct: 10, resetsAt: now - 5 } }, now)).toThrow("Limit");
+});
+
+test("usageFor: jede Agent-Art ihr eigenes Abo, Senden nach dem Zurücksetzen auch für Codex", () => {
+  const now = 1_700_000_000_000;
+  const claude = { at: now, five: { pct: 50, resetsAt: now + 3600_000 }, week: null };
+  const codex = { at: now, five: { pct: 90, resetsAt: now + 7200_000 }, week: { pct: 10, resetsAt: now + 86_400_000 } };
+  const src = { claude: () => claude, codex: () => codex };
+  expect(usageFor("claude", src)).toBe(claude);
+  expect(usageFor(undefined, src)).toBe(claude);
+  expect(usageFor("codex", src)).toBe(codex);
+  expect(usageFor("opencode", src)).toBeNull();
+  expect(sendAt({ afterReset: "five" }, usageFor("codex", src), now)).toBe(now + 7200_000 + 60_000);
+  expect(sendAt({ afterReset: "week" }, usageFor("codex", src), now)).toBe(now + 86_400_000 + 60_000);
+  expect(() => sendAt({ afterReset: "five" }, usageFor("opencode", src), now)).toThrow();
 });

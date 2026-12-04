@@ -2586,7 +2586,8 @@
   function openLater() {
     const a = byId(state.agent); if (!a || state.shell || !$("#msg")) return;
     if (!readDraft(a.id).trim()) { toast("Erst eine Nachricht eintippen"); return; }
-    const U = isClaude(a) && S.usage, now = Date.now(), btn = [];
+    // Abo der Agent-Art: Claude und Codex haben je eigene Limits, opencode keins
+    const U = isClaude(a) ? S.usage : a.kind === "codex" ? S.usageCodex : null, now = Date.now(), btn = [];
     if (U && U.five && U.five.resetsAt > now) btn.push('<button type="button" class="btn" data-later="five">' + esc(T("Wenn das 5-Stunden-Limit zurückgesetzt ist (um {zeit})", { zeit: whenShort(U.five.resetsAt) })) + '</button>');
     if (U && U.week && U.week.resetsAt > now) btn.push('<button type="button" class="btn" data-later="week">' + esc(T("Wenn das Wochenlimit zurückgesetzt ist ({zeit})", { zeit: whenShort(U.week.resetsAt) })) + '</button>');
     const d = new Date(now + 3600_000), z = n => String(n).padStart(2, "0");
