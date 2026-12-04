@@ -70,6 +70,7 @@ import { tr, setAppLang } from "./i18n.ts";
 import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
+import { checkReleaseImage, checkReleaseGit, channelFor } from "./release.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
 import { BrowserPower, PowerError } from "./browserpower.ts";
@@ -152,8 +153,18 @@ async function diagnostics(ua: string): Promise<string> {
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
 let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, updateFailed = "";
 const updateView = () => ({ ...(update || {}), error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
+// Kanal "release" (Standard): nur veröffentlichte Releases; "dev": jeder grüne Stand von main (server/release.ts)
+async function checkNow(): Promise<UpdateInfo> {
+  let branch: string | null = null;
+  if (!DOCKER) { const r = await exec(["git", "-C", APP_ROOT, "rev-parse", "--abbrev-ref", "HEAD"], { timeoutMs: 10_000 }); branch = r.code === 0 ? r.out.trim() : null; }
+  const { channel, note } = channelFor(settings.updateChannel, DOCKER, branch);
+  const u = channel === "release"
+    ? (DOCKER === "image" ? await checkReleaseImage(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkReleaseGit(exec, APP_ROOT))
+    : (DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT));
+  return { ...u, channel, ...(note ? { note } : {}) };
+}
 async function runUpdateCheck() {
-  try { update = DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
+  try { update = await checkNow(); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
   broadcast({ type: "update", data: updateView() });
 }
 setTimeout(runUpdateCheck, 20_000);
@@ -1024,7 +1035,7 @@ async function route(req: Request, url: URL): Promise<Response> {
     updateBusy = true; broadcast({ type: "update", data: updateView() });
     if (DOCKER === "image") {
       try {
-        const r = await applyImageUpdate(STATE_DIR, await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO));
+        const r = await applyImageUpdate(STATE_DIR, await checkNow());
         activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
         // Scheitert der Neustart in ctl (Rücksprung auf das alte Image), läuft dieser Prozess weiter: dann wieder freigeben
         setTimeout(() => { updateBusy = false; broadcast({ type: "update", data: updateView() }); }, 3 * 60_000);
@@ -1036,7 +1047,7 @@ async function route(req: Request, url: URL): Promise<Response> {
       }
     }
     try {
-      const u = await checkUpdate(exec, APP_ROOT);
+      const u = await checkNow();
       const r = await applyUpdate(exec, APP_ROOT, process.execPath, u);
       activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Aktualisiert", d: r.from.slice(0, 7) + " auf " + r.to.slice(0, 7) });
       // Antwort noch rausschicken, dann beenden: systemd startet mit dem neuen Stand (Restart=on-failure)
@@ -1413,9 +1424,13 @@ async function route(req: Request, url: URL): Promise<Response> {
     const b = await body();
     const sleepHours = SLEEP_HOURS.includes(Number(b.sleepHours)) ? Number(b.sleepHours) : settings.sleepHours;
     const lang = b.lang === "de" || b.lang === "en" ? b.lang : settings.lang || "en";
-    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust };
+    const prevChannel = settings.updateChannel;
+    settings = { notify: { blocked: !!b.notify?.blocked, done: !!b.notify?.done, working: !!b.notify?.working, detail: typeof b.notify?.detail === "boolean" ? b.notify.detail : settings.notify.detail === true }, quiet: !!b.quiet, sleepHours, lang, name: cleanName(b.name, settings.name || "herdr"), autoTrust: typeof b.autoTrust === "boolean" ? b.autoTrust : !!settings.autoTrust,
+      updateChannel: b.updateChannel === "dev" || b.updateChannel === "release" ? b.updateChannel : settings.updateChannel };
     setAppLang(lang);
-    writeJson("settings.json", settings); return json(settings);
+    writeJson("settings.json", settings);
+    if (settings.updateChannel !== prevChannel) runUpdateCheck().catch(() => {});   // Anzeige gleich zum neuen Kanal
+    return json(settings);
   }
   for (const h of extraRoutes) { const res = await h(req, url); if (res) return res; }
   return fail(404, "Nicht gefunden");

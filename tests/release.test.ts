@@ -99,3 +99,14 @@ test("checkReleaseGit: Stand neuer als der Release wird nicht angeboten", async 
   expect(u).toMatchObject({ behind: 0, newer: true });
   expect(blocker(u)).toContain("neuer als der letzte Release (v1.0.0)");
 });
+
+test("channelFor: Releases als Standard, Entwicklung auf Wunsch, Ordner außerhalb von main immer Entwicklung", async () => {
+  const { channelFor } = await import("../server/release.ts");
+  expect(channelFor(undefined, "image", null)).toEqual({ channel: "release" });
+  expect(channelFor("dev", null, "main")).toEqual({ channel: "dev" });
+  expect(channelFor("release", null, "main")).toEqual({ channel: "release" });
+  expect(channelFor("quatsch", "image", null)).toEqual({ channel: "release" });
+  const other = channelFor("release", null, "docker");
+  expect(other.channel).toBe("dev");
+  expect(other.note).toContain("docker");
+});

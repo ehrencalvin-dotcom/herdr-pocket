@@ -79,3 +79,11 @@ export async function checkReleaseGit(exec: Exec, root: string, f: typeof fetch 
   u.ciUrl = rel.url;
   return u;
 }
+
+// Kanal: "release" (Standard) oder "dev" (jeder grüne Stand von main, wie früher). Ohne Docker folgt der App-Ordner
+// einem Zweig; Releases gibt es nur auf main, auf anderen Zweigen bleibt es beim bisherigen Verhalten.
+export function channelFor(setting: string | undefined, docker: "image" | "dev" | null, branch: string | null): { channel: "release" | "dev"; note?: string } {
+  const want = setting === "dev" ? "dev" : "release";
+  if (!docker && branch && branch !== "main") return { channel: "dev", note: "Releases gibt es nur auf main, dieser Ordner folgt " + branch };
+  return { channel: want };
+}

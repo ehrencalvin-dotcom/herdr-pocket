@@ -1,5 +1,6 @@
 // Englische Fassung der Oberflächentexte (Schlüssel: deutscher Text im Code), siehe i18n.js
 window.I18N_EN = {
+"Releases gibt es nur auf main, dieser Ordner folgt ": "Releases only exist on main, this folder follows ",
 "Der App-Ordner hat kein GitHub-Repo als origin": "The app folder has no GitHub repository as origin",
 "Noch kein Release veröffentlicht": "No release published yet",
 "Dieser Stand ist neuer als der letzte Release (": "This version is newer than the latest release (",
