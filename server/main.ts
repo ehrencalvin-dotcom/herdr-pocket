@@ -3,7 +3,7 @@ import { DialogWatch } from "./dialogwatch.ts";
 import { usageView } from "./usage.ts";
 import { parseTip, tipInfo, tipStoreFile } from "./tip.ts";
 import { createProject, ProjectError } from "./projects.ts";
-import { versionPage } from "./assets.ts";
+import { faviconSvg, versionPage } from "./assets.ts";
 import { statSync, mkdirSync, readFileSync, readdirSync } from "fs";
 import { homedir } from "os";
 import { join, extname, normalize } from "path";
@@ -1202,6 +1202,7 @@ async function route(req: Request, url: URL): Promise<Response> {
 export const extraRoutes: ((req: Request, url: URL) => Promise<Response | null>)[] = [];
 
 async function serveStatic(p: string): Promise<Response> {
+  if (p === "/favicon.svg") return new Response(faviconSvg(appName()), { headers: { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "no-store" } });
   const rel = normalize(p === "/" ? "/index.html" : p).replace(/^(\.\.[/\\])+/, "");
   const f = Bun.file(join(WEB, rel));
   if (!rel.startsWith("/") || !(await f.exists())) return new Response("Nicht gefunden", { status: 404 });
