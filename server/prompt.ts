@@ -290,7 +290,8 @@ export function parseWelcome(screen: string): Welcome | null {
   const info = clean(lines[i + 1]);
   const m = /^(.+?)(?: with (\S+) effort)?(?: · (.+))?$/.exec(info);
   const model = (m?.[1] || info).trim();
-  if (!model) return null;
+  // Modellnamen beginnen mit einem Buchstaben; die Einrichtung beim ersten Start zeigt dort eine Punkt- oder Strichlinie
+  if (!/^\p{L}/u.test(model)) return null;
   return { version, model, modelId: "claude-" + model.toLowerCase().replace(/\s+/g, "-").replace(/\./g, "-"), effort: m?.[2] || null, plan: m?.[3] || null, cwd: clean(lines[i + 2]) };
 }
 

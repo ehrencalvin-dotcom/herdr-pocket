@@ -536,3 +536,20 @@ test("resume und restart bei opencode: gültiges Modell bleibt, veraltetes fäll
   await b.restartAgent("w1:p1", { model: "litellm/qwen" });
   expect(r.calls.find(c => c.m === "agent.start")!.p.args).toEqual(["--session", "sid-1", "-m", "litellm/qwen"]);
 });
+
+// Vor jedem Start von Claude (neu, hier im Fenster, fortsetzen) die Ersteinrichtung vorbelegen, bei Codex nicht
+test("Vor dem Start von Claude läuft die Vorbelegung, bei Codex nicht", async () => {
+  const { fn } = startFake();
+  const a = new Actions(fn as any, () => snap("idle"), 0);
+  let n = 0;
+  a.beforeClaude = () => { n++; };
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
+  expect(n).toBe(1);
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", agent: "codex" } as any);
+  expect(n).toBe(1);
+  await a.claudeHere("w1:p1", { mode: "auto" });
+  expect(n).toBe(2);
+  // Fehler in der Vorbelegung verhindern den Start nicht
+  a.beforeClaude = () => { throw new Error("kaputt"); };
+  await a.startAgent({ ws: "w1", cwd: "/home/alex/src/x", mode: "auto", model: "sonnet", effort: "high" } as any);
+});
