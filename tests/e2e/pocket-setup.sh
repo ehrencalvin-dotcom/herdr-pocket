@@ -29,7 +29,10 @@ TELEGRAM=n
 MAIL=n
 SEARCH=j
 GH=j
+AI_BASE='http://127.0.0.1:4000/v1'
+AI_MODEL='local-qwen'
 C
+printf 'sk-test' > "$S/ai-key"; chmod 600 "$S/ai-key"
 # Fremdes, das bleiben muss: eigener Hook in Claudes Einstellungen
 mkdir -p "$H/.claude"; echo '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo eigener-hook"}]}]}}' > "$H/.claude/settings.json"
 
@@ -45,6 +48,9 @@ check "Codex-MCP browser" has "$H/.codex/config.toml" "# herdr-pocket:browser:st
 check "Codex-MCP herdr" has "$H/.codex/config.toml" "# herdr-pocket:herdr:start"
 check "opencode-MCP herdr" bash -c "jq -e '.mcp.herdr.command[1] == \"/opt/herdr-pocket/bin/herdr-mcp.ts\"' '$H/.config/opencode/opencode.json' >/dev/null"
 check "opencode-MCP browser" bash -c "jq -e '.mcp.browser.command | index(\"--cdp-endpoint\")' '$H/.config/opencode/opencode.json' >/dev/null"
+# Eigene API (AI_BASE) wird Anbieter für opencode; der Schlüssel bleibt in seiner Datei, opencode liest ihn per {file:}
+check "opencode-Anbieter herdr" bash -c "jq -e --arg k '{file:$S/ai-key}' '.provider.herdr.options.baseURL == \"http://127.0.0.1:4000/v1\" and .provider.herdr.options.apiKey == \$k and .provider.herdr.models[\"local-qwen\"].name == \"Qwen Test\" and .model == \"herdr/local-qwen\"' '$H/.config/opencode/opencode.json' >/dev/null"
+check "opencode: Schlüssel nicht in der Konfiguration" hasnt "$H/.config/opencode/opencode.json" "sk-test"
 check "Claude-MCP browser" has "$H/.claude.json" "@playwright/mcp@"
 check "Claude-MCP herdr" has "$H/.claude.json" "/opt/herdr-pocket/bin/herdr-mcp.ts"
 check "Statuszeile" bash -c "jq -r .statusLine.command '$H/.claude/settings.json' | grep -q usage-statusline.sh"
@@ -95,5 +101,14 @@ check "Codex abgewählt: eigene Zeile bleibt" has "$H/.codex/AGENTS.md" "# eigen
 check "Browser abgewählt: Codex-MCP weg" hasnt "$H/.codex/config.toml" "# herdr-pocket:browser:start"
 check "Browser abgewählt: Claude-Regel weg" hasnt "$H/.claude/CLAUDE.md" "herdr-pocket:browser:start"
 check "features.json ohne Codex" bash -c "jq -e '.kinds == [\"claude\",\"opencode\"] and .browser == false' '$S/features.json' >/dev/null"
+
+# Selbst gewähltes Modell in opencode bleibt; ohne eigene API verschwindet nur der eigene Anbieter
+jq '.model = "andere/x" | .provider.andere = {"npm":"x"}' "$H/.config/opencode/opencode.json" > "$TMP/o" && cp "$TMP/o" "$H/.config/opencode/opencode.json"
+run setup > "$TMP/l4" 2>&1
+check "opencode: eigenes Modell bleibt" bash -c "jq -e '.model == \"andere/x\" and .provider.herdr != null' '$H/.config/opencode/opencode.json' >/dev/null"
+sed -i "s/^AI_BASE=.*/AI_BASE=''/; s/^AI_MODEL=.*/AI_MODEL=''/" "$S/install.conf"
+jq '.model = "herdr/local-qwen"' "$H/.config/opencode/opencode.json" > "$TMP/o" && cp "$TMP/o" "$H/.config/opencode/opencode.json"
+CONF_WINS=1 run setup > "$TMP/l5" 2>&1
+check "ohne eigene API: Anbieter herdr weg, fremder bleibt" bash -c "jq -e '.provider.herdr == null and .provider.andere != null and (.model // \"\" | startswith(\"herdr/\") | not)' '$H/.config/opencode/opencode.json' >/dev/null"
 
 exit $FAIL

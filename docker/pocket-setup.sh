@@ -213,6 +213,27 @@ mcp_herdr() {
 }
 mcp_herdr
 
+# ---------- opencode: eigene API als Anbieter "herdr" ----------
+# Ist eine eigene API eingerichtet (AI_BASE, AI_MODEL aus dem Assistenten), bekommt opencode sie als Anbieter. Der Schlüssel
+# bleibt in $STATE/ai-key (600); opencode liest ihn beim Start per {file:}. Das Standardmodell nur setzen, wenn keins gewählt ist.
+opencode_provider() {
+  local f="$HOME/.config/opencode/opencode.json"
+  if on AG_OPENCODE && [ -n "${AI_BASE:-}" ] && [ -n "${AI_MODEL:-}" ]; then
+    mkdir -p "$(dirname "$f")"; [ -s "$f" ] || echo '{"$schema": "https://opencode.ai/config.json"}' > "$f"
+    if ! jq -e . "$f" >/dev/null 2>&1; then warn "opencode: $f ist kein reines JSON, Anbieter bitte von Hand eintragen"; return 0; fi
+    local key=""; [ -s "$STATE/ai-key" ] && key="{file:$STATE/ai-key}"
+    jq_set "$f" --arg b "${AI_BASE%/}" --arg m "$AI_MODEL" --arg n "${LOCAL_MODEL:-$AI_MODEL}" --arg k "$key" '
+      .provider.herdr = {npm: "@ai-sdk/openai-compatible", name: "herdr-pocket (eigene API)",
+        options: ({baseURL: $b} + (if $k != "" then {apiKey: $k} else {} end)), models: {($m): {name: $n}}}
+      | if (.model // "") == "" then .model = "herdr/" + $m else . end' \
+      && ok "opencode: Anbieter $AI_MODEL eingetragen" || ok "opencode: Anbieter aktuell"
+  elif [ -f "$f" ] && jq -e '.provider.herdr' "$f" >/dev/null 2>&1; then
+    jq_set "$f" 'del(.provider.herdr) | if (.provider // {}) == {} then del(.provider) else . end
+      | if ((.model // "") | startswith("herdr/")) then del(.model) else . end' && ok "opencode: Anbieter herdr entfernt"
+  fi
+}
+opencode_provider
+
 # ---------- GitHub CLI ----------
 on GH && { gh auth status >/dev/null 2>&1 && ok "gh angemeldet" || TODO+=("GitHub anmelden: im Terminal der App gh auth login"); }
 
