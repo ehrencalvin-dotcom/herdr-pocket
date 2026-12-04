@@ -2693,11 +2693,19 @@
   }
   // Stopp: unterbricht den laufenden Schritt mit Esc (Claude Code und Codex einmal; opencode will Esc zweimal,
   // das erste zeigt nur "esc again to interrupt")
+  // Vor jedem Esc den Status frisch holen: während der Rückfrage kann der Agent fertig geworden sein, und Esc
+  // im Leerlauf löscht bei manchen Agents die Eingabe oder öffnet ein Menü
+  async function stillWorking(id) {
+    try { onState(await API.get("/api/state")); } catch (_) {}
+    const a = byId(id);
+    return !!a && a.status === "working";
+  }
   async function stopAgent(id) {
     const a = byId(id); if (!a) return;
     try {
+      if (!(await stillWorking(id))) { toast("Der Agent arbeitet nicht mehr"); return; }
       await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] });
-      if (a.kind === "opencode") { await new Promise(r => setTimeout(r, 300)); await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] }); }
+      if (a.kind === "opencode") { await new Promise(r => setTimeout(r, 300)); if (await stillWorking(id)) await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] }); }
       toast("Unterbrochen");
       setTimeout(() => loadFeed(id), 600); setTimeout(refreshState, 1200);
     } catch (e) { toast(e.message); }

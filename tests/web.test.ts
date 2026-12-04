@@ -4143,6 +4143,43 @@ test("Stopp-Knopf: nur solange der Agent arbeitet, nach Rückfrage Esc an den Ag
   } finally { delete a2.kind; }
 });
 
+test("Stopp-Knopf: prüft nach der Rückfrage den Status neu; opencode bekommt den zweiten Esc nur, solange er noch arbeitet", async () => {
+  const a2 = STATE.agents[1] as any;
+  const confirmStop = async (d: any) => {
+    (d.querySelector(".dhead [data-stop]") as any).click();
+    await tick(20);
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+  };
+  try {
+    // Während die Rückfrage offen war, ist der Agent fertig geworden
+    let w = await boot(); let d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    calls.length = 0;
+    (d.querySelector(".dhead [data-stop]") as any).click();
+    await tick(20);
+    a2.status = "done";
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+    await tick(80);
+    expect(calls.some(c => c.p === "/api/state")).toBe(true);
+    expect(calls.filter(c => c.p.endsWith("/keys")).length).toBe(0);
+    expect(d.getElementById("toast")!.textContent).toBe("Der Agent arbeitet nicht mehr");
+    await w.happyDOM.abort(); w.close();
+    // opencode hört schon nach dem ersten Esc auf: kein zweiter
+    a2.status = "working"; a2.kind = "opencode";
+    w = await boot(); d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    calls.length = 0;
+    await confirmStop(d);
+    await tick(100);
+    a2.status = "done";
+    await tick(500);
+    expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body)).toEqual([{ keys: ["esc"] }]);
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.kind; a2.status = "working"; }
+});
+
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
 function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
   const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];

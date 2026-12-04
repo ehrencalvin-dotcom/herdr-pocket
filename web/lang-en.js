@@ -347,6 +347,7 @@ window.I18N_EN = {
 "Der Agent arbeitet gerade": "The agent is working right now",
 "Der Agent arbeitet gerade oder wartet auf dich": "The agent is working right now or waiting for you",
 "Der Agent arbeitet gerade. Änderungen gehen erst, wenn er fertig ist.": "The agent is working right now. Changes only work once it is done.",
+"Der Agent arbeitet nicht mehr": "The agent is no longer working",
 "Der Agent ist fertig.": "The agent is done.",
 "Der Agent schläft, bitte aufwecken": "The agent is asleep, please wake it",
 "Der Agent wartet auf eine Freigabe.": "The agent is waiting for an approval.",
