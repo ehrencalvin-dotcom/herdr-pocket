@@ -212,6 +212,9 @@ test("Codex: Auftragssitzungen (codex exec) und Sitzungen aus anderem Ordner geh
   expect(codexSessionFits(TUI, "/w/infra", home)).toBe(true);
   expect(codexSessionFits(JOB, "/w/infra", home)).toBe(false);
   expect(codexSessionFits(FREMD, "/w/infra", home)).toBe(false);
+  // Codex führt gerade einen Befehl in einem Unterordner aus (cwd folgt dem Vordergrundprozess): der feste Ordner zählt auch
+  expect(codexSessionFits(TUI, ["/w/infra/build", "/w/infra"], home)).toBe(true);
+  expect(codexSessionFits(FREMD, ["/w/infra/build", "/w/infra"], home)).toBe(false);
   // Unbekannte Sitzung (Datei noch nicht geschrieben): nicht verwerfen
   expect(codexSessionFits("12121212-1111-2222-3333-444444444444", "/w/infra", home)).toBe(true);
   // Ersatzsuche nimmt die neuere Auftragssitzung im selben Ordner nicht

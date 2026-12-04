@@ -429,10 +429,12 @@ export function guessCodexSession(procStart: number, cwd: string, taken: Set<str
 // Von herdr gemeldete Sitzung prüfen: Der gemeinsame Codex-Hintergrunddienst meldet neue Sitzungen an das Fenster, das ihn
 // gestartet hat, auch Sitzungen geplanter Aufträge (codex exec) und solche aus anderen Ordnern. Die gehören nicht zum Fenster.
 // Noch unbekannte Sitzungen (Datei fehlt) bleiben stehen.
-export function codexSessionFits(sid: string, cwd: string, home = codexHome()): boolean {
+// cwd: Ordner des Fensters; mehrere, wenn das Fenster einen festen Ordner und einen des Vordergrundprozesses kennt.
+export function codexSessionFits(sid: string, cwd: string | (string | undefined)[], home = codexHome()): boolean {
   const p = codexPath(sid, home); if (!p) return true;
   const h = rolloutHead(p); if (!h) return true;
-  return !h.exec && (!cwd || h.cwd === cwd);
+  const dirs = (Array.isArray(cwd) ? cwd : [cwd]).filter(Boolean);
+  return !h.exec && (!dirs.length || dirs.includes(h.cwd));
 }
 // Für den Poller: höchstens alle 5 s je Fenster nachsehen
 const guessAt = new Map<string, { at: number; sid: string | null }>();

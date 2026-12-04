@@ -209,7 +209,7 @@ process.on("unhandledRejection", e => console.error("Unbehandelt:", e));
 process.on("uncaughtException", e => console.error("Ausnahme:", e));
 const poller = new Poller();
 // Codex mit Hintergrunddienst meldet seine Sitzung ans falsche Fenster: dann selbst zuordnen (agentlogs.ts)
-poller.sessionCheck = a => a.kind !== "codex" || codexSessionFits(a.sessionId!, a.cwd);
+poller.sessionCheck = a => a.kind !== "codex" || codexSessionFits(a.sessionId!, [a.cwd, a.home]);
 poller.sessionFallback = (a, all) => (a.kind === "codex" && (FEATURES.kinds || []).includes("codex") ? codexSessionFallback(a, all) : null);
 const actions = new Actions(undefined as any, () => poller.snapshot);
 // Ein Modellkatalog für alle Stellen, an denen ein Modell gewählt wird (models.ts)
