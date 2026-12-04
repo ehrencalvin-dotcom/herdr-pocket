@@ -30,3 +30,15 @@ export async function ctlRequest(stateDir: string, cmd: CtlCmd, tag?: string, ti
   }
   return { ok: false, msg: "ctl antwortet nicht" };
 }
+
+// Nach einem gescheiterten Update startet ctl die App mit dem vorigen Image neu; die neue App hat die Antwort auf den
+// Auftrag nie gesehen. Beim Start daher result.json lesen: Rücksprung der letzten 2 Stunden, noch nicht gemeldet.
+export function ctlFailure(stateDir: string, seen: string[], now = Date.now()): { id: string; msg: string; at: number } | null {
+  try {
+    const r = JSON.parse(readFileSync(join(stateDir, "ctl/result.json"), "utf8"));
+    if (!r || r.ok !== false || typeof r.id !== "string" || !r.id || seen.includes(r.id)) return null;
+    const at = Number(r.at), msg = String(r.msg || "");
+    if (!Number.isFinite(at) || now - at > 2 * 3_600_000 || !/zurück auf den vorigen Stand/.test(msg)) return null;
+    return { id: r.id, msg, at };
+  } catch { return null; }
+}

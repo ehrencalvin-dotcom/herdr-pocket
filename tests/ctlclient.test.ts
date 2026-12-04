@@ -49,3 +49,27 @@ test("ctlAvailable: nur mit frischem Lebenszeichen", () => {
   utimesSync(join(s, "ctl/alive"), old, old);
   expect(ctlAvailable(s)).toBe(false);
 });
+
+test("ctlFailure: gescheitertes Update aus result.json genau einmal melden, alte und erfolgreiche nicht", async () => {
+  const { ctlFailure } = await import("../server/ctlclient.ts");
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("fs");
+  const { join } = await import("path");
+  const { tmpdir } = await import("os");
+  const d = mkdtempSync(join(tmpdir(), "ctlf-"));
+  try {
+    mkdirSync(join(d, "ctl"));
+    const w = (o: any) => writeFileSync(join(d, "ctl/result.json"), JSON.stringify(o));
+    const now = 10_000_000;
+    expect(ctlFailure(d, [], now)).toBeNull();
+    w({ id: "a", ok: false, msg: "Die App startete mit sha-abc nicht, zurück auf den vorigen Stand", at: now - 60_000 });
+    expect(ctlFailure(d, [], now)).toEqual({ id: "a", msg: "Die App startete mit sha-abc nicht, zurück auf den vorigen Stand", at: now - 60_000 });
+    expect(ctlFailure(d, ["a"], now)).toBeNull();
+    w({ id: "b", ok: false, msg: "x", at: now - 3 * 3_600_000 });
+    expect(ctlFailure(d, [], now)).toBeNull();
+    w({ id: "c", ok: true, msg: "Aktualisiert", at: now });
+    expect(ctlFailure(d, [], now)).toBeNull();
+    // andere Fehler sieht die laufende App selbst als Antwort auf ihren Auftrag
+    w({ id: "d", ok: false, msg: "Chrome ließ sich nicht starten", at: now });
+    expect(ctlFailure(d, [], now)).toBeNull();
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});

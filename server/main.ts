@@ -68,7 +68,7 @@ import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
-import { ctlRequest, ctlAvailable } from "./ctlclient.ts";
+import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
 import { BrowserPower, PowerError } from "./browserpower.ts";
 import { Accounts, AccountError, ACCOUNT_PROVIDERS, type AccountProvider } from "./accounts.ts";
 import { setupSteps, setupDone, markSetupDone, shouldShow } from "./setup.ts";
@@ -141,8 +141,8 @@ async function diagnostics(ua: string): Promise<string> {
   return lines.join("\n");
 }
 // Update: alle 30 Minuten auf GitHub nachsehen; Ergebnis geht an alle Apps
-let update: UpdateInfo | null = null, updateErr = "", updateBusy = false;
-const updateView = () => ({ ...(update || {}), error: updateErr || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
+let update: UpdateInfo | null = null, updateErr = "", updateBusy = false, updateFailed = "";
+const updateView = () => ({ ...(update || {}), error: updateErr || undefined, failed: updateFailed || undefined, busy: updateBusy, blocker: update ? blocker(update) : null, available: !!update && update.behind > 0 && DOCKER !== "dev", docker: DOCKER, ctl: !!DOCKER && ctlAvailable(STATE_DIR) });
 async function runUpdateCheck() {
   try { update = DOCKER === "image" ? await checkImageUpdate(process.env.HERDR_POCKET_COMMIT!, POCKET_REPO) : await checkUpdate(exec, APP_ROOT); updateErr = ""; } catch (e: any) { updateErr = e.message || "Prüfen ging nicht"; }
   broadcast({ type: "update", data: updateView() });
@@ -1516,6 +1516,17 @@ async function agentRoute(req: Request, url: URL): Promise<Response> {
 // Web Push
 const vapidKey = setupVapid(/^https:/.test(ORIGIN) ? ORIGIN : "mailto:herdr-app@localhost");
 const pushHub = new PushHub();
+// Gescheitertes Update mit Rücksprung (ctl hat diese App mit dem vorigen Image neu gestartet): einmal melden
+{
+  const seen = readJson<string[]>("ctl-seen.json", []);
+  const f = DOCKER === "image" ? ctlFailure(STATE_DIR, seen) : null;
+  if (f) {
+    updateFailed = f.msg;
+    writeJson("ctl-seen.json", [f.id, ...seen].slice(0, 20));
+    activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Update fehlgeschlagen", d: f.msg });
+    void pushHub.notifyAll({ title: tr("Update fehlgeschlagen", L()), body: tr(f.msg, L()), pane: "" }).catch(() => {});
+  }
+}
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date(), isPinned(mutes, a))) return;
   if (to === "done" && settings.notify.detail !== false) {
