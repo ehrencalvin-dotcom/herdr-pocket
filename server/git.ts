@@ -60,7 +60,7 @@ export function parseLog(out: string, ahead: number): Commit[] {
   });
 }
 
-const CHECK_STATE = (c: any): Check["state"] => {
+export const CHECK_STATE = (c: any): Check["state"] => {
   const v = String(c?.conclusion || c?.state || c?.status || "").toUpperCase();
   if (/SUCCESS|NEUTRAL/.test(v)) return "ok";
   if (/SKIPPED|CANCELLED|STALE/.test(v)) return "skip";

@@ -71,7 +71,7 @@ import { qrSvg } from "./qr.ts";
 import { makeExport, readExport, applyImport, BackupError } from "./backup.ts";
 import { githubRepo } from "./update.ts";
 import { checkReleaseImage, checkReleaseGit, channelFor } from "./release.ts";
-import { appState, type AppState } from "./prtest.ts";
+import { appState, canTestPrs, listPrs, switchPr, leavePr, guardReady, unitOf, markHealthy, takeRollback, readMarker, worktreeLock, GUARD_MISSING, PR_CHANGED, type AppState } from "./prtest.ts";
 import { dockerMode, checkImageUpdate, applyImageUpdate, restartAgents, syncBusy } from "./dockerops.ts";
 import { ctlRequest, ctlAvailable, ctlFailure } from "./ctlclient.ts";
 import { BrowserPower, PowerError } from "./browserpower.ts";
@@ -180,6 +180,17 @@ async function runUpdateCheck() {
 }
 setTimeout(runUpdateCheck, 20_000);
 setInterval(runUpdateCheck, 30 * 60_000);
+// PR testen: Berechtigung (Schreibrecht des gh-Kontos auf POCKET_REPO, origin zeigt auf dieses Repo) eine Stunde
+// im Speicher; schreibende Endpunkte fragen frisch (fresh = true)
+let prPerm: { at: number; ok: boolean } | null = null;
+async function prAllowed(fresh = false): Promise<boolean> {
+  if (DOCKER || !FEATURES.gh) return false;
+  if (!fresh && prPerm && Date.now() - prPerm.at < 60 * 60_000) return prPerm.ok;
+  const o = await exec(["git", "-C", APP_ROOT, "remote", "get-url", "origin"], { timeoutMs: 10_000 });
+  const ok = o.code === 0 && (githubRepo(o.out.trim()) || "").toLowerCase() === POCKET_REPO.toLowerCase() && await canTestPrs(exec, POCKET_REPO);
+  prPerm = { at: Date.now(), ok };
+  return ok;
+}
 // Einrichtungsassistent: Konten von Claude, Codex und GitHub anmelden (die CLIs laufen wie die Agents unter TOOL_ENV)
 const accounts = new Accounts({ env: TOOL_ENV, home: homedir() });
 async function setupView() {
@@ -1070,6 +1081,66 @@ async function route(req: Request, url: URL): Promise<Response> {
       throw e;
     }
   }
+  // Hinweis auf ein gescheitertes Update oder einen Rückfall aus dem PR-Test bleibt, bis er weggetippt wird
+  if (req.method === "POST" && p === "/api/update/failed/dismiss") { updateFailed = ""; broadcast({ type: "update", data: updateView() }); return json(updateView()); }
+  // ---------- PR testen (nur ohne Docker, nur mit Schreibrecht auf das Repo der App) ----------
+  if (p === "/api/prtest" || p.startsWith("/api/prtest/")) {
+    if (DOCKER) return fail(409, "PR testen gibt es nur ohne Docker");
+    if (req.method === "GET" && p === "/api/prtest") {
+      if (!(await prAllowed())) return json({ allowed: false });
+      const unit = unitOf();
+      const state = await appState(exec, APP_ROOT, STATE_DIR);
+      try {
+        return json({ allowed: true, guard: !!unit && guardReady(homedir(), unit), lock: state.lock, state, prs: await listPrs(exec, APP_ROOT, POCKET_REPO) });
+      } catch (e: any) { if (e instanceof UpdateError) return fail(e.status, e.message); throw e; }
+    }
+    if (req.method === "POST" && p === "/api/prtest/switch") {
+      if (updateBusy) return fail(409, "Update läuft schon");
+      const b = await body();
+      const number = Number(b.number), sha = String(b.sha || "");
+      if (!Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{40}$/.test(sha)) return fail(400, "PR-Nummer oder Stand fehlt");
+      if (!(await prAllowed(true))) return fail(403, "Keine Berechtigung, PRs zu testen");
+      const unit = unitOf();
+      if (!unit || !guardReady(homedir(), unit)) return fail(409, GUARD_MISSING);
+      const lock = await worktreeLock(exec, APP_ROOT);
+      if (lock) return fail(409, lock);
+      updateBusy = true; broadcast({ type: "update", data: updateView() });
+      try {
+        const pr = (await listPrs(exec, APP_ROOT, POCKET_REPO)).find(x => x.number === number);
+        if (!pr) throw new UpdateError(409, "Diesen PR gibt es nicht mehr oder er ist geschlossen");
+        if (pr.sha !== sha) throw new UpdateError(409, PR_CHANGED);
+        if (pr.tooOld) throw new UpdateError(409, "Dieser PR ist zu alt zum Testen, erst auf main rebasen");
+        if (pr.ci !== "ok") throw new UpdateError(409, "Die Tests auf GitHub sind für diesen PR nicht grün");
+        const m = await switchPr(exec, { root: APP_ROOT, stateDir: STATE_DIR, repo: POCKET_REPO, bun: process.execPath, unit, number, expectSha: sha, title: pr.title });
+        activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Testversion gestartet", d: "PR #" + m.number + " " + m.title });
+        // Antwort noch rausschicken, dann beenden: systemd startet mit dem PR-Stand (Restart=on-failure)
+        setTimeout(() => process.exit(75), 800);
+        return json({ ok: true, marker: m, restarting: true });
+      } catch (e: any) {
+        updateBusy = false; broadcast({ type: "update", data: updateView() });
+        if (e instanceof UpdateError) return fail(e.status, e.message);
+        throw e;
+      }
+    }
+    if (req.method === "POST" && p === "/api/prtest/leave") {
+      if (updateBusy) return fail(409, "Update läuft schon");
+      const b = await body();
+      // Zurück geht auch, wenn gh inzwischen abgemeldet ist, solange ein PR-Test läuft: es führt nur auf den
+      // gesicherten Production-Stand, nie auf fremden Code
+      if (!readMarker(STATE_DIR) && !(await prAllowed(true))) return fail(403, "Keine Berechtigung, PRs zu testen");
+      updateBusy = true; broadcast({ type: "update", data: updateView() });
+      try {
+        await leavePr(exec, { root: APP_ROOT, stateDir: STATE_DIR, bun: process.execPath, restore: b.restore === true });
+        activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Zurück zu Production", d: b.restore === true ? "Daten von vor dem Test zurückgespielt" : "" });
+        setTimeout(() => process.exit(75), 800);
+        return json({ ok: true, restarting: true });
+      } catch (e: any) {
+        updateBusy = false; broadcast({ type: "update", data: updateView() });
+        if (e instanceof UpdateError) return fail(e.status, e.message);
+        throw e;
+      }
+    }
+  }
   // Einrichtungsassistent: Stand der Konten, Anmeldung über die CLIs, „fertig“ merkt sich der Server
   if (req.method === "GET" && p === "/api/setup") return json(await setupView());
   if (req.method === "POST" && p === "/api/setup/done") { markSetupDone(STATE_DIR); return json({ ok: true }); }
@@ -1637,6 +1708,22 @@ const pushHub = new PushHub();
     activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Update fehlgeschlagen", d: f.msg });
     void pushHub.notifyAll({ title: tr("Update fehlgeschlagen", L()), body: tr(f.msg, L()), pane: "" }).catch(() => {});
   }
+}
+// PR-Test: der Wächter hat auf Production zurückgesetzt (pr-rollback.json), einmal melden; läuft ein PR-Test,
+// meldet sich dieser Stand nach einer Minute ohne Absturz gesund (Spec Abschnitte 6 und 7)
+if (!DOCKER) {
+  const rb = takeRollback(STATE_DIR);
+  if (rb) {
+    const msg = "PR #" + rb.number + " ließ sich nicht starten, zurück auf Production. Grund: " + rb.reason + (rb.codeReset ? "" : " Code nicht zurückgesetzt, bitte von Hand.");
+    updateFailed = msg;
+    activity.add({ s: "update", pane: "", project: "herdr-pocket", w: "Rückfall auf Production", d: msg + (rb.log ? "\n\n" + rb.log.slice(-3000) : "") });
+    void pushHub.notifyAll({ title: tr("Rückfall auf Production", L()), body: tr(msg, L()).slice(0, 180), pane: "" }).catch(() => {});
+    const token = telegramToken(STATE_DIR), chat = telegramOf(STATE_DIR)?.chat;
+    if (token && chat) void sendTelegram(token, chat, tr(msg, L())).catch(e => console.error("Telegram:", e));
+  }
+  if (readMarker(STATE_DIR)) setTimeout(() => {
+    void appState(exec, APP_ROOT, STATE_DIR).then(s => { if (s.kind === "prtest") markHealthy(STATE_DIR); }).catch(e => console.error("Gesundmeldung:", e));
+  }, 60_000);
 }
 hooks.onStatus.push((a, _from, to, s) => {
   if (!shouldNotify(to, s, new Date(), isPinned(mutes, a))) return;
