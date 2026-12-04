@@ -16,7 +16,7 @@
 
 # Antworten in install.conf: nur diese Schlüssel, nie als Shell-Code ausgeführt (die Datei liegt im Heimatordner,
 # den die Agents im Container schreiben können). Dieselbe Liste steht in docker/pocket-setup.sh.
-CONF_KEYS="AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN PREVIEW CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER"
+CONF_KEYS="AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN PREVIEW ZONE CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER"
 CONF_BAD=()
 
 # Wert aus install.conf lesen wie die Shell, aber ohne sie: 'a'\''b', a\ b, '' und einfache Zeichen; alles andere ist ungültig
@@ -60,13 +60,14 @@ parse_conf() {
   done < "$1"
 }
 
-# Zeitzone des Hosts: timedatectl, /etc/timezone, Link /etc/localtime; sonst UTC
+# Zeitzone: POCKET_TZ (z. B. für Server in UTC), sonst die des Hosts aus timedatectl, /etc/timezone, Link /etc/localtime; sonst UTC
 valid_tz() {
   [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$ ]] || return 1
   [ ! -d "${TZ_ROOT:-}/usr/share/zoneinfo" ] || [ -f "${TZ_ROOT:-}/usr/share/zoneinfo/$1" ]
 }
 detect_tz() {
   local z
+  if [ -n "${POCKET_TZ:-}" ] && valid_tz "$POCKET_TZ"; then printf '%s' "$POCKET_TZ"; return; fi
   z=$(timedatectl show -p Timezone --value 2>/dev/null) || z=""
   valid_tz "$z" || z=$(head -1 "${TZ_ROOT:-}/etc/timezone" 2>/dev/null) || z=""
   if ! valid_tz "$z" && [ -L "${TZ_ROOT:-}/etc/localtime" ]; then z=$(readlink "${TZ_ROOT:-}/etc/localtime"); z=${z##*zoneinfo/}; fi
@@ -331,7 +332,8 @@ doctor() {
     [ -n "$p" ] || continue
     if port_busy "$p"; then line "Port $p" "belegt"; else line "Port $p" "frei"; fi
   done
-  env_tz=$(envval TZ); host_tz=$(detect_tz)
+  # Gemerkte Zeitzone (POCKET_TZ beim letzten Lauf) gilt wie die des Hosts
+  env_tz=$(envval TZ); host_tz=$(POCKET_TZ=${POCKET_TZ:-$(sed -n 's/^ZONE=//p' "$CONF" 2>/dev/null | head -1)} detect_tz)
   if [ "$env_tz" = "$host_tz" ]; then line "Zeitzone" "$env_tz"; else problem "Zeitzone" "Container ${env_tz:-?}, Host $host_tz (install.sh erneut ausführen)"; fi
   legacy_scan "$BROWSER_DIR"
   [ ${#LEGACY_UNITS[@]} -eq 0 ] || problem "Alte Installation" "Dienste ${LEGACY_UNITS[*]} (bash install.sh --migrate)"
@@ -378,6 +380,9 @@ if [ -f "$CONF" ]; then
   parse_conf "$CONF"
   [ ${#CONF_BAD[@]} -eq 0 ] || warn "Ungültige Werte in $CONF übergangen: ${CONF_BAD[*]}"
 fi
+# Zeitzone für die Container: POCKET_TZ, sonst die beim letzten Lauf gemerkte; wird mit den Antworten gespeichert
+POCKET_TZ=${POCKET_TZ:-${ZONE:-}}
+if [ -n "$POCKET_TZ" ] && valid_tz "$POCKET_TZ"; then ZONE=$POCKET_TZ; else ZONE=; POCKET_TZ=; fi
 # Zeilen SCHLÜSSEL=wert von stdin übernehmen: nur bekannte Schlüssel (oder die als Argumente genannten) mit gültigem Wert;
 # leere Werte nur für LOCAL_MODEL. Mit KEEP=1 bleiben schon gesetzte Werte.
 apply_kv() {

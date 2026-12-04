@@ -76,6 +76,8 @@ check "TZ aus dem Link /etc/localtime" test "$(tz "")" = Europe/Berlin
 rm "$T/tz/etc/localtime"
 check "TZ sonst UTC" test "$(tz "")" = UTC
 check "TZ, die es nicht gibt: UTC" test "$(tz Mars/Olympus)" = UTC
+check "POCKET_TZ geht vor (Host in UTC)" test "$(POCKET_TZ=Europe/Berlin tz UTC)" = Europe/Berlin
+check "POCKET_TZ ungültig: Zeitzone des Hosts" test "$(POCKET_TZ='x;y' tz America/Argentina/Cordoba)" = America/Argentina/Cordoba
 
 # Port belegt: ss, sonst /proc/net/tcp
 printf '#!/bin/sh\necho "State Recv-Q Send-Q Local Address:Port Peer Address:Port"\n[ -n "$FAKE_BUSY" ] && case "$*" in *":$FAKE_BUSY"*) echo "LISTEN 0 4096 127.0.0.1:$FAKE_BUSY 0.0.0.0:*" ;; esac\n' > "$T/bin/ss"; chmod +x "$T/bin/ss"
@@ -177,6 +179,16 @@ check "Lauf endet mit 0" test $c = 0
 check "Lauf: Compose-Dateien aus dem Image" out "compose.yaml aktualisiert (aus dem Image)"
 check "Lauf: ctl.sh aus dem Image" cmp -s "$D/ctl.sh" "$REPO/docker/ctl.sh"
 check "Lauf: TZ des Hosts in .env" grep -qx 'TZ=Europe/Berlin' "$D/.env"
+POCKET_TZ=America/Argentina/Cordoba inst --yes
+check "POCKET_TZ: in .env" grep -qx 'TZ=America/Argentina/Cordoba' "$D/.env"
+check "POCKET_TZ: gemerkt" grep -qx 'ZONE=America/Argentina/Cordoba' "$S/install.conf"
+inst --yes
+check "gemerkte Zeitzone gilt beim nächsten Lauf" grep -qx 'TZ=America/Argentina/Cordoba' "$D/.env"
+inst --doctor
+check "Diagnose: gemerkte Zeitzone ist kein Problem" not out "Container America/Argentina/Cordoba, Host"
+check "Diagnose: zeigt die Zeitzone" out "America/Argentina/Cordoba"
+sed -i 's/^ZONE=.*/ZONE=/' "$S/install.conf"; inst --yes
+check "ohne gemerkte Zeitzone wieder die des Hosts" grep -qx 'TZ=Europe/Berlin' "$D/.env"
 check "Lauf: Socket aus DOCKER_HOST" grep -qx "DOCKER_SOCK=$T/docker.sock" "$D/.env"
 check "Lauf: install.conf ohne Shell-Code lesbar" grep -qx "PROJECTS='~/src'" "$S/install.conf"
 check "Lauf: up gestartet" logged "up -d --remove-orphans"
