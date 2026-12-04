@@ -29,4 +29,4 @@ The app only connects to third parties for features you use:
 
 The coding agents themselves (Claude Code, Codex, opencode) talk to their providers under their own terms; herdr-pocket does not change that.
 
-Fonts and all other assets are served by your own server; the app loads nothing from third-party CDNs.
+Fonts and all other assets are served by your own server; the app loads nothing from third-party CDNs. If Cloudflare Web Analytics is switched on for your domain, Cloudflare injects its beacon script into pages; the app's Content Security Policy blocks it.
