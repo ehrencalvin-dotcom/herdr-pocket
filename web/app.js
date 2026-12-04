@@ -732,13 +732,38 @@
       d.map(x => diffHTML(x, true, relPath(a, x.f))).join("") + '</div>';
   }
   // Review mit Zeilenkommentaren: pro Agent gesammelt (auch über Dateien und Neustarts der App), bis zum Senden
-  // Eintrag: { id, f: Datei, k: "+" | "-" | " ", n: Zeilennummer (neuer Stand, bei "-" alter Stand), line: Inhalt, text }
-  const reviews = store.get("reviews", {}) || {};
-  const reviewOf = id => (id && Array.isArray(reviews[id]) ? reviews[id] : []);
-  const relPath = (a, f) => f.startsWith(a.cwd + "/") ? f.slice(a.cwd.length + 1) : home(f);
+  // Eintrag: { id, f: Datei, k: "+" | "-" | " ", n: Zeilennummer (neuer Stand, bei "-" alter Stand), line: Inhalt, text,
+  // home: fester Ordner des Agents, at: angelegt }. Die Pane-ID allein reicht nicht: ein neuer Agent kann dieselbe bekommen.
+  const RV_LINE = 500, RV_TEXT = 4000, RV_MAX = 200, RV_KEEP = 7 * 86_400_000;
+  const reviews = (() => { const r = store.get("reviews", {}); return r && typeof r === "object" && !Array.isArray(r) ? r : {}; })();
+  // Fester Ordner der Pane (cwd wandert mit dem laufenden Befehl); ältere Server kennen nur cwd
+  const paneHome = a => (a && (a.home || a.cwd)) || "";
+  const reviewOf = id => { const a = id && byId(id), h = paneHome(a); return a && h && Array.isArray(reviews[id]) ? reviews[id].filter(c => c.home === h) : []; };
+  const reviewCount = () => Object.values(reviews).reduce((n, l) => n + (Array.isArray(l) ? l.length : 0), 0);
+  const relPath = (a, f) => { const h = paneHome(a); return h && f.startsWith(h + "/") ? f.slice(h.length + 1) : home(f); };
+  // list: die Kommentare, die zum jetzigen Agent der Pane gehören; die übrigen Einträge der Pane bleiben unberührt
   function saveReviews(id, list) {
-    if (list.length) reviews[id] = list; else delete reviews[id];
+    const h = paneHome(byId(id));
+    const rest = (Array.isArray(reviews[id]) ? reviews[id] : []).filter(c => c.home !== h);
+    const all = rest.concat(list);
+    if (all.length) reviews[id] = all; else delete reviews[id];
     store.set("reviews", reviews);
+  }
+  // Bei jedem Zustand: Kommentare an Panes, auf denen jetzt ein Agent mit anderem Ordner läuft, verwerfen.
+  // Panes ohne Agent nur nach 7 Tagen, und nie bei leerem Zustand oder ohne Verbindung zu herdr.
+  function pruneReviews(next) {
+    if (!next || next.ok === false || !Array.isArray(next.agents) || !next.agents.length) return;
+    let changed = false;
+    for (const id of Object.keys(reviews)) {
+      const list = Array.isArray(reviews[id]) ? reviews[id] : [];
+      const a = next.agents.find(x => x.id === id), h = paneHome(a);
+      // Einträge einer älteren App ohne Ordner gehören dem Agent, der jetzt auf der Pane läuft
+      if (h) list.forEach(c => { if (!c.home) { c.home = h; changed = true; } });
+      const keep = list.filter(c => c && (h ? c.home === h : Date.now() - (Number(c.at) || Date.now()) < RV_KEEP));
+      if (keep.length !== list.length || !Array.isArray(reviews[id])) changed = true;
+      if (keep.length) reviews[id] = keep; else delete reviews[id];
+    }
+    if (changed) store.set("reviews", reviews);
   }
   function reviewBarHTML(a) {
     const list = reviewOf(a.id);
@@ -758,15 +783,17 @@
     $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Kommentar zur Zeile"><div class="grab"></div><h2>Kommentar zur Zeile</h2>' +
       '<div class="hint" data-noi18n><code>' + esc(where) + '</code></div>' +
       '<pre class="rvline" data-noi18n>' + esc((rvTarget.k === " " ? " " : rvTarget.k) + rvTarget.line) + '</pre>' +
-      '<div class="field"><label for="rvText">Kommentar</label><textarea id="rvText" rows="3" placeholder="Was soll der Agent hier ändern?"></textarea></div>' +
+      '<div class="field"><label for="rvText">Kommentar</label><textarea id="rvText" rows="3" maxlength="4000" placeholder="Was soll der Agent hier ändern?"></textarea></div>' +
       '<div class="btnrow"><button type="button" class="btn primary" data-rv-save style="flex:1">Merken</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
     const ta = $("#rvText"); if (ta) try { ta.focus(); } catch (_) {}
   }
   function reviewSave() {
     const ta = $("#rvText"), r = rvTarget; if (!ta || !r) return;
-    const text = ta.value.trim();
+    const text = ta.value.trim().slice(0, RV_TEXT), h = paneHome(byId(r.agent));
     if (!text) { toast("Bitte einen Kommentar eintippen"); return; }
-    saveReviews(r.agent, reviewOf(r.agent).concat([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), f: r.f, k: r.k, n: r.n, line: r.line, text }]));
+    if (!h) { rvTarget = null; closeSheet(); return; }
+    if (reviewCount() >= RV_MAX) { toast("Höchstens 200 Kommentare, bitte erst senden oder verwerfen"); return; }
+    saveReviews(r.agent, reviewOf(r.agent).concat([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), f: r.f, k: r.k, n: r.n, line: String(r.line || "").slice(0, RV_LINE), text, home: h, at: Date.now() }]));
     rvTarget = null; closeSheet(); renderMain();
   }
   function reviewSend() {
@@ -948,12 +975,37 @@
   // Verlauf als Markdown (kopieren, teilen): Kopf mit Projekt, Agent und Datum, dann die Nachrichten im Wechsel,
   // Werkzeuge, Befehle und Dateiänderungen knapp als Zeile
   const chatTitle = a => a.project + (a.title && a.title !== a.project ? ": " + a.title : "");
+  // Naheliegende Geheimnisse maskieren, bevor der Verlauf das Gerät verlässt (dieselben Regeln wie redact() in server/bugreport.ts;
+  // Werte nach token= u. Ä. enden zusätzlich am &, damit der Rest einer URL lesbar bleibt)
+  const SECRET_RULES = [
+    [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "<privater-schlüssel>"],
+    [/\bsk-ant-[\w-]{10,}/g, "<schlüssel>"],
+    [/\bsk-[A-Za-z0-9_-]{20,}/g, "<schlüssel>"],
+    [/\bgsk_[A-Za-z0-9]{10,}/g, "<schlüssel>"],
+    [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, "<schlüssel>"],
+    [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "<schlüssel>"],
+    [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, "<schlüssel>"],
+    [/\bAKIA[0-9A-Z]{16}\b/g, "<schlüssel>"],
+    [/\bAIza[0-9A-Za-z_-]{30,}/g, "<schlüssel>"],
+    [/\b\d{6,12}:AA[A-Za-z0-9_-]{30,}/g, "<telegram-token>"],
+    [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, "<jwt>"],
+    [/\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "$1 <geheim>"],
+    [/\b(Authorization["']?\s*[:=]\s*["']?)(?!(?:Bearer|Basic|token)\s)[^\s"',;<]{6,}/gi, "$1<geheim>"],
+    [/\b((?:api[_-]?key|secret|token|password|passwort|pwd|auth)["']?\s*[:=]\s*["']?)[^\s"',;&<]{6,}/gi, "$1<geheim>"],
+    [/(https?:\/\/)[^\s/:@]+:[^\s/@]+@/g, "$1<zugang>@"],
+  ];
+  const redactSecrets = t => SECRET_RULES.reduce((s, [re, rep]) => s.replace(re, rep), String(t));
+  // Farb- und Steuercodes aus dem Terminal raus, Zeilenumbruch und Tab bleiben
+  const stripCtl = t => String(t).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
   async function chatMarkdown(a) {
     if (!feeds[a.id]) await loadFeed(a.id);
-    const feed = (feeds[a.id] || {}).feed || [];
+    const F = feeds[a.id] || {}, feed = F.feed || [];
+    // Der Server schickt nur das Ende des Verlaufs: ausdrücklich (truncated) oder erkennbar an voller Länge bzw. einem Anfang ohne deine Nachricht
+    const cut = typeof F.truncated === "boolean" ? F.truncated : feed.length >= 300 || (feed.length > 0 && feed[0].t !== "user" && feed[0].t !== "bash");
     const code = v => { let s = String(v || "").replace(/\s+/g, " ").trim(); if (s.length > 200) s = s.slice(0, 199) + "…"; return s.includes("`") ? "`` " + s + " ``" : "`" + s + "`"; };
     const who = kindName(a), model = a.model ? (isClaude(a) ? modelName(a.model) : engModelName(a.kind, a.model)) : "";
-    const out = ["# " + chatTitle(a), "", "- " + T("Agent") + ": " + who + (model ? " (" + model + ")" : ""), "- " + T("Ordner") + ": " + home(a.cwd), "- " + T("Datum") + ": " + new Date().toLocaleString(I18N.locale())];
+    const out = ["# " + chatTitle(a), "", "- " + T("Agent") + ": " + who + (model ? " (" + model + ")" : ""), "- " + T("Ordner") + ": " + home(paneHome(a)), "- " + T("Datum") + ": " + new Date().toLocaleString(I18N.locale())];
+    if (cut) out.push("", T("(Ältere Nachrichten sind nicht enthalten.)"));
     let role = null;
     const say = (r, text) => { if (r !== role) { out.push("", "## " + (r === "user" ? T("Du") : who)); role = r; } out.push("", text); };
     for (const x of feed) {
@@ -964,7 +1016,7 @@
       else if (x.t === "diff") say("agent", "- " + T(/^@@ -0,0 /.test((x.lines || [])[0] || "") ? "Neu" : "Bearbeitet") + ": " + relPath(a, x.f) + " (+" + x.add + " −" + x.del + ")");
       else if (x.t === "compact") say("agent", "- " + T("Verlauf zusammengefasst"));
     }
-    return out.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+    return redactSecrets(stripCtl(out.join("\n"))).replace(/\n{3,}/g, "\n\n") + "\n";
   }
   function gitPrompt(text, label) {
     const id = state.agent; if (!id) return;
@@ -2641,11 +2693,19 @@
   }
   // Stopp: unterbricht den laufenden Schritt mit Esc (Claude Code und Codex einmal; opencode will Esc zweimal,
   // das erste zeigt nur "esc again to interrupt")
+  // Vor jedem Esc den Status frisch holen: während der Rückfrage kann der Agent fertig geworden sein, und Esc
+  // im Leerlauf löscht bei manchen Agents die Eingabe oder öffnet ein Menü
+  async function stillWorking(id) {
+    try { onState(await API.get("/api/state")); } catch (_) {}
+    const a = byId(id);
+    return !!a && a.status === "working";
+  }
   async function stopAgent(id) {
     const a = byId(id); if (!a) return;
     try {
+      if (!(await stillWorking(id))) { toast("Der Agent arbeitet nicht mehr"); return; }
       await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] });
-      if (a.kind === "opencode") { await new Promise(r => setTimeout(r, 300)); await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] }); }
+      if (a.kind === "opencode") { await new Promise(r => setTimeout(r, 300)); if (await stillWorking(id)) await API.post("/api/panes/" + enc(id) + "/keys", { keys: ["esc"] }); }
       toast("Unterbrochen");
       setTimeout(() => loadFeed(id), 600); setTimeout(refreshState, 1200);
     } catch (e) { toast(e.message); }
@@ -3474,6 +3534,7 @@
       if (a) a.pinned = pinPending[k];
     }
     S = next; loaded = true;
+    pruneReviews(next);
     appBadge();
     if (prev.agents.length) autoSpeak(prev);
     noteDialogs();

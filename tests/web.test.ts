@@ -115,7 +115,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/prompt") && blockSend) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: await req.json().catch(() => null) }); return new Response(JSON.stringify({ error: "Im Terminal ist ein Menü offen. Erst bedienen oder mit Esc schließen, dann senden." }), { status: 409, headers: { "content-type": "application/json" } }); }
       if (u.pathname.endsWith("/commands") && manyCmds) return J({ commands: Array.from({ length: 20 }, (_, i) => ({ name: "cmd" + i, desc: "" })) });
       if (u.pathname.endsWith("/commands")) return J({ commands: [{ name: "clear", desc: "Leeren" }, { name: "compact", desc: "Zusammenfassen" }, { name: "commit-commands:commit", desc: "Commit" }, { name: "mcp", desc: "MCP" }] });
-      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null, tip: quickTip });
+      if (u.pathname.endsWith("/feed") && quickFeed) return J({ feed: quickFeed, screen: null, dialog: null, tip: quickTip, ...quickFeedExtra });
       if (u.pathname.endsWith("/feed") && withBash) return J({ feed: [{ t: "text", v: "Bitte so:\n```\n! ping -c 1 gw\n```" }, { t: "bash", cmd: "ping -c 1 gw", at: Date.parse("2026-12-02T22:47:17Z"), out: "PING gw\n1 received", err: "warn <x>" }, { t: "bash", cmd: "sleep 9", at: Date.parse("2026-12-02T22:50:00Z") }, { t: "text", v: "Ok" }], screen: null, dialog: null });
       if (u.pathname.endsWith("/feed") && withHist) return J({ feed: [{ t: "user", v: "erste" }, { t: "text", v: "Antwort" }, { t: "user", v: "zweite\nmit Zeile" }, { t: "user", v: "dritte" }], screen: null, dialog: null, tip: null, auth: null, panel: null });
       if (u.pathname.endsWith("/feed") && withSpinner) return J({ feed: [{ t: "user", v: "a" }, { t: "tool", k: "Bash", a: "x", s: "ok" }, { t: "tool", k: "Bash", a: "y", s: "ok" }, { t: "user", v: "b" }, { t: "tool", k: "Bash", a: "z", s: "ok" }, { t: "tool", k: "Read", a: "q", s: "ok" }], screen: null, dialog: null, tip: null, auth: null, panel: null, spinner: { secs: 647, tokens: "11.2k", note: "thinking" }, pending: ["Und das <hier> bitte auch"] });
@@ -178,6 +178,7 @@ let withSpinner = false;
 let withHist = false;
 let withBash = false;
 let quickFeed: any[] | null = null;
+let quickFeedExtra: any = {};
 let quickTip: any = null;
 let manyCmds = false;
 let blockSend = false;
@@ -3952,6 +3953,75 @@ test("Review: Kommentare bleiben bis zum Senden pro Agent erhalten; auf Englisch
   } finally { LANG = "de"; }
 });
 
+test("Review: Kommentare gehören zu Pane und festem Ordner, fremde und alte werden verworfen", async () => {
+  const day = 86_400_000, now = Date.now();
+  const RV = (id: string, home: string | undefined, at: number) => ({ id, f: "a.ts", k: "+", n: 1, line: "b", text: id, ...(home ? { home } : {}), at });
+  const seed = {
+    "w1:p2": [RV("eigen", "/home/alex/src/idlegame", now), RV("fremd", "/home/alex/src/anderes", now), RV("alt", undefined, now)],
+    "w1:p7": [RV("neu", "/home/alex/src/weg", now - day), RV("uralt", "/home/alex/src/weg", now - 8 * day)],
+  };
+  const a2 = STATE.agents[1] as any;
+  // Agent sitzt fest in idlegame, sein Befehl läuft gerade in einem Unterordner
+  a2.home = "/home/alex/src/idlegame"; a2.cwd = "/home/alex/src/idlegame/web";
+  try {
+    const w = await boot(w => { w.localStorage.setItem("herdr:reviews", JSON.stringify(seed)); });
+    const d = w.document;
+    const saved = () => JSON.parse(w.localStorage.getItem("herdr:reviews")!);
+    // Fremder Ordner weg, Eintrag ohne Ordner (ältere App) gehört jetzt diesem Agent, verschwundene Pane: nur über 7 Tage alte weg
+    expect(saved()["w1:p2"].map((c: any) => c.id)).toEqual(["eigen", "alt"]);
+    expect(saved()["w1:p2"][1].home).toBe("/home/alex/src/idlegame");
+    expect(saved()["w1:p7"].map((c: any) => c.id)).toEqual(["neu"]);
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    expect(d.querySelector("[data-rv-send]")!.textContent).toBe("Review senden (2)");
+    // Pfad relativ zum festen Ordner, nicht zum wandernden cwd
+    await rvComment(w, d.querySelector('.changes .diff:not(.gdiff) [data-rvk="+"]'), "x".repeat(5000));
+    const mine = saved()["w1:p2"];
+    expect(mine.length).toBe(3);
+    expect(mine[2].f).toBe("a.ts");
+    expect(mine[2].home).toBe("/home/alex/src/idlegame");
+    expect(mine[2].text.length).toBe(4000);
+    expect(typeof mine[2].at).toBe("number");
+    // Leerer Zustand oder herdr weg: nichts verwerfen
+    FakeWS.last!.push({ type: "state", data: { ...STATE, agents: [] } });
+    await tick(30);
+    FakeWS.last!.push({ type: "state", data: { ...STATE, ok: false, agents: [{ ...a2, id: "w1:p7" }] } });
+    await tick(30);
+    expect(saved()["w1:p7"].length).toBe(1);
+    expect(saved()["w1:p2"].length).toBe(3);
+    // Neuer Agent mit anderem Ordner auf derselben Pane: alte Kommentare weg
+    FakeWS.last!.push({ type: "state", data: { ...STATE, agents: STATE.agents.map(a => a.id === "w1:p2" ? { ...a, home: "/home/alex/src/neu", cwd: "/home/alex/src/neu" } : a) } });
+    await tick(30);
+    expect(saved()["w1:p2"]).toBeUndefined();
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.home; a2.cwd = "/home/alex/src/idlegame"; }
+});
+
+test("Review: gespeicherte Zeile gekürzt, höchstens 200 Kommentare insgesamt", async () => {
+  const longLine = "y".repeat(900);
+  const open = async (w: any) => {
+    (w.document.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (w.document.querySelector('[data-view="changes"]') as any).click();
+    await tick(150);
+    const row = w.document.querySelector('.changes .diff:not(.gdiff) [data-rvk="+"]') as any;
+    row.dataset.rvl = longLine;
+    return row;
+  };
+  let w = await boot();
+  await rvComment(w, await open(w), "Kurz");
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"][0].line.length).toBe(500);
+  await w.happyDOM.abort(); w.close();
+  const many = Array.from({ length: 200 }, (_, i) => ({ id: "r" + i, f: "a.ts", k: "+", n: 1, line: "b", text: "t", home: "/home/alex/src/smarthome", at: Date.now() }));
+  w = await boot(w => { w.localStorage.setItem("herdr:reviews", JSON.stringify({ "w1:p1": many })); });
+  await rvComment(w, await open(w), "Zu viel");
+  expect(w.document.getElementById("toast")!.textContent).toBe("Höchstens 200 Kommentare, bitte erst senden oder verwerfen");
+  expect(JSON.parse(w.localStorage.getItem("herdr:reviews")!)["w1:p2"]).toBeUndefined();
+  await w.happyDOM.abort(); w.close();
+});
+
 test("Agent-Menü: Verlauf als Markdown kopieren und teilen", async () => {
   quickFeed = [{ t: "user", v: "Mach X" }, { t: "tool", k: "Bash", a: "ls -la\n  | grep `x`", s: "ok" }, { t: "text", v: "Erledigt **fett**" }, { t: "diff", f: "/home/alex/src/idlegame/a.ts", add: 1, del: 2, lines: ["@@ -1 +1 @@", "-a", "+b"] }, { t: "user", v: "Danke" }];
   try {
@@ -3989,6 +4059,47 @@ test("Agent-Menü: Verlauf als Markdown kopieren und teilen", async () => {
     expect(labels).not.toContain("Verlauf als Markdown teilen");
     await w2.happyDOM.abort(); w2.close();
   } finally { quickFeed = null; }
+});
+
+test("Verlauf als Markdown: ohne Steuerzeichen, Geheimnisse maskiert, Hinweis bei gekürztem Verlauf", async () => {
+  const md = async (feed: any[], extra: any = {}) => {
+    quickFeed = feed; quickFeedExtra = extra;
+    let copied = "";
+    const w = await boot(win => { Object.defineProperty(win.navigator, "clipboard", { configurable: true, value: { writeText: async (v: string) => { copied = v; } } }); });
+    const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    (d.querySelector("[data-agent-menu]") as any).click();
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Verlauf als Markdown kopieren") as any).click();
+    await tick(60);
+    await w.happyDOM.abort(); w.close();
+    return copied;
+  };
+  const OLD = "(Ältere Nachrichten sind nicht enthalten.)";
+  try {
+    const secrets = [
+      "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123' https://x.test/?token=supersecret123&q=1",
+      "Schlüssel sk-ant-api03-abcdefghijklmnopqrstuv und sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX",
+      "gh ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 und github_pat_11ABCDEFGHIJKLMNOPQRSTUV",
+      "slack xoxb-1234567890-abcdefghij aws AKIAABCDEFGHIJKLMNOP",
+      "password=hunter2hunter api_key: 'k3y-geheim-123'",
+    ];
+    let out = await md([{ t: "user", v: "Farbe \x1b[31mrot\x1b[0m\x07 Ende" }, { t: "text", v: secrets.join("\n") }, { t: "bash", cmd: "export TOKEN=abcdef123456 \x1b[?25l" }]);
+    expect(out).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
+    expect(out).toContain("Farbe rot Ende");
+    for (const leak of ["abcdefghijklmnopqrstuvwxyz0123", "supersecret123", "sk-ant-api03", "sk-proj-", "ghp_", "github_pat_", "xoxb-", "AKIAABCDEFGHIJKLMNOP", "hunter2hunter", "k3y-geheim-123", "abcdef123456"]) expect(out).not.toContain(leak);
+    expect(out).toContain("Authorization: Bearer <geheim>");
+    expect(out).toContain("&q=1");
+    expect(out).not.toContain(OLD);
+    // Verlauf beginnt mitten in der Sitzung: Hinweis unter dem Kopf
+    out = await md([{ t: "text", v: "Antwort" }, { t: "user", v: "Danke" }]);
+    expect(out).toMatch(/- Datum: [^\n]*\n\n\(Ältere Nachrichten sind nicht enthalten\.\)\n\n## Claude/);
+    // Server sagt es ausdrücklich
+    out = await md([{ t: "user", v: "Hallo" }], { truncated: true });
+    expect(out).toContain(OLD);
+    out = await md([{ t: "text", v: "Hallo" }], { truncated: false });
+    expect(out).not.toContain(OLD);
+  } finally { quickFeed = null; quickFeedExtra = {}; }
 });
 
 test("Stopp-Knopf: nur solange der Agent arbeitet, nach Rückfrage Esc an den Agent (opencode zweimal)", async () => {
@@ -4030,6 +4141,43 @@ test("Stopp-Knopf: nur solange der Agent arbeitet, nach Rückfrage Esc an den Ag
     expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body)).toEqual([{ keys: ["esc"] }, { keys: ["esc"] }]);
     await w.happyDOM.abort(); w.close();
   } finally { delete a2.kind; }
+});
+
+test("Stopp-Knopf: prüft nach der Rückfrage den Status neu; opencode bekommt den zweiten Esc nur, solange er noch arbeitet", async () => {
+  const a2 = STATE.agents[1] as any;
+  const confirmStop = async (d: any) => {
+    (d.querySelector(".dhead [data-stop]") as any).click();
+    await tick(20);
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+  };
+  try {
+    // Während die Rückfrage offen war, ist der Agent fertig geworden
+    let w = await boot(); let d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    calls.length = 0;
+    (d.querySelector(".dhead [data-stop]") as any).click();
+    await tick(20);
+    a2.status = "done";
+    ([...d.querySelectorAll("#sheetHost button")].find((b: any) => b.textContent === "Unterbrechen") as any).click();
+    await tick(80);
+    expect(calls.some(c => c.p === "/api/state")).toBe(true);
+    expect(calls.filter(c => c.p.endsWith("/keys")).length).toBe(0);
+    expect(d.getElementById("toast")!.textContent).toBe("Der Agent arbeitet nicht mehr");
+    await w.happyDOM.abort(); w.close();
+    // opencode hört schon nach dem ersten Esc auf: kein zweiter
+    a2.status = "working"; a2.kind = "opencode";
+    w = await boot(); d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    calls.length = 0;
+    await confirmStop(d);
+    await tick(100);
+    a2.status = "done";
+    await tick(500);
+    expect(calls.filter(c => c.p === "/api/panes/w1:p2/keys").map(c => c.body)).toEqual([{ keys: ["esc"] }]);
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.kind; a2.status = "working"; }
 });
 
 // Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
@@ -4088,6 +4236,32 @@ test("Service Worker: Freigabe mit Erlauben und Ablehnen direkt aus der Mitteilu
   expect(s.shown[0].actions).toEqual([{ action: "approve", title: "Allow" }, { action: "deny", title: "Deny" }]);
   await s.click({ pane: "w1:p1", hash: "h" }, "approve");
   expect(s.shown[1].title).toBe("Allowed");
+});
+
+test("Service Worker: nach Erlauben oder Ablehnen aus der Mitteilung sinkt der Zähler am App-Symbol", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  let okNow = true;
+  const s = loadSw(src, "de-DE", () => Promise.resolve({ ok: okNow, status: okNow ? 200 : 409 }));
+  const badge: any[] = [];
+  s.self.navigator.setAppBadge = async (n?: number) => { badge.push(n); };
+  s.self.navigator.clearAppBadge = async () => { badge.push("clear"); };
+  await s.push({ title: "a wartet", body: "x", pane: "w1:p1", hash: "h1", actions: true, status: "blocked", waiting: 2 });
+  await s.click({ pane: "w1:p1", hash: "h1" }, "approve");
+  expect(badge).toEqual([2, 1]);
+  // Fehlgeschlagen: Zähler bleibt
+  okNow = false;
+  await s.click({ pane: "w1:p2", hash: "h2" }, "deny");
+  expect(badge).toEqual([2, 1]);
+  okNow = true;
+  await s.click({ pane: "w1:p2", hash: "h2" }, "deny");
+  expect(badge).toEqual([2, 1, "clear"]);
+  // Bei 0 nicht weiter nach unten
+  await s.click({ pane: "w1:p2", hash: "h3" }, "deny");
+  expect(badge).toEqual([2, 1, "clear"]);
+  // Älterer Server ohne Zahl: Wert unbekannt, nichts anfassen
+  await s.push({ title: "b wartet", body: "", pane: "w1:p3", hash: "h4", actions: true, status: "blocked" });
+  await s.click({ pane: "w1:p3", hash: "h4" }, "approve");
+  expect(badge).toEqual([2, 1, "clear", undefined]);
 });
 
 test("Git: Datei verwerfen nur nach Rückfrage, danach lädt Git neu, Fehler als Toast", async () => {
