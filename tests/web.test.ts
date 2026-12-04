@@ -23,6 +23,8 @@ const CODEX_MODELS = { model: "gpt-6-luna", effort: null, models: [
   { slug: "gpt-6-luna", name: "GPT-6-Luna", desc: "Schnell und günstig", efforts: ["low", "medium", "high"], effort: "medium" },
 ] };
 let srv: any;
+let SNIPS: any[] = [];
+let ACT: any[] = [];
 let runsentMock: Record<string, number> = {};
 let UPD: any = { available: true, blocker: null, busy: false, branch: "main", current: "aaaaaaa1111", latest: "bbbbbbb2222", behind: 2, ahead: 0, dirty: false, ci: "ok", ciUrl: "https://github.com/x/y/commit/b", checkedAt: Date.now(), commits: [{ sha: "bbbbbbb2222", at: 0, subject: "Neue Funktion" }, { sha: "ccccccc3333", at: 0, subject: "Fehler behoben" }] };
 const FEAT = { features: { kinds: ["claude"], localModel: "", telegram: true, mail: false, search: true, gh: true, browser: true }, avail: { claude: true, codex: false, opencode: true, rg: true, gh: true, browser: false, mailMcp: false }, answers: { state: "aus", agents: { claude: "aus", opencode: "aus" } }, usage: "fremd", tips: false };   // was der Server als gesendet kennt (geräteübergreifend)
@@ -41,6 +43,7 @@ beforeAll(() => {
       const J = (d: any) => Response.json(d);
       if (u.pathname.startsWith("/api/setup")) { const r = setupApi(req.method, u.pathname, body); if (r) return J(r); }
       if (u.pathname === "/api/browser/power") { const r = browserApi(req.method, body); if (r) return J(r); }
+      if (u.pathname.endsWith("/prompt") && body && (body.afterReset || body.at)) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body }); return J({ queued: true, at: body.at || Date.now() + 3600_000 }); }
       if (u.pathname.endsWith("/prompt") && body && body.runline) runsentMock[body.text] = Date.now();
       if (u.pathname.endsWith("/prompt") && promptDelay) await new Promise(r => setTimeout(r, promptDelay));
       if ((u.pathname.endsWith("/file") || u.pathname.endsWith("/image")) && uploadDelay) await new Promise(r => setTimeout(r, uploadDelay));
@@ -49,7 +52,7 @@ beforeAll(() => {
       if (u.pathname === "/api/models") return J({ ai: null, engines: [claudeCatalog(),
         { engine: "codex", name: "Codex", hint: "", model: CODEX_MODELS.model, models: CODEX_MODELS.models.map(m => ({ id: m.slug, name: m.name, desc: m.desc, efforts: m.efforts, effort: m.effort })) },
         { engine: "opencode", name: "opencode", hint: "", model: "litellm/qwen", models: [{ id: "litellm/qwen", name: "Qwen lokal", desc: "litellm", efforts: [], effort: null }, { id: "ollama/llama", name: "Llama", desc: "ollama", efforts: [], effort: null }] }] });
-      if (u.pathname === "/api/agents" && req.method === "POST") return J({ pane: "w1:p9" });
+      if (u.pathname === "/api/agents" && req.method === "POST") return body && body.worktree === "dup" ? Response.json({ error: "Den Ordner idlegame-dup gibt es schon" }, { status: 409 }) : J({ pane: "w1:p9", ...(body && body.worktree ? { worktree: "idlegame-" + body.worktree.replace(/\//g, "-") } : {}) });
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
@@ -69,6 +72,10 @@ beforeAll(() => {
       if (u.pathname === "/api/brief/summarize") return J({ ...BRIEF, items: BRIEF.items.map(x => ({ ...x, summary: "Login fertig, nichts offen." })), errors: [] });
       if (u.pathname.endsWith("/changes")) return J({ changes: [{ f: "/home/alex/src/idlegame/a.ts", lines: ["@@ -1 +1 @@", "-a", "+b"], add: 1, del: 1 }] });
       if (u.pathname.endsWith("/git")) return J(GIT);
+      if (u.pathname === "/api/snippets") { if (req.method === "PUT") SNIPS = body.snippets.map((x: any, i: number) => ({ id: x.id || "n" + i, title: x.title || x.text.slice(0, 60), text: x.text })); return J({ snippets: SNIPS }); }
+      if (u.pathname === "/api/doctor") return J({ checks: [{ id: "herdr", level: "ok", text: "herdr läuft und antwortet" }, { id: "disk", level: "warn", text: "Noch 8 GB frei", hint: "Bald aufräumen, Chrome und Updates brauchen mehrere GB" }, { id: "tool:codex", level: "error", text: "codex ist nicht installiert", hint: "Einrichtungsassistent öffnen <b>" }] });
+      if (u.pathname.endsWith("/git/discard")) return body.path === "neu.md" ? Response.json({ error: "Konflikte bitte den Agent lösen lassen" }, { status: 409 }) : J({ ok: true });
+      if (u.pathname.endsWith("/git/commit")) return body.message === "fail" ? Response.json({ error: "Nichts zu committen" }, { status: 409 }) : J({ ok: true, subject: body.message });
       if (u.pathname.endsWith("/git/diff")) { lastQuery = u.search; return J({ path: u.searchParams.get("path"), lines: ["@@ -1 +1 @@", "-alt", "+neu"], more: 0, binary: false }); }
       if (u.pathname === "/api/search") { lastQuery = u.search; return J(SEARCH); }
       if (u.pathname.endsWith("/resume")) return J({ pane: "w1:p2" });
@@ -78,7 +85,7 @@ beforeAll(() => {
       if (u.pathname.endsWith("/file")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/.config/herdr-app/uploads/2026-11-26T10-00-00-000Z/Rechnung_März.pdf" }); }
       if (u.pathname.endsWith("/image")) { calls.push({ m: req.method, p: decodeURIComponent(u.pathname), body: null }); return J({ path: "/home/alex/Bilder/herdr-app-x.png" }); }
       if (u.pathname === "/api/transcribe") return J({ text: "Hallo aus Groq" });
-      if (u.pathname === "/api/activity") return J({ entries: [] });
+      if (u.pathname === "/api/activity") return J({ entries: ACT });
       if (u.pathname === "/api/settings/voice" && req.method === "GET") return J(VOICE);
       if (u.pathname === "/api/settings/voice" && req.method === "PUT") return J({ ...VOICE, baseUrl: body.baseUrl, model: body.model, language: body.language, keyHint: body.key ? "sk-n…9999" : VOICE.keyHint, keySource: body.key ? "app" : VOICE.keySource });
       if (u.pathname === "/api/settings/voice/test") return J({ ok: true, ms: 231 });
@@ -3585,4 +3592,543 @@ test("Englisch: Vertrauens-Karte in Liste und Chat mit übersetzten Knöpfen, Or
     expect(card.querySelector("code")!.textContent).toBe("/home/alex/src/neu");
     await w.happyDOM.abort(); w.close();
   } finally { a.dialog = old; a.status = os; LANG = "de"; }
+});
+
+test("Git: Selbst committen mit eigener Nachricht, alle oder gewählte Dateien, Fehler als Toast", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(60);
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(80);
+  const open = () => (d.querySelector("[data-git-selfcommit]") as any).click();
+  open();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Selbst committen");
+  const boxes = () => [...d.querySelectorAll("#sheetHost [data-gc-path]")] as any[];
+  expect(boxes().map(b => b.dataset.gcPath)).toEqual(["src/a.ts", "neu.md"]);
+  expect(boxes().every(b => b.checked)).toBe(true);
+  calls.length = 0;
+  // Ohne Nachricht geht nichts raus
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(40);
+  expect(calls.some(c => c.p.endsWith("/git/commit"))).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Bitte eine Nachricht für den Commit angeben");
+  (d.getElementById("gcMsg") as any).value = "Login fertig";
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(80);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/git/commit")).toEqual({ m: "POST", p: "/api/agents/w1:p2/git/commit", body: { message: "Login fertig" } });
+  expect(calls.some(c => c.m === "GET" && c.p === "/api/agents/w1:p2/git")).toBe(true);
+  expect(d.querySelector("#sheetHost .sheet")).toBeNull();
+  // Nur eine Datei gewählt: paths geht mit
+  open();
+  boxes()[1].checked = false;
+  (d.getElementById("gcMsg") as any).value = "Nur a";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(80);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/git/commit")!.body).toEqual({ message: "Nur a", paths: ["src/a.ts"] });
+  // Keine Datei gewählt: Hinweis statt Anfrage
+  open();
+  boxes().forEach(b => { b.checked = false; });
+  (d.getElementById("gcMsg") as any).value = "x";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(40);
+  expect(calls.some(c => c.p.endsWith("/git/commit"))).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Keine Datei gewählt");
+  // Fehler vom Server: Toast, Sheet bleibt offen
+  boxes().forEach(b => { b.checked = true; });
+  (d.getElementById("gcMsg") as any).value = "fail";
+  (d.querySelector("#sheetHost [data-gc-send]") as any).click();
+  await tick(80);
+  expect(d.querySelector("#toast")!.textContent).toBe("Nichts zu committen");
+  expect(d.querySelector("#sheetHost .sheet")).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Stummschalten je Agent: Menüeintrag schickt muted, stumme Karte zeigt ein Symbol", async () => {
+  const w = await boot();
+  const d = w.document;
+  expect(d.querySelector('.card[data-card="w1:p2"] .mutemark')).toBeNull();
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-agent-menu]") as any).click();
+  const b = [...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Mitteilungen aus") as any;
+  expect(b).not.toBeUndefined();
+  calls.length = 0;
+  b.click();
+  await tick(60);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/mute")).toEqual({ m: "PUT", p: "/api/agents/w1:p2/mute", body: { muted: true } });
+  await w.happyDOM.abort(); w.close();
+  const a = STATE.agents[1] as any;
+  a.muted = true;
+  try {
+    const w2 = await boot();
+    const d2 = w2.document;
+    const mk = d2.querySelector('.card[data-card="w1:p2"] .mutemark') as any;
+    expect(mk).not.toBeNull();
+    expect(mk.getAttribute("title")).toBe("Mitteilungen aus");
+    expect(d2.querySelector('.card[data-card="w1:p1"] .mutemark')).toBeNull();
+    (d2.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d2.querySelector("[data-agent-menu]") as any).click();
+    const on = [...d2.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Mitteilungen an") as any;
+    calls.length = 0;
+    on.click();
+    await tick(60);
+    expect(calls.find(c => c.p === "/api/agents/w1:p2/mute")!.body).toEqual({ muted: false });
+    await w2.happyDOM.abort(); w2.close();
+  } finally { delete a.muted; }
+});
+
+test("Vorlagen: Knopf am Eingabefeld, Einfügen an der Cursorposition oder hinten, Anlegen, Bearbeiten, Löschen, Entwurf speichern", async () => {
+  SNIPS = [{ id: "s1", title: "Tests", text: "Bitte alle Tests laufen lassen." }, { id: "s2", title: "Review <b>", text: "Mach ein Review." }];
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  const ta = d.getElementById("msg") as any;
+  const openSn = async (focus = false) => {
+    const b = d.querySelector("[data-snippets]") as any;
+    if (focus) b.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+    b.click(); await tick(60);
+  };
+  await openSn();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Vorlagen");
+  const uses = () => [...d.querySelectorAll("#sheetHost [data-snip-use]")] as any[];
+  expect(uses().length).toBe(2);
+  // Titel ist Nutzerinhalt: maskiert und nicht übersetzt
+  expect(uses()[1].querySelector("b[data-noi18n]").textContent).toBe("Review <b>");
+  // Ohne Cursor im Feld: hinten anhängen
+  ta.value = "Hallo";
+  uses()[0].click();
+  await tick(30);
+  expect(ta.value).toBe("Hallo\nBitte alle Tests laufen lassen.");
+  expect(d.querySelector("#sheetHost .sheet")).toBeNull();
+  // Mit Cursor im Feld: an der Stelle einfügen
+  ta.value = "AB"; ta.focus(); ta.setSelectionRange(1, 1);
+  await openSn(true);
+  uses()[1].click();
+  await tick(30);
+  expect(ta.value).toBe("AMach ein Review.B");
+  // Neue Vorlage anlegen
+  await openSn();
+  (d.querySelector("#sheetHost [data-snip-new]") as any).click();
+  await tick(20);
+  (d.getElementById("snTitle") as any).value = "Deploy";
+  (d.getElementById("snText") as any).value = "Bitte deployen.";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-save]") as any).click();
+  await tick(60);
+  const put = calls.find(c => c.p === "/api/snippets" && c.m === "PUT")!;
+  expect(put.body.snippets.length).toBe(3);
+  expect(put.body.snippets[2]).toMatchObject({ title: "Deploy", text: "Bitte deployen." });
+  expect(uses().length).toBe(3);
+  // Bearbeiten
+  (d.querySelector('#sheetHost [data-snip-edit="s1"]') as any).click();
+  await tick(20);
+  expect((d.getElementById("snText") as any).value).toBe("Bitte alle Tests laufen lassen.");
+  (d.getElementById("snText") as any).value = "Nur die schnellen Tests.";
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-save]") as any).click();
+  await tick(60);
+  expect(calls.find(c => c.p === "/api/snippets")!.body.snippets[0]).toEqual({ id: "s1", title: "Tests", text: "Nur die schnellen Tests." });
+  // Leerer Text wird nicht gespeichert
+  (d.querySelector("#sheetHost [data-snip-new]") as any).click();
+  await tick(20);
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-save]") as any).click();
+  await tick(40);
+  expect(calls.some(c => c.p === "/api/snippets" && c.m === "PUT")).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Bitte einen Text für die Vorlage angeben");
+  (d.querySelector("#sheetHost [data-snip-back]") as any).click();
+  await tick(20);
+  // Löschen
+  (d.querySelector('#sheetHost [data-snip-edit="s2"]') as any).click();
+  await tick(20);
+  calls.length = 0;
+  (d.querySelector("#sheetHost [data-snip-del]") as any).click();
+  await tick(60);
+  expect(calls.find(c => c.p === "/api/snippets")!.body.snippets.map((x: any) => x.id)).not.toContain("s2");
+  expect(uses().length).toBe(2);
+  // Entwurf als Vorlage speichern
+  ta.value = "Mein Entwurf";
+  (d.querySelector("#sheetHost [data-snip-draft]") as any).click();
+  await tick(20);
+  expect((d.getElementById("snText") as any).value).toBe("Mein Entwurf");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Einstellungen: Systemzustand mit Ampel und Hinweis, Neu prüfen lädt erneut", async () => {
+  calls.length = 0;
+  const w = await openSettings();
+  const d = w.document;
+  await tick(60);
+  const g = d.getElementById("doctorGroup")!;
+  const rows = [...g.querySelectorAll(".dcheck")] as any[];
+  expect(rows.length).toBe(3);
+  expect(rows.map(r => r.querySelector(".lamp").className)).toEqual(["lamp ok", "lamp warn", "lamp error"]);
+  expect(rows[1].textContent).toContain("Noch 8 GB frei");
+  expect(rows[1].querySelector("small").textContent).toBe("Bald aufräumen, Chrome und Updates brauchen mehrere GB");
+  expect(rows[2].querySelector("small").textContent).toBe("Einrichtungsassistent öffnen <b>");
+  expect(rows[0].querySelector("small")).toBeNull();
+  expect(g.textContent).toContain("1 Fehler, 1 Warnung");
+  const n = calls.filter(c => c.p === "/api/doctor").length;
+  expect(n).toBe(1);
+  (g.querySelector("[data-doctor-run]") as any).click();
+  await tick(60);
+  expect(calls.filter(c => c.p === "/api/doctor").length).toBe(2);
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Einstellungen: Push-Details schalten notify.detail, Vorgabe an, ganzes Objekt geht mit", async () => {
+  const w = await openSettings();
+  const d = w.document;
+  const sw = d.querySelector('[data-sw="detail"]') as any;
+  expect(sw).not.toBeNull();
+  expect(sw.getAttribute("aria-checked")).toBe("true");
+  calls.length = 0;
+  sw.click();
+  await tick(40);
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  let put = calls.find(c => c.p === "/api/settings" && c.m === "PUT")!;
+  expect(put.body.notify).toEqual({ blocked: true, done: true, working: false, detail: false });
+  expect(put.body.quiet).toBe(true);
+  calls.length = 0;
+  (d.querySelector('[data-sw="done"]') as any).click();
+  await tick(40);
+  put = calls.find(c => c.p === "/api/settings" && c.m === "PUT")!;
+  expect(put.body.notify).toEqual({ blocked: true, done: false, working: false, detail: false });
+  calls.length = 0;
+  sw.click();
+  await tick(40);
+  expect(sw.getAttribute("aria-checked")).toBe("true");
+  expect(calls.find(c => c.p === "/api/settings" && c.m === "PUT")!.body.notify.detail).toBe(true);
+  await w.happyDOM.abort(); w.close();
+});
+
+// Service Worker mit gefälschtem self laden: Mitteilungen, Fenster und fetch werden mitgeschrieben
+function loadSw(src: string, lang: string, fetchImpl: (url: string, init: any) => Promise<any>) {
+  const h: Record<string, any> = {}, shown: any[] = [], opened: string[] = [], fetched: any[] = [];
+  const self: any = { addEventListener: (t: string, f: any) => { h[t] = f; }, navigator: { language: lang }, skipWaiting() {}, clients: { claim() {}, matchAll: async () => [], openWindow: async (u: string) => { opened.push(u); } },
+    registration: { showNotification: async (title: string, opts: any) => { shown.push({ title, ...opts }); } } };
+  const f = (url: string, init: any) => { fetched.push({ url, ...init, body: init && init.body ? JSON.parse(init.body) : undefined }); return fetchImpl(url, init); };
+  new Function("self", "fetch", "Response", "URL", src)(self, f, Response, URL);
+  const wait = async (ev: any) => { let p: any; await h[ev.type]({ ...ev.e, waitUntil: (x: any) => { p = x; } }); await p; };
+  return { h, shown, opened, fetched,
+    push: (d: any) => wait({ type: "push", e: { data: { json: () => d } } }),
+    click: (data: any, action = "") => { let closed = false; return wait({ type: "notificationclick", e: { action, notification: { data, close: () => { closed = true; } } } }).then(() => closed); } };
+}
+
+test("Service Worker: Freigabe mit Erlauben und Ablehnen direkt aus der Mitteilung", async () => {
+  const src = await Bun.file(join(WEB, "sw.js")).text();
+  const ok = () => Promise.resolve({ ok: true, status: 200 });
+  // Freigabefrage: Knöpfe in der Sprache des Geräts, Hash im data
+  let s = loadSw(src, "de-DE", ok);
+  await s.push({ title: "idlegame wartet auf dich", body: "rm -rf build", pane: "w1:p1", hash: "abc123", actions: true });
+  expect(s.shown[0].actions).toEqual([{ action: "approve", title: "Erlauben" }, { action: "deny", title: "Ablehnen" }]);
+  expect(s.shown[0].data).toEqual({ pane: "w1:p1", hash: "abc123" });
+  expect(s.shown[0].body).toBe("rm -rf build");
+  // Ohne actions keine Knöpfe
+  await s.push({ title: "x ist fertig", body: "", pane: "w1:p2" });
+  expect(s.shown[1].actions).toBeUndefined();
+  // Erlauben: answer mit Option 1, kurze Bestätigung, App nicht öffnen
+  expect(await s.click({ pane: "w1:p1", hash: "abc123" }, "approve")).toBe(true);
+  expect(s.fetched[0].url).toBe("/api/agents/w1%3Ap1/answer");
+  expect(s.fetched[0].method).toBe("POST");
+  expect(s.fetched[0].credentials).toBe("same-origin");
+  expect(s.fetched[0].headers).toEqual({ "content-type": "application/json", "X-Herdr-App": "1" });
+  expect(s.fetched[0].body).toEqual({ hash: "abc123", option: 1 });
+  expect(s.shown[2].title).toBe("Erlaubt");
+  expect(s.opened.length).toBe(0);
+  // Ablehnen: Option esc
+  await s.click({ pane: "w1:p1", hash: "abc123" }, "deny");
+  expect(s.fetched[1].body).toEqual({ hash: "abc123", option: "esc" });
+  expect(s.shown[3].title).toBe("Abgelehnt");
+  // Ohne action: App öffnen wie bisher, kein answer
+  await s.click({ pane: "w1:p1", hash: "abc123" });
+  expect(s.fetched.length).toBe(2);
+  expect(s.opened).toEqual(["/#agent-w1-p1"]);
+  // Fehler (Server lehnt ab oder offline): Hinweis und App öffnen
+  s = loadSw(src, "de-DE", () => Promise.resolve({ ok: false, status: 409 }));
+  await s.click({ pane: "w1:p1", hash: "abc123" }, "approve");
+  expect(s.shown[0].title).toBe("Ging nicht, bitte in der App antworten");
+  expect(s.opened).toEqual(["/#agent-w1-p1"]);
+  s = loadSw(src, "de-DE", () => Promise.reject(new TypeError("offline")));
+  await s.click({ pane: "w1:p1", hash: "abc123" }, "deny");
+  expect(s.shown[0].title).toBe("Ging nicht, bitte in der App antworten");
+  // Englisch
+  s = loadSw(src, "en-US", ok);
+  await s.push({ title: "t", body: "b", pane: "w1:p1", hash: "h", actions: true });
+  expect(s.shown[0].actions).toEqual([{ action: "approve", title: "Allow" }, { action: "deny", title: "Deny" }]);
+  await s.click({ pane: "w1:p1", hash: "h" }, "approve");
+  expect(s.shown[1].title).toBe("Allowed");
+});
+
+test("Git: Datei verwerfen nur nach Rückfrage, danach lädt Git neu, Fehler als Toast", async () => {
+  const w = await boot();
+  const d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(60);
+  (d.querySelector('[data-view="changes"]') as any).click();
+  await tick(80);
+  // Erst im aufgeklappten Diff
+  expect(d.querySelector('[data-gdiscard="src/a.ts"]')).toBeNull();
+  (d.querySelector('[data-gfile="src/a.ts"]') as any).click();
+  await tick(60);
+  calls.length = 0;
+  (d.querySelector('[data-gdiscard="src/a.ts"]') as any).click();
+  expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Änderungen an src/a.ts verwerfen?");
+  expect(d.querySelector("#sheetHost .hint")!.textContent).toBe("Das lässt sich nicht rückgängig machen.");
+  expect(calls.some(c => c.p.endsWith("/git/discard"))).toBe(false);
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Verwerfen") as any).click();
+  await tick(80);
+  expect(calls.find(c => c.p === "/api/agents/w1:p2/git/discard")).toEqual({ m: "POST", p: "/api/agents/w1:p2/git/discard", body: { path: "src/a.ts" } });
+  expect(calls.some(c => c.m === "GET" && c.p === "/api/agents/w1:p2/git")).toBe(true);
+  expect(d.querySelector("#toast")!.textContent).toBe("Änderung verworfen");
+  // Abbrechen schickt nichts, Fehler erscheint als Toast
+  (d.querySelector('[data-gfile="neu.md"]') as any).click();
+  await tick(60);
+  calls.length = 0;
+  (d.querySelector('[data-gdiscard="neu.md"]') as any).click();
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Abbrechen") as any).click();
+  await tick(30);
+  expect(calls.some(c => c.p.endsWith("/git/discard"))).toBe(false);
+  (d.querySelector('[data-gdiscard="neu.md"]') as any).click();
+  ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Verwerfen") as any).click();
+  await tick(80);
+  expect(d.querySelector("#toast")!.textContent).toBe("Konflikte bitte den Agent lösen lassen");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Neuer Agent in eigenem Worktree: Schalter nur bei bestehendem Projekt, Branch geht als worktree mit, Projekte neu laden", async () => {
+  const w = await boot(); const d = w.document;
+  (d.querySelector("[data-new]") as any).click();
+  await tick(150);
+  const box = d.getElementById("wtBox") as any, sw = d.querySelector("[data-wt]") as any;
+  expect(box.hidden).toBe(false);
+  expect(sw.getAttribute("aria-checked")).toBe("false");
+  expect(d.getElementById("wtNameBox")!.classList.contains("on")).toBe(false);
+  // Neues Projekt: kein Worktree
+  const np = d.getElementById("np") as any;
+  np.value = "__new__"; np.dispatchEvent(new w.Event("change", { bubbles: true }));
+  expect(box.hidden).toBe(true);
+  np.value = "idlegame"; np.dispatchEvent(new w.Event("change", { bubbles: true }));
+  expect(box.hidden).toBe(false);
+  // Ohne Schalter: kein worktree im Auftrag
+  calls.length = 0;
+  (d.querySelector("[data-start]") as any).click();
+  await tick(100);
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/agents")!.body.worktree).toBeUndefined();
+  // Mit Schalter: Vorschlag agent/<datum-uhrzeit>, eigener Name geht mit
+  (d.querySelector("[data-new]") as any).click();
+  await tick(150);
+  (d.querySelector("[data-wt]") as any).click();
+  expect(d.querySelector("[data-wt]")!.getAttribute("aria-checked")).toBe("true");
+  expect(d.getElementById("wtNameBox")!.classList.contains("on")).toBe(true);
+  const br = d.getElementById("wtBranch") as any;
+  expect(br.value).toMatch(/^agent\/\d{8}-\d{4}$/);
+  // Ungültiger Name: Hinweis statt Anfrage
+  br.value = "-kaputt name";
+  calls.length = 0;
+  (d.querySelector("[data-start]") as any).click();
+  await tick(60);
+  expect(calls.some(c => c.m === "POST" && c.p === "/api/agents")).toBe(false);
+  expect(d.querySelector("#toast")!.textContent).toBe("Branch-Name ungültig");
+  br.value = "feat/login";
+  (d.querySelector("[data-start]") as any).click();
+  await tick(120);
+  expect(calls.find(c => c.m === "POST" && c.p === "/api/agents")!.body).toMatchObject({ project: "idlegame", worktree: "feat/login" });
+  expect(d.querySelector("#toast")!.textContent).toBe("Agent gestartet in idlegame-feat-login");
+  expect(calls.some(c => c.m === "GET" && c.p === "/api/projects")).toBe(true);
+  // Fehler vom Server als Toast
+  (d.querySelector("[data-new]") as any).click();
+  await tick(150);
+  (d.querySelector("[data-wt]") as any).click();
+  (d.getElementById("wtBranch") as any).value = "dup";
+  (d.querySelector("[data-start]") as any).click();
+  await tick(120);
+  expect(d.querySelector("#toast")!.textContent).toBe("Den Ordner idlegame-dup gibt es schon");
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Englisch: neue Oberflächen (Worktree, Vorlagen, Systemzustand, Push-Details) ganz übersetzt", async () => {
+  LANG = "en";
+  try {
+    const w = await boot(); const d = w.document, I = (w as any).I18N;
+    (d.querySelector("[data-new]") as any).click();
+    await tick(150);
+    I.apply();
+    expect(d.getElementById("wtL")!.textContent).toBe("In its own worktree (own branch)");
+    expect(d.querySelector("#wtNameBox .hint")!.textContent).toContain("Creates the folder <project>-<branch>");
+    (d.querySelector("[data-close-btn]") as any).click();
+    (d.querySelector('[data-tab="settings"]') as any).click();
+    await tick(200);
+    I.apply();
+    const g = d.getElementById("doctorGroup")!;
+    expect(g.querySelector("[data-doctor-run]")!.textContent).toBe("Check again");
+    expect(d.querySelector('[data-sw="detail"]')!.closest(".row")!.textContent).toContain("Show command and reply in the notification");
+    expect(I.tr("Den Ordner idlegame-x gibt es schon")).toBe("The folder idlegame-x already exists");
+    expect(I.tr("Datei ist nicht geändert: a/b.ts")).toBe("File is not changed: a/b.ts");
+    await w.happyDOM.abort(); w.close();
+  } finally { LANG = "de"; }
+});
+
+test("Später senden: langes Drücken am Senden-Knopf, nach dem Limit (nur Claude) oder zur Uhrzeit, Warteschlange zeigt die Zeit", async () => {
+  const st = STATE as any, wasU = st.usage, a2 = st.agents[1], wasQ = a2.queue;
+  const five = Date.now() + 2 * 3600_000, week = Date.now() + 3 * 86400_000;
+  st.usage = { five: { pct: 90, resetsAt: five }, week: { pct: 40, resetsAt: week } };
+  const at = Date.now() + 5 * 3600_000;
+  a2.queue = [{ id: "q1", text: "Später bitte", at }];
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    // Warteschlange mit Zeitpunkt
+    const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    expect(d.querySelector(".queued small")!.textContent).toContain("Wird um " + hhmm(at) + " gesendet");
+    const longPress = async () => {
+      const b = d.querySelector("[data-send]") as any;
+      b.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+      await tick(650);
+      b.dispatchEvent(new w.Event("pointerup", { bubbles: true }));
+      b.click();
+      await tick(30);
+    };
+    // Ohne Text: Hinweis, kein Menü
+    await longPress();
+    expect(d.querySelector("#sheetHost .sheet")).toBeNull();
+    (d.getElementById("msg") as any).value = "Weiter mit Prio 2";
+    calls.length = 0;
+    await longPress();
+    // Langes Drücken sendet nicht sofort
+    expect(calls.some(c => c.p.endsWith("/prompt"))).toBe(false);
+    expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Später senden");
+    const five_b = d.querySelector('#sheetHost [data-later="five"]') as any;
+    expect(five_b.textContent).toBe("Wenn das 5-Stunden-Limit zurückgesetzt ist (um " + hhmm(five) + ")");
+    expect(d.querySelector('#sheetHost [data-later="week"]')).not.toBeNull();
+    five_b.click();
+    await tick(80);
+    expect(calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body).toEqual({ text: "Weiter mit Prio 2", afterReset: "five" });
+    expect((d.getElementById("msg") as any).value).toBe("");
+    expect(d.querySelector("#toast")!.textContent).toContain("Wird um");
+    // Uhrzeit: heute, oder morgen, wenn schon vorbei
+    (d.getElementById("msg") as any).value = "Abends";
+    await longPress();
+    (d.getElementById("laterTime") as any).value = "23:59";
+    calls.length = 0;
+    (d.querySelector('#sheetHost [data-later="at"]') as any).click();
+    await tick(80);
+    const b = calls.find(c => c.p === "/api/agents/w1:p2/prompt")!.body;
+    expect(b.text).toBe("Abends");
+    const t = new Date(b.at);
+    expect([t.getHours(), t.getMinutes()]).toEqual([23, 59]);
+    expect(b.at).toBeGreaterThan(Date.now());
+    expect(b.at - Date.now()).toBeLessThan(86400_000);
+    await w.happyDOM.abort(); w.close();
+    // Ohne Limit in der Zukunft oder bei Codex: nur die Uhrzeit
+    st.usage = { five: { pct: 10, resetsAt: Date.now() - 1000 } };
+    const w2 = await boot(); const d2 = w2.document;
+    (d2.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(120);
+    (d2.getElementById("msg") as any).value = "x";
+    const b2 = d2.querySelector("[data-send]") as any;
+    b2.dispatchEvent(new w2.Event("contextmenu", { bubbles: true, cancelable: true }));
+    await tick(30);
+    expect(d2.querySelector('#sheetHost [data-later="five"]')).toBeNull();
+    expect(d2.querySelector('#sheetHost [data-later="week"]')).toBeNull();
+    expect(d2.querySelector('#sheetHost [data-later="at"]')).not.toBeNull();
+    await w2.happyDOM.abort(); w2.close();
+  } finally { st.usage = wasU; a2.queue = wasQ; }
+});
+
+test("Am Rechner weitermachen: Menüeintrag nur mit handoff, Befehl im Codeblock, Kopieren", async () => {
+  const a2 = STATE.agents[1] as any;
+  let w = await boot(), d = w.document;
+  (d.querySelector('[data-agent="w1:p2"]') as any).click();
+  await tick(100);
+  (d.querySelector("[data-agent-menu]") as any).click();
+  expect([...d.querySelectorAll("#sheetHost [data-act]")].some(x => x.textContent === "Am Rechner weitermachen")).toBe(false);
+  await w.happyDOM.abort(); w.close();
+  const cmd = "cd '/home/alex/src/idlegame' && claude --resume s2";
+  a2.handoff = cmd;
+  try {
+    let copied = "";
+    w = await boot(win => { Object.defineProperty(win.navigator, "clipboard", { value: { writeText: async (v: string) => { copied = v; } }, configurable: true }); }); d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(100);
+    (d.querySelector("[data-agent-menu]") as any).click();
+    ([...d.querySelectorAll("#sheetHost [data-act]")].find(x => x.textContent === "Am Rechner weitermachen") as any).click();
+    await tick(20);
+    expect(d.querySelector("#sheetHost h2")!.textContent).toBe("Am Rechner weitermachen");
+    const code = d.querySelector("#sheetHost pre[data-noi18n] code")!;
+    expect(code.textContent).toBe(cmd);
+    expect(d.querySelector("#sheetHost .hint")!.textContent).toBe("Vorher den Agent hier schlafen legen oder beenden, sonst arbeiten zwei Programme an derselben Sitzung.");
+    (d.querySelector("#sheetHost [data-handoff-copy]") as any).click();
+    await tick(20);
+    expect(copied).toBe(cmd);
+    await w.happyDOM.abort(); w.close();
+  } finally { delete a2.handoff; }
+});
+
+test("Aktivität: neue Arten Commit, Mitteilung, Beantwortet mit Farbe, unbekannte Art ohne Absturz, Export-Link, Englisch", async () => {
+  const t = Date.now();
+  ACT = [
+    { t, s: "commit", pane: "w1:p2", project: "idlegame", w: "Commit", d: "Login <b> fertig" },
+    { t, s: "commit", pane: "w1:p2", project: "idlegame", w: "Änderung verworfen", d: "src/a.ts" },
+    { t, s: "notify", pane: "w1:p2", project: "idlegame", w: "Mitteilung vom Agent", d: "Bin fertig" },
+    { t, s: "answer", pane: "w1:p1", project: "smarthome", w: "Beantwortet", d: "Option 2 gewählt" },
+    { t, s: "answer", pane: "w1:p1", project: "smarthome", w: "Beantwortet", d: "Abgelehnt" },
+    { t, s: "irgendwas", pane: "w1:p1", project: "smarthome", w: "Neu", d: "" },
+  ];
+  try {
+    for (const lang of ["de", "en"]) {
+      LANG = lang;
+      const w = await boot(); const d = w.document, I = (w as any).I18N;
+      (d.querySelector('.tabbar [data-tab="activity"]') as any).click();
+      await tick(80);
+      I.apply();
+      const items = [...d.querySelectorAll("#p-main .tl-item")] as any[];
+      expect(items.length).toBe(6);
+      expect(items.map(x => x.querySelector(".dot").className)).toEqual(["dot done", "dot done", "dot working", "dot blocked", "dot blocked", "dot idle"]);
+      const a = d.querySelector('#p-main a[href="/api/activity/export"]') as any;
+      expect(a).not.toBeNull();
+      expect(a.hasAttribute("download")).toBe(true);
+      // Commit-Betreff bleibt Inhalt
+      expect(items[0].querySelector(".what div").textContent).toBe("Login <b> fertig");
+      if (lang === "en") {
+        expect(a.textContent).toBe("Export");
+        expect(items[1].textContent).toContain("Change discarded");
+        expect(items[2].textContent).toContain("Message from the agent");
+        expect(items[3].querySelector(".what div").textContent).toBe("Option 2 chosen");
+        expect(items[3].textContent).toContain("Answered");
+        expect(items[4].querySelector(".what div").textContent).toBe("Denied");
+      } else {
+        expect(a.textContent).toBe("Exportieren");
+        expect(items[3].querySelector(".what div").textContent).toBe("Option 2 gewählt");
+      }
+      await w.happyDOM.abort(); w.close();
+    }
+  } finally { ACT = []; LANG = "de"; }
+});
+
+test("Update fehlgeschlagen: Warnhinweis in der Update-Gruppe, auf Englisch übersetzt", async () => {
+  const was = UPD;
+  UPD = { ...UPD, failed: "Die App startete mit sha-abc1234 nicht, zurück auf den vorigen Stand" };
+  try {
+    for (const lang of ["de", "en"]) {
+      LANG = lang;
+      const w = await openSettings(); const d = w.document, I = (w as any).I18N;
+      await tick(80);
+      I.apply();
+      const f = d.querySelector("#updGroup .updfail") as any;
+      expect(f).not.toBeNull();
+      expect(f.textContent).toBe(lang === "de" ? "Update fehlgeschlagenDie App startete mit sha-abc1234 nicht, zurück auf den vorigen Stand" : "Update failedThe app did not start with sha-abc1234, back to the previous version");
+      await w.happyDOM.abort(); w.close();
+    }
+    UPD = was;
+    const w = await openSettings(); await tick(80);
+    expect(w.document.querySelector("#updGroup .updfail")).toBeNull();
+    await w.happyDOM.abort(); w.close();
+  } finally { UPD = was; LANG = "de"; }
 });

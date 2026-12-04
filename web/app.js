@@ -97,6 +97,7 @@
   const RANK = { blocked: 0, working: 1, done: 2, idle: 3 };
   const KEYMAP = { "Enter": "enter", "Esc": "esc", "Tab": "tab", "↑": "up", "↓": "down", "Strg+C": "ctrl+c", "Strg+D": "ctrl+d" };
   const CAPPED = /^(Strg\+C|\/clear)$/;
+  const MUTE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8.7 3.9A6 6 0 0 1 18 9c0 3.3.7 5.4 1.5 6.7M6.3 6.3C6.1 7.1 6 8 6 9c0 4.6-1.5 6.9-2.4 8H17"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/><path d="m3 3 18 18"/></svg>';
   const PIN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.8V4h6v6.8l3 3.2v2H6v-2z"/></svg>';
   const CHEV = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>';
   const BACK = '<button type="button" class="iconbtn mobile-only" data-back title="Zurück"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg></button>';
@@ -294,7 +295,7 @@
       (inGroup ? "" : '<span class="proj" data-noi18n>' + esc(a.project) + '</span>') +
       '<span class="dot ' + esc(st) + '"></span>' +
       '<span class="title" id="' + cid + 't">' + (a.tip ? '<span class="tipmark" title="' + esc(I18N.t("Offener Tipp")) + '">✦</span> ' : "") + esc(a.title || a.project) + '</span>' +
-      '<span class="time">' + pinHTML(a) + '<span id="' + cid + 's">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span></span>' +
+      '<span class="time">' + (a.muted ? '<span class="mutemark" role="img" title="Mitteilungen aus" aria-label="Mitteilungen aus">' + MUTE_SVG + '</span>' : "") + pinHTML(a) + '<span id="' + cid + 's">' + esc(ago(st === "working" ? a.since : a.lastActive || a.since, st)) + '</span></span>' +
       '<span class="meta" data-noi18n>' + esc(wsLabel(a.ws)) + '</span>' +
       (isClaude(a) ? '<span class="cfgmini" title="Modell, Modus und Effort">' + esc(modelName(a.model).split(" ")[0]) + ' · ' + esc((MODE[a.mode] || MODE.default).s.split(" ")[0]) + ' · ' + esc(EFF[a.effort] || a.effort || "?") + '</span>'
         : '<span class="cfgmini kind-' + esc(a.kind) + '">' + esc(KIND_NAME[a.kind] || a.kind) + '</span>') +
@@ -710,7 +711,7 @@
     if (F.panel) h += panelHTML(F.panel);
     if (F.tip) h += tipHTML(F.tip);
     if (F.dropped && a.status !== "working") h += dropHTML(F.dropped);
-    h += (a.queue || []).map(q => '<div class="queued"><div data-noi18n>' + esc(q.text) + '</div><small>Wird nach diesem Zug gesendet<button type="button" data-qnow="' + esc(q.id) + '">Jetzt senden</button><button type="button" data-qdel="' + esc(q.id) + '">Verwerfen</button></small></div>').join("");
+    h += (a.queue || []).map(q => '<div class="queued"><div data-noi18n>' + esc(q.text) + '</div><small>' + (q.at ? esc(T("Wird um {zeit} gesendet", { zeit: whenShort(q.at) })) : esc(T("Wird nach diesem Zug gesendet"))) + '<button type="button" data-qnow="' + esc(q.id) + '">Jetzt senden</button><button type="button" data-qdel="' + esc(q.id) + '">Verwerfen</button></small></div>').join("");
     return h;
   }
   function changesHTML(a) {
@@ -775,7 +776,7 @@
       '<span class="pill' + (pr.state === "OPEN" ? " working" : pr.state === "MERGED" ? " done" : "") + '">' + esc(T(PR_STATE[pr.state] || pr.state) + (pr.draft ? " · " + T("Entwurf") : "")) + '</span>' +
       (ck.length ? '<span class="checks" title="CI-Checks">' + (cnt("fail") ? '<span class="cf">✗ ' + cnt("fail") + '</span>' : "") + (cnt("run") ? '<span class="cr">● ' + cnt("run") + '</span>' : "") + (cnt("ok") ? '<span class="co">✓ ' + cnt("ok") + '</span>' : "") + '</span>' : "") + (webUrl(pr.url) ? '</a>' : '</div>');
     const btns = [];
-    if (s.files.length) btns.push('<button type="button" class="btn" data-git-commit>Commit lassen</button>');
+    if (s.files.length) btns.push('<button type="button" class="btn" data-git-commit>Commit lassen</button>', '<button type="button" class="btn" data-git-selfcommit>Selbst committen</button>');
     if (canPush) btns.push('<button type="button" class="btn primary" data-git-push>Push' + (s.upstream ? " (" + Number(s.ahead) + ")" : "") + '</button>');
     if (g.gh && !pr && s.branch && !/^(main|master)$/.test(s.branch)) btns.push('<button type="button" class="btn" data-git-pr>PR erstellen lassen</button>');
     if (btns.length) h += '<div class="btnrow gbtns">' + btns.join("") + '</div>';
@@ -783,10 +784,108 @@
     h += s.files.map(f => {
       const d = gdiff[a.id + "\0" + f.path];
       return '<div class="gfile' + (d ? " open" : "") + '"><button type="button" data-gfile="' + esc(f.path) + '"><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code>' + esc(f.path) + '</code>' + (f.staged ? '<small>vorgemerkt</small>' : "") + CHEV + '</button>' +
-        (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div>' : "") + '</div>';
+        (d ? '<div class="diff gdiff">' + gdiffHTML(d) + '</div><div class="gdact"><button type="button" class="btn ghost danger" data-gdiscard="' + esc(f.path) + '">Verwerfen</button></div>' : "") + '</div>';
     }).join("");
     if (g.commits.length) h += '<div class="gsec">Letzte Commits</div><div class="gcommits">' + g.commits.map(c => '<div class="gcommit"><code>' + esc(c.hash.slice(0, 7)) + '</code><span data-noi18n>' + esc(c.subject) + '</span><small>' + (c.pushed ? "" : '<b title="Noch nicht gepusht">↑ </b>') + esc(ago(c.at)) + '</small></div>').join("") + '</div>';
     return h + '</div>';
+  }
+  // Selbst committen: eigene Nachricht, Dateien wählbar (Vorgabe alle). Ohne paths committet der Server alles Geänderte.
+  let gcBusy = false;
+  function gitCommitSheet(id) {
+    const g = gits[id]; if (!g || !g.repo) return;
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter gcsheet" role="dialog" aria-label="Selbst committen"><div class="grab"></div><h2>Selbst committen</h2>' +
+      '<div class="hint">Direkt im Repository, ohne den Agent. Hooks laufen wie bei einem normalen Commit.</div>' +
+      '<div class="field"><label for="gcMsg">Nachricht</label><textarea id="gcMsg" rows="3" maxlength="2000" placeholder="Was wurde geändert?"></textarea></div>' +
+      '<div class="field" role="group" aria-labelledby="gcFilesL"><label id="gcFilesL">Dateien</label><div class="gcfiles">' +
+        g.status.files.map(f => '<label class="gcf"><input type="checkbox" data-gc-path="' + esc(f.path) + '" checked><span class="gk ' + (KIND_CLS[f.kind] || "") + '">' + esc(f.kind) + '</span><code data-noi18n>' + esc(f.path) + '</code></label>').join("") +
+      '</div></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-gc-send style="flex:1">Committen</button><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+  }
+  async function gitCommitSend(btn) {
+    const id = state.agent; if (!id || gcBusy) return;
+    const msg = $("#gcMsg").value.trim();
+    if (!msg) { toast("Bitte eine Nachricht für den Commit angeben"); return; }
+    const all = [...document.querySelectorAll("#sheetHost [data-gc-path]")], on = all.filter(b => b.checked);
+    if (!on.length) { toast("Keine Datei gewählt"); return; }
+    const body = { message: msg };
+    if (on.length < all.length) body.paths = on.map(b => b.dataset.gcPath);
+    gcBusy = true; btn.disabled = true; btn.textContent = T("Committe …");
+    try {
+      await API.post("/api/agents/" + enc(id) + "/git/commit", body);
+      closeSheet(); toast("Committet");
+      loadGit(id, true);
+    } catch (e) { toast(e.message || "Commit ging nicht"); if (btn.isConnected) { btn.disabled = false; btn.textContent = T("Committen"); } }
+    finally { gcBusy = false; }
+  }
+  // Vorlagen (Snippets): auf dem Server gespeichert, auf jedem Gerät gleich. Tippen fügt den Text ins Eingabefeld ein,
+  // an der Cursorposition, wenn das Feld beim Öffnen den Fokus hatte, sonst hinten an.
+  let snips = null, snipEdit = null, snipAt = null, snipBusy = false;
+  document.addEventListener("pointerdown", e => {
+    if (!e.target.closest || !e.target.closest("[data-snippets]")) return;
+    const ta = $("#msg");
+    snipAt = ta && document.activeElement === ta ? [ta.selectionStart, ta.selectionEnd] : null;
+  }, true);
+  function snipHTML() {
+    const e = snipEdit;
+    if (e) return '<div class="sheet-wrap" data-close><div class="sheet gutter snsheet" role="dialog" aria-label="Vorlage"><div class="grab"></div><h2>' + (e.id ? "Vorlage bearbeiten" : "Neue Vorlage") + '</h2>' +
+      '<div class="field"><label for="snTitle">Titel</label><input id="snTitle" maxlength="60" autocomplete="off" placeholder="Leer: Anfang des Textes" value="' + esc(e.title) + '"></div>' +
+      '<div class="field"><label for="snText">Text</label><textarea id="snText" rows="7" maxlength="8000">' + esc(e.text) + '</textarea></div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-snip-save style="flex:1">Speichern</button>' + (e.id ? '<button type="button" class="btn danger" data-snip-del>Löschen</button>' : "") + '<button type="button" class="btn" data-snip-back>Zurück</button></div></div></div>';
+    const list = snips || [];
+    return '<div class="sheet-wrap" data-close><div class="sheet gutter snsheet" role="dialog" aria-label="Vorlagen"><div class="grab"></div><h2>Vorlagen</h2>' +
+      (!snips ? '<div class="loading">Lade …</div>' : !list.length ? '<div class="hint">Noch keine Vorlagen. Häufige Aufträge einmal speichern und dann mit einem Tippen einfügen.</div>'
+        : '<div class="snlist">' + list.map(x => '<div class="snrow"><button type="button" class="snuse" data-snip-use="' + esc(x.id) + '"><b data-noi18n>' + esc(x.title) + '</b><small data-noi18n>' + esc(x.text.replace(/\s+/g, " ").slice(0, 140)) + '</small></button>' +
+          '<button type="button" class="iconbtn" data-snip-edit="' + esc(x.id) + '" title="Bearbeiten" aria-label="Bearbeiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg></button></div>').join("") + '</div>') +
+      '<div class="stack"><button type="button" class="btn" data-snip-new>+ Neue Vorlage</button><button type="button" class="btn" data-snip-draft>Entwurf als Vorlage speichern</button><button type="button" class="btn" data-close-btn>Schließen</button></div></div></div>';
+  }
+  // Nur neu zeichnen, solange das Sheet offen ist (eine späte Antwort öffnet es nicht wieder)
+  const paintSnips = force => { const h = $("#sheetHost"); if (force || h.querySelector(".snsheet")) h.innerHTML = snipHTML(); };
+  function openSnippets() {
+    snipEdit = null; paintSnips(true);
+    API.get("/api/snippets").then(r => { snips = r.snippets || []; if (!snipEdit) paintSnips(); }).catch(e => { snips = snips || []; toast(e.message); paintSnips(); });
+  }
+  function snipInsert(text) {
+    const ta = $("#msg"); if (!ta) return;
+    const v = ta.value, at = snipAt;
+    let pos;
+    if (at) { ta.value = v.slice(0, at[0]) + text + v.slice(at[1]); pos = at[0] + text.length; }
+    else { ta.value = v.trim() ? v.replace(/\s+$/, "") + "\n" + text : text; pos = ta.value.length; }
+    snipAt = null;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    try { ta.focus(); ta.setSelectionRange(pos, pos); } catch (_) {}
+  }
+  async function snipSave(list, okText) {
+    if (snipBusy) return false;
+    snipBusy = true;
+    try { snips = (await API.put("/api/snippets", { snippets: list })).snippets || []; if (okText) toast(okText); return true; }
+    catch (e) { toast(e.message || "Speichern ging nicht"); return false; }
+    finally { snipBusy = false; }
+  }
+  function snipClick(t) {
+    if (t.hasAttribute("data-snippets")) { openSnippets(); return true; }
+    if (t.dataset.snipUse) { const x = (snips || []).find(y => y.id === t.dataset.snipUse); closeSheet(); if (x) snipInsert(x.text); return true; }
+    if (t.dataset.snipEdit) { const x = (snips || []).find(y => y.id === t.dataset.snipEdit); if (x) { snipEdit = { ...x }; paintSnips(); } return true; }
+    if (t.hasAttribute("data-snip-new")) { snipEdit = { id: "", title: "", text: "" }; paintSnips(); return true; }
+    if (t.hasAttribute("data-snip-draft")) {
+      const ta = $("#msg"), v = ta ? ta.value.trim() : "";
+      if (!v) { toast("Das Eingabefeld ist leer"); return true; }
+      snipEdit = { id: "", title: "", text: v }; paintSnips(); return true;
+    }
+    if (t.hasAttribute("data-snip-back")) { snipEdit = null; paintSnips(); return true; }
+    if (t.hasAttribute("data-snip-save")) {
+      const title = $("#snTitle").value.trim(), text = $("#snText").value;
+      if (!text.trim()) { toast("Bitte einen Text für die Vorlage angeben"); return true; }
+      const cur = snips || [], e = snipEdit;
+      const list = e.id ? cur.map(x => x.id === e.id ? { id: x.id, title, text } : x) : [...cur, { id: "n" + Date.now().toString(36), title, text }];
+      snipSave(list, "Vorlage gespeichert").then(ok => { if (ok) { snipEdit = null; paintSnips(); } });
+      return true;
+    }
+    if (t.hasAttribute("data-snip-del")) {
+      const id = snipEdit && snipEdit.id; if (!id) return true;
+      snipSave((snips || []).filter(x => x.id !== id), "Vorlage gelöscht").then(ok => { if (ok) { snipEdit = null; paintSnips(); } });
+      return true;
+    }
+    return false;
   }
   function gitPrompt(text, label) {
     const id = state.agent; if (!id) return;
@@ -1168,6 +1267,7 @@
         '<div class="composer gutter">' +
           '<div class="keys">' +
             (a.status === "blocked" && a.dialog && a.dialog.kind !== "trust" ? a.dialog.options.map((o, i) => i + 1 === a.dialog.freeText ? "" : '<button type="button" data-opt="' + (i + 1) + '" data-hash="' + esc(a.dialog.hash) + '" data-noi18n>' + (i + 1) + ' ' + esc(o.split(/[ ,]/)[0]) + '</button>').join("") + (a.dialog.multi ? '<button type="button" data-opt="submit" data-hash="' + esc(a.dialog.hash) + '">✓ Absenden</button>' : "") : "") +
+            '<button type="button" data-snippets title="Gespeicherte Vorlagen einfügen">Vorlagen</button>' +
             (!hasAi() ? "" : '<button type="button" class="opt" data-optimize' + (optBusy === a.id ? " disabled" : "") + ' title="Nachricht von der KI verbessern lassen">' + (optBusy === a.id ? "Verbessere …" : "✨ Optimieren") + '</button>') +
             optSelect("", optBusy === a.id) +
             (optUndo && optUndo.key === a.id && optBusy !== a.id ? '<button type="button" data-optimize-undo>↶ Rückgängig</button>' : "") +
@@ -1200,13 +1300,15 @@
       '</div>';
   }
 
+  const TL_DOT = { blocked: "blocked", done: "done", working: "working", idle: "idle", end: "idle", sleep: "idle", push: "done", update: "done", commit: "done", notify: "working", answer: "blocked" };
   function tlHTML() {
     if (!activity.length) return '<div class="empty">Noch keine Aktivität seit dem Start der App.</div>';
-    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + esc(e.s === "end" || e.s === "sleep" ? "idle" : e.s === "push" || e.s === "update" ? "done" : e.s) + '"></span><span class="what"><b data-noi18n>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div data-noi18n>' + esc(e.d) + '</div></span></button>').join("");
+    // Farbe je Art: wie verwandte Einträge, Unbekanntes grau. Bei „Beantwortet“ ist d ein App-Text (übersetzen), sonst Inhalt.
+    return activity.map(e => '<button type="button" class="tl-item" data-agent="' + esc(e.pane) + '"><span class="when">' + new Date(e.t).toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" }) + '</span><span class="dot ' + esc(TL_DOT[e.s] || "idle") + '"></span><span class="what"><b data-noi18n>' + esc(e.project) + '</b> · ' + esc(e.w) + '<div data-noi18n>' + esc(e.s === "answer" ? I18N.tr(String(e.d || "")) : e.d) + '</div></span></button>').join("");
   }
   function activityPane() {
     const v = state.actView || "tl";
-    return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>' + (v === "costs" ? "Kosten" : "zuletzt") + '</span></div></div>' +
+    return '<div class="topbar gutter"><div class="brand"><b style="font-size:20px">Aktivität</b><span>' + (v === "costs" ? "Kosten" : "zuletzt") + '</span></div>' + (v === "costs" ? "" : '<a class="actexp" href="/api/activity/export" download title="Aktivität als JSONL herunterladen">Exportieren</a>') + '</div>' +
       '<div class="gutter actseg"><div class="segw"><button type="button" data-actview="tl" aria-pressed="' + (v !== "costs") + '">Zeitleiste</button><button type="button" data-actview="costs" aria-pressed="' + (v === "costs") + '">Kosten</button></div></div>' +
       '<div class="scroll gutter">' + (v === "costs" ? costsHTML() : '<div class="tl">' + tlHTML() + '</div>') + '</div>';
   }
@@ -1276,7 +1378,8 @@
         '<div class="notif"><div class="ic">' + esc((settings.name || "h").charAt(0).toLowerCase()) + '</div><div class="a">' + esc(ex) + ' wartet auf dich</div><div class="w">jetzt</div><div class="b">Titel der Sitzung</div></div>' +
       '</div>' +
       '<div class="gh">Benachrichtigen, wenn ein Agent</div>' +
-      '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) + '</div>' +
+      '<div class="group">' + sw("blocked", "auf eine Freigabe wartet", "Kommt immer, auch nachts", settings.notify.blocked) + sw("done", "fertig ist", "", settings.notify.done) + sw("working", "anfängt zu arbeiten", "Meist zu viel, darum aus", settings.notify.working) +
+        sw("detail", "Befehl und Antwort in der Mitteilung zeigen", "Bei Freigaben der Befehl mit Erlauben und Ablehnen direkt in der Mitteilung, bei „fertig“ der Anfang der Antwort. Aus: nur Projekt und Status.", settings.notify.detail !== false) + '</div>' +
       '<div class="gh">Ruhe</div>' +
       '<div class="group">' + sw("quiet", "Nachts nur Freigaben, 22:00 bis 7:00", "„Fertig“ und „Arbeitet“ kommen dann nicht", settings.quiet) + '</div>' +
       '<div id="secWrap"' + (integ.sec ? "" : " hidden") + '><div class="gh">Anmeldung</div><div class="group" id="secGroup">' + secSetHTML() + '</div></div>' +
@@ -1284,6 +1387,8 @@
       '<div class="gh">Rückmeldung</div>' +
       '<div class="group"><div class="row"><div class="lbl">Etwas geht nicht?<small>Landet als Issue auf GitHub. Das Repo ist öffentlich: vor dem Senden siehst du genau, was rausgeht, Schlüssel, Adressen und Namen werden geschwärzt.</small></div><button type="button" class="btn" data-report="bug">Melden</button></div>' +
         '<div class="row"><div class="lbl">Idee oder Wunsch?<small>Schlag eine neue Funktion oder Verbesserung vor. Landet ebenfalls öffentlich als Issue auf GitHub.</small></div><button type="button" class="btn" data-report="idea">Vorschlagen</button></div></div>' +
+      '<div class="gh">Systemzustand</div>' +
+      '<div class="group" id="doctorGroup">' + doctorSetHTML() + '</div>' +
       '<div class="gh">Update</div>' +
       '<div class="group" id="updGroup">' + updSetHTML() + '</div>' +
       '<div class="gh">E-Mail</div>' +
@@ -1311,6 +1416,22 @@
       '<div class="row"><div class="lbl">Darstellung<small>Folgt dem Gerät (hell oder dunkel)</small></div></div></div>' +
       '</div></div>';
   }
+  // Systemzustand: Prüfungen des Servers (Texte kommen schon in der Sprache der App), Ampel je Prüfung und Hinweis, was zu tun ist
+  function doctorSetHTML() {
+    const v = integ.doctor;
+    if (!v) return '<div class="row"><div class="lbl">Prüfe …</div></div>';
+    if (v.error) return '<div class="row"><div class="lbl">Prüfung ging nicht<small data-noi18n>' + esc(T(v.error)) + '</small></div><button type="button" class="btn" data-doctor-run>Neu prüfen</button></div>';
+    const n = lv => v.checks.filter(c => c.level === lv).length, e = n("error"), w = n("warn");
+    const sum = !e && !w ? T("Alles in Ordnung") : [e ? PL(e, "1 Fehler", "{n} Fehler") : "", w ? PL(w, "1 Warnung", "{n} Warnungen") : ""].filter(Boolean).join(", ");
+    return '<div class="row"><div class="lbl">' + esc(sum) + '<small>Was für einen reibungslosen Betrieb nötig ist</small></div><button type="button" class="btn" data-doctor-run' + (v.busy ? " disabled" : "") + '>' + (v.busy ? "Prüfe …" : "Neu prüfen") + '</button></div>' +
+      v.checks.map(c => '<div class="row dcheck"><span class="lamp ' + (c.level === "error" ? "error" : c.level === "warn" ? "warn" : "ok") + '" role="img" aria-label="' + (c.level === "error" ? "Fehler" : c.level === "warn" ? "Warnung" : "In Ordnung") + '"></span><div class="lbl" data-noi18n>' + esc(c.text) + (c.hint ? '<small>' + esc(c.hint) + '</small>' : "") + '</div></div>').join("");
+  }
+  function loadDoctor() {
+    if (integ.doctor && !integ.doctor.error) integ.doctor.busy = true;
+    paintGroup("doctorGroup", doctorSetHTML);
+    API.get("/api/doctor").then(v => { integ.doctor = { checks: v.checks || [] }; }).catch(e => { integ.doctor = { error: e.message || "Fehler" }; })
+      .then(() => paintGroup("doctorGroup", doctorSetHTML));
+  }
   // Claude Code fragt in einem neuen Ordner „Diesem Ordner vertrauen?“; auf Wunsch beantwortet der Server das selbst
   const trustSetHTML = () => sw("autoTrust", "Ordner-Vertrauen selbst bestätigen", "Beantwortet die Frage von Claude Code „Diesem Ordner vertrauen?“ automatisch. Aus ist sicherer: die Frage schützt vor Hooks und MCP-Servern aus fremden Repos.", !!settings.autoTrust);
   const SLEEP_OPTS = [[0, "Nie"], [2, "2 Std"], [6, "6 Std"], [12, "12 Std"], [24, "1 Tag"], [48, "2 Tage"]];
@@ -1320,7 +1441,7 @@
       '<div class="chips">' + SLEEP_OPTS.map(([h, l]) => '<button type="button" data-sleep-hours="' + h + '" aria-pressed="' + ((settings.sleepHours ?? 12) === h) + '">' + l + '</button>').join("") + '</div></div>';
   }
   // Einstellungen der Spracheingabe und der Browser-Integration: vom Server geladen, Gruppen werden einzeln neu gezeichnet
-  const integ = { voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null, sec: null, secTotp: null };
+  const integ = { doctor: null, voice: null, browser: null, tts: null, tg: null, store: null, feat: null, ai: null, mail: null, mailSec: null, sec: null, secTotp: null };
   // Funktionen an- und abschalten, wie im Installationsassistenten. Was nicht installiert ist, bleibt grau mit Hinweis.
   function featSetHTML() {
     const v = integ.feat;
@@ -1381,6 +1502,8 @@
     const cur = u.current ? u.current.slice(0, 7) : "?";
     let h = '<div class="row"><div class="lbl">' + (u.available ? "Neuer Stand verfügbar" : "Aktuell") + '<small>Installiert: ' + esc(cur) + (u.docker === "image" ? " (Image)" : u.branch ? " (" + esc(u.branch) + ")" : "") + (when ? ", geprüft " + esc(when) : "") + '</small></div>' +
       '<button type="button" class="btn" data-upd-check' + (u.busy || updApplying ? " disabled" : "") + '>Prüfen</button></div>';
+    // Letztes Update ließ die App nicht starten, der Server ist zurück auf den vorigen Stand (Satz kommt vom Server)
+    if (u.failed) h += '<div class="row updfail"><div class="lbl">Update fehlgeschlagen<small>' + esc(u.failed) + '</small></div></div>';
     if (u.error) h += '<div class="row"><div class="lbl">Prüfen ging nicht<small>' + esc(u.error) + '</small></div></div>';
     if (u.docker === "dev") h += '<div class="row"><div class="lbl">Entwicklungsmodus<small>Die App läuft aus dem eingehängten Quellordner, aktualisiert wird dort über git.</small></div></div>';
     else if (u.available) {
@@ -1704,6 +1827,7 @@
     paintGroup("featGroup", featSetHTML, f("featGroup"));
   }
   function loadInteg() {
+    loadDoctor();
     API.get("/api/settings/voice").then(v => { integ.voice = v; paintInteg(); }).catch(e => toast(e.message));
     if (S.browser) API.get("/api/settings/browser").then(b => { integ.browser = b; paintInteg(); }).catch(e => toast(e.message));
     API.get("/api/settings/tts").then(v => { integ.tts = v; paintInteg(); }).catch(e => toast(e.message));
@@ -1727,6 +1851,7 @@
   }
   let restartArmed = 0;
   function integClick(t) {
+    if (t.hasAttribute("data-doctor-run")) { loadDoctor(); return true; }
     if (t.dataset.mailPreset) {
       const [h, p, sec] = MAIL_PRESET[t.dataset.mailPreset];
       $("#mHost").value = h; $("#mPort").value = p; integ.mailSec = sec;
@@ -1868,6 +1993,7 @@
   // Katalog geladen: offene Wähler neu zeichnen
   mcHooks.push(() => { const b = $("#engCfg"); if (b && newKind && newKind !== "claude" && newKind !== "shell") b.innerHTML = pickFields("new", newKind, draft.eng[newKind]); });
   mcHooks.push(() => { if (state.tab === "agent" || state.agent) renderMain(); });
+  const wtSuggest = () => { const d = new Date(), z = n => String(n).padStart(2, "0"); return "agent/" + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + "-" + z(d.getHours()) + z(d.getMinutes()); };
   async function openSheet() {
     if (!projects.length) { try { const r = await API.get("/api/projects"); projects = r.projects; projRoot = r.shown || r.root || projRoot; } catch (_) {} }
     // Space nur vorbelegen, wenn man gerade in einem steckt; sonst "ohne"
@@ -1878,6 +2004,9 @@
       '<div class="field"><label for="np">Projekt</label><select id="np">' + projects.map(p => '<option' + (p === pp ? " selected" : "") + '>' + esc(p) + '</option>').join("") + '<option value="__new__">+ Neues Projekt …</option></select>' +
         // Noch kein Projekt: "+ Neues Projekt" ist schon gewählt, ohne Wechsel kommt kein change-Ereignis, also Feld gleich zeigen
         '<div class="newspace' + (projects.length ? "" : " on") + '" id="newProjectBox"><input id="newProjectName" placeholder="Name des Projekts, z. B. mein-tool" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner ' + esc(projRoot) + '/&lt;Name&gt; an. Erlaubt: Buchstaben, Ziffern, Punkt, - und _.</div></div></div>' +
+      // Eigener Worktree: nur für bestehende Projekte (ein neues Projekt hat noch kein Repository)
+      '<div class="field" id="wtBox"' + (projects.length ? "" : " hidden") + '><div class="wtrow"><span id="wtL">In eigenem Worktree (eigener Branch)</span><button type="button" class="switch" role="switch" data-wt aria-checked="false" aria-labelledby="wtL"></button></div>' +
+        '<div class="newspace" id="wtNameBox"><input id="wtBranch" value="' + esc(wtSuggest()) + '" aria-label="Name des Branches" autocomplete="off" autocapitalize="off" spellcheck="false"><div class="hint" style="margin-top:6px">Legt den Ordner &lt;Projekt&gt;-&lt;Branch&gt; im Projektordner als git worktree an und startet den Agent dort. Einen vorhandenen Branch checkt er aus, sonst entsteht er neu vom aktuellen Stand.</div></div></div>' +
       '<div class="field"><label for="nws">Space (optional)</label><select id="nws">' +
         '<option value=""' + (sp ? "" : " selected") + '>Ohne: eigener Space mit Projektnamen</option>' +
         S.spaces.map(s => '<option value="' + esc(s.id) + '"' + (s.id === sp ? " selected" : "") + '>' + esc(s.label) + '</option>').join("") +
@@ -2314,7 +2443,49 @@
     if (v) drafts[key] = v; else delete drafts[key];
     store.set("drafts", drafts);
   }
-  async function send() {
+  // Zeitpunkt kurz: heute nur die Uhrzeit, sonst mit Wochentag
+  function whenShort(ms) {
+    const d = new Date(ms), hm = d.toLocaleTimeString(I18N.locale(), { hour: "2-digit", minute: "2-digit" });
+    return d.toDateString() === new Date().toDateString() ? hm : d.toLocaleDateString(I18N.locale(), { weekday: "short" }) + " " + hm;
+  }
+  // Später senden: langes Drücken (oder Kontextmenü) am Senden-Knopf. Nach dem Zurücksetzen eines Limits nur bei
+  // Claude-Agents (die Abo-Anzeige ist die von Claude), eine feste Uhrzeit bei jedem Agent.
+  let laterTimer = null, laterFired = false;
+  function openLater() {
+    const a = byId(state.agent); if (!a || state.shell || !$("#msg")) return;
+    if (!readDraft(a.id).trim()) { toast("Erst eine Nachricht eintippen"); return; }
+    const U = isClaude(a) && S.usage, now = Date.now(), btn = [];
+    if (U && U.five && U.five.resetsAt > now) btn.push('<button type="button" class="btn" data-later="five">' + esc(T("Wenn das 5-Stunden-Limit zurückgesetzt ist (um {zeit})", { zeit: whenShort(U.five.resetsAt) })) + '</button>');
+    if (U && U.week && U.week.resetsAt > now) btn.push('<button type="button" class="btn" data-later="week">' + esc(T("Wenn das Wochenlimit zurückgesetzt ist ({zeit})", { zeit: whenShort(U.week.resetsAt) })) + '</button>');
+    const d = new Date(now + 3600_000), z = n => String(n).padStart(2, "0");
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Später senden"><div class="grab"></div><h2>Später senden</h2>' +
+      '<div class="hint">Die Nachricht wartet in der Warteschlange und geht raus, sobald der Zeitpunkt da und der Agent frei ist.</div>' +
+      (btn.length ? '<div class="stack">' + btn.join("") + '</div>' : "") +
+      '<div class="field"><label for="laterTime">Um Uhrzeit …</label><div class="laterrow"><input type="time" id="laterTime" value="' + z(d.getHours()) + ':' + z(d.getMinutes()) + '"><button type="button" class="btn primary" data-later="at">Um diese Uhrzeit senden</button></div></div>' +
+      '<div class="stack"><button type="button" class="btn" data-close-btn>Abbrechen</button></div></div></div>';
+  }
+  function laterPick(kind) {
+    if (kind === "at") {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(($("#laterTime") || {}).value || "");
+      if (!m) { toast("Bitte eine Uhrzeit wählen"); return; }
+      const d = new Date(); d.setHours(Number(m[1]), Number(m[2]), 0, 0);
+      if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+      closeSheet(); send({ at: d.getTime() });
+    } else { closeSheet(); send({ afterReset: kind }); }
+  }
+  document.addEventListener("pointerdown", e => {
+    const b = e.target.closest && e.target.closest("[data-send]");
+    if (!b || state.shell || !state.agent) return;
+    clearTimeout(laterTimer); laterFired = false;
+    laterTimer = setTimeout(() => { laterFired = true; openLater(); }, 550);
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach(t => document.addEventListener(t, () => { clearTimeout(laterTimer); laterTimer = null; }, true));
+  document.addEventListener("contextmenu", e => {
+    const b = e.target.closest && e.target.closest("[data-send]");
+    if (!b || state.shell || !state.agent) return;
+    e.preventDefault(); clearTimeout(laterTimer); laterFired = false; openLater();
+  });
+  async function send(later) {
     if (sending || !$("#msg")) return;
     const key = keyNow(), shell = state.shell, agent = shell ? null : state.agent;
     if (!key) return;
@@ -2345,8 +2516,9 @@
         await API.post("/api/agents/" + enc(agent) + "/answer", { hash: a.dialog.hash, text: v });
         toast("Antwort gesendet"); setTimeout(refreshState, 600);
       } else {
-        const r = await API.post("/api/agents/" + enc(agent) + "/prompt", { text: v });
-        toast(r.queued ? "In der Warteschlange" : "Gesendet");
+        const r = await API.post("/api/agents/" + enc(agent) + "/prompt", Object.assign({ text: v }, later || {}));
+        toast(r.queued && r.at ? T("Wird um {zeit} gesendet", { zeit: whenShort(r.at) }) : r.queued ? "In der Warteschlange" : "Gesendet");
+        if (later) setTimeout(refreshState, 400);
         // Slash-Befehle öffnen oft ein Menü im Terminal: gleich nachsehen
         if (v.startsWith("/")) { setTimeout(() => loadFeed(agent), 700); setTimeout(() => loadFeed(agent), 2000); }
       }
@@ -2478,8 +2650,13 @@
     if ($("#np").value === "__new__" && !np) { toast("Name für das neue Projekt fehlt"); return; }
     if (np && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(np)) { toast("Projektname: nur Buchstaben, Ziffern, Punkt, - und _"); return; }
     if (np && projects.includes(np)) { toast("Projekt „" + np + "“ gibt es schon"); return; }
+    const wtOn = !np && $("#np").value !== "__new__" && !!document.querySelector('[data-wt][aria-checked="true"]');
+    const wt = wtOn ? $("#wtBranch").value.trim() : "";
+    if (wtOn && !wt) { toast("Name für den Branch fehlt"); return; }
+    if (wt && (wt.length > 100 || wt.startsWith("-") || !/^[A-Za-z0-9._\/-]+$/.test(wt))) { toast("Branch-Name ungültig"); return; }
     const body = { agent: kind === "shell" ? undefined : kind, project: np || $("#np").value, newProject: np || undefined, mode: draft.mode, model: draft.model, effort: draft.effort, prompt: kind === "shell" ? "" : $("#nt").value, shell: kind === "shell" };
     // Modell und Effort gehören zum gewählten Agent: bei Claude die Claude-Wahl samt Modus, sonst die der Engine
+    if (wt) body.worktree = wt;
     if (kind !== "claude" && kind !== "shell") { const p = normPick(kind, draft.eng[kind]); draft.eng[kind] = p; Object.assign(body, { mode: undefined, model: p.model, effort: p.effort }); }
     if (wsv === "new") {
       body.newSpace = $("#newSpaceName").value.trim();
@@ -2491,7 +2668,9 @@
     try {
       const r = await API.post("/api/agents", body);
       if (np) projects = [];
-      toast(kind === "shell" ? "Shell geöffnet" : "Agent gestartet");
+      // Neuer Worktree-Ordner: Projektliste gleich neu laden, damit er beim nächsten Mal zur Wahl steht
+      if (r.worktree) API.get("/api/projects").then(x => { projects = x.projects; projRoot = x.shown || x.root || projRoot; }).catch(() => { projects = []; });
+      toast(r.worktree ? T(kind === "shell" ? "Shell geöffnet in {ordner}" : "Agent gestartet in {ordner}", { ordner: r.worktree }) : kind === "shell" ? "Shell geöffnet" : "Agent gestartet");
       setTimeout(() => (kind === "shell" ? openShell(r.pane) : byId(r.pane) ? openAgent(r.pane) : null), 1500);
     } catch (e) { toast(e.message); }
   }
@@ -2596,6 +2775,15 @@
     catch (e) { clearTimeout(recWatch); rec = null; mark(false); toast("Diktieren ging nicht"); }
   }
 
+  // Am Rechner weitermachen: Befehl, der dieselbe Sitzung im Terminal fortsetzt (claude --resume, codex resume, opencode --session)
+  let handoffCmd = "";
+  function handoffSheet(a) {
+    handoffCmd = a.handoff || "";
+    $("#sheetHost").innerHTML = '<div class="sheet-wrap" data-close><div class="sheet gutter" role="dialog" aria-label="Am Rechner weitermachen"><div class="grab"></div><h2>Am Rechner weitermachen</h2>' +
+      '<pre class="codeblock handoff" data-noi18n><code>' + esc(handoffCmd) + '</code></pre>' +
+      '<div class="hint">Vorher den Agent hier schlafen legen oder beenden, sonst arbeiten zwei Programme an derselben Sitzung.</div>' +
+      '<div class="btnrow"><button type="button" class="btn primary" data-handoff-copy style="flex:1">Kopieren</button><button type="button" class="btn" data-close-btn>Schließen</button></div></div></div>';
+  }
   // Tippen auf Code im Text (Befehle, Codes) kopiert ihn
   function copyText(v) {
     const ok = () => toast("Kopiert: " + (v.length > 30 ? v.slice(0, 30) + "…" : v));
@@ -2640,6 +2828,16 @@
       if (gdiff[k]) { delete gdiff[k]; renderMain(); } else loadDiff(state.agent, t.dataset.gfile);
       return;
     }
+    if (snipClick(t)) return;
+    if (t.dataset.gdiscard != null) {
+      const id = state.agent, path = t.dataset.gdiscard; if (!id) return;
+      confirmSheet(T("Änderungen an {datei} verwerfen?", { datei: path }), "Das lässt sich nicht rückgängig machen.", [
+        { l: "Verwerfen", kind: "danger", act: () => act(() => API.post("/api/agents/" + enc(id) + "/git/discard", { path }), "Änderung verworfen").then(() => { delete gdiff[id + "\0" + path]; loadGit(id, true); }).catch(() => loadGit(id, true)) },
+        { l: "Abbrechen" }]);
+      return;
+    }
+    if (t.hasAttribute("data-git-selfcommit")) { gitCommitSheet(state.agent); return; }
+    if (t.hasAttribute("data-gc-send")) { gitCommitSend(t); return; }
     if (t.hasAttribute("data-git-commit")) { gitPrompt(COMMIT_PROMPT, "Auftrag zum Commit gesendet"); return; }
     if (t.hasAttribute("data-git-pr")) { gitPrompt(PR_PROMPT, "Auftrag für den PR gesendet"); return; }
     if (t.hasAttribute("data-git-push")) {
@@ -2719,6 +2917,9 @@
       const a = byId(state.agent); if (!a) return;
       confirmSheet(a.project, a.title, [
         { l: a.pinned ? "Nicht mehr anheften" : "Anheften", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/pin", { pinned: !a.pinned }), a.pinned ? "Gelöst" : "Angeheftet").then(refreshState).catch(() => {}) },
+        // Stumm: keine Push-Nachrichten für diesen Agent, er bleibt sonst wie er ist
+        { l: a.muted ? "Mitteilungen an" : "Mitteilungen aus", act: () => act(() => API.put("/api/agents/" + enc(a.id) + "/mute", { muted: !a.muted }), a.muted ? "Mitteilungen wieder an" : "Keine Mitteilungen mehr von diesem Agent").then(refreshState).catch(() => {}) },
+        ...(a.handoff ? [{ l: "Am Rechner weitermachen", act: () => handoffSheet(a) }] : []),
         ...(isClaude(a) ? [{ l: "Modus, Modell, Effort", act: () => openCfg(a.id) }] : canCfg(a) ? [{ l: "Modell, Effort", act: () => openCfg(a.id) }] : []),
         ...(RESUMABLE(a) && a.sessionId ? [{ l: "Schlafen legen", act: () => sleepAgent(a.id) }] : []),
         ...(RESUMABLE(a) ? [{ l: "Neu starten", act: () => confirmSheet(kindName(a) + " neu starten?", "Beendet " + kindName(a) + " in diesem Fenster, notfalls hart, auch wenn er gerade arbeitet oder hängt." + (isClaude(a) ? " Modell, Effort und Modus bleiben." : " Modell und Effort bleiben."), [
@@ -2874,7 +3075,9 @@
       autoGrow(ta); ta.focus(); return;
     }
     if (t.hasAttribute("data-mic")) { dictate(t); return; }
-    if (t.hasAttribute("data-send")) { send(); return; }
+    if (t.hasAttribute("data-send")) { if (laterFired) { laterFired = false; return; } send(); return; }
+    if (t.hasAttribute("data-handoff-copy")) { copyText(handoffCmd); return; }
+    if (t.dataset.later) { laterPick(t.dataset.later); return; }
     if (t.hasAttribute("data-optimize")) { optimizeMsg(); return; }
     if (t.hasAttribute("data-optimize-undo")) {
       const ta = $("#msg"), u = optUndo; optUndo = null;
@@ -2905,8 +3108,9 @@
     }
     if (t.dataset.sw) {
       const k = t.dataset.sw;
-      if (k === "quiet" || k === "autoTrust") settings[k] = !settings[k]; else settings.notify[k] = !settings.notify[k];
-      t.setAttribute("aria-checked", k === "quiet" || k === "autoTrust" ? settings[k] : settings.notify[k]);
+      // detail fehlt bei alten Einstellungen und gilt dann als an
+      if (k === "quiet" || k === "autoTrust") settings[k] = !settings[k]; else if (k === "detail") settings.notify.detail = settings.notify.detail === false; else settings.notify[k] = !settings.notify[k];
+      t.setAttribute("aria-checked", k === "quiet" || k === "autoTrust" ? settings[k] : k === "detail" ? settings.notify.detail !== false : settings.notify[k]);
       API.put("/api/settings", settings).catch(err => toast(err.message));
       return;
     }
@@ -2934,6 +3138,12 @@
         if (!$("#engCfg").hidden) $("#engCfg").innerHTML = pickFields("new", k, draft.eng[k]);
         $("#kindHint").textContent = kindHint(k);
       }
+      return;
+    }
+    if (t.hasAttribute("data-wt")) {
+      const on = t.getAttribute("aria-checked") !== "true";
+      t.setAttribute("aria-checked", String(on)); $("#wtNameBox").classList.toggle("on", on);
+      if (on) $("#wtBranch").focus();
       return;
     }
     if (t.hasAttribute("data-start")) { startNew(); return; }
@@ -3217,6 +3427,7 @@
     if (e.target.id === "fModel") { e.target.blur(); saveFeat({ localModel: e.target.value }); return; }
     if (e.target && e.target.matches && e.target.matches("[data-optmodel]")) { store.set("opt", splitPick(e.target.value)); return; }
     if (e.target && e.target.matches && e.target.matches("[data-talkpick]")) { const p = splitPick(e.target.value); integ.tts.talkEngine = p.engine; integ.tts.talkModels = Object.assign({}, integ.tts.talkModels, { [p.engine]: p.model }); saveTtsSet({ talkEngine: p.engine, talkModels: { [p.engine]: p.model } }).catch(err => toast(err.message)); return; }
+    if (e.target.id === "np") { const wb = $("#wtBox"); if (wb) wb.hidden = e.target.value === "__new__"; }
     if (e.target.id === "np") { $("#newProjectBox").classList.toggle("on", e.target.value === "__new__"); if (e.target.value === "__new__") $("#newProjectName").focus(); }
     if (e.target.id === "nws") { $("#newSpaceBox").classList.toggle("on", e.target.value === "new"); if (e.target.value === "new") $("#newSpaceName").focus(); }
   });

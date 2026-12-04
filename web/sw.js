@@ -1,4 +1,4 @@
-// Service Worker: zeigt Push-Nachrichten und öffnet beim Antippen den Agent.
+// Service Worker: zeigt Push-Nachrichten, öffnet beim Antippen den Agent und beantwortet Freigaben direkt aus der Mitteilung.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 
@@ -26,27 +26,65 @@ self.addEventListener("fetch", e => {
   e.respondWith(fetch(req).catch(() => offlinePage()));
 });
 
+// Texte des Workers in der Sprache des Geräts (die App-Einstellung kennt er nicht)
+const isDe = () => /^de\b/i.test(self.navigator.language || "");
+const swText = () => isDe()
+  ? { approve: "Erlauben", deny: "Ablehnen", approved: "Erlaubt", denied: "Abgelehnt", failed: "Ging nicht, bitte in der App antworten" }
+  : { approve: "Allow", deny: "Deny", approved: "Allowed", denied: "Denied", failed: "Did not work, please answer in the app" };
+
 self.addEventListener("push", e => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: "herdr", body: e.data ? e.data.text() : "" }; }
-  e.waitUntil(self.registration.showNotification(d.title || "herdr", {
+  const opts = {
     body: d.body || "",
     icon: "/icon-192.png",
     badge: "/icon-192.png",
     tag: d.pane || "herdr",
     data: { pane: d.pane || "" },
-  }));
+  };
+  // Freigabefrage mit sichtbarem Befehl: Erlauben und Ablehnen direkt an der Mitteilung
+  if (d.actions === true && typeof d.hash === "string" && d.hash && d.pane) {
+    const t = swText();
+    opts.actions = [{ action: "approve", title: t.approve }, { action: "deny", title: t.deny }];
+    opts.data.hash = d.hash;
+    opts.requireInteraction = true;
+  }
+  e.waitUntil(self.registration.showNotification(d.title || "herdr", opts));
 });
+
+async function openApp(pane) {
+  const url = pane ? "/#agent-" + pane.replace(/:/g, "-") : "/";
+  const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  for (const c of all) {
+    if ("focus" in c) { c.postMessage({ type: "open", pane }); return c.focus(); }
+  }
+  return self.clients.openWindow(url);
+}
+
+// Antwort auf die Freigabe an den Server; der Hash sorgt dafür, dass nur genau diese Frage beantwortet wird
+async function answerFromNotification(pane, hash, approve) {
+  const t = swText();
+  let ok = false;
+  try {
+    const r = await fetch("/api/agents/" + encodeURIComponent(pane) + "/answer", {
+      method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "X-Herdr-App": "1" },
+      body: JSON.stringify({ hash, option: approve ? 1 : "esc" }),
+    });
+    ok = !!r && r.ok;
+  } catch (_) { ok = false; }
+  if (ok) return self.registration.showNotification(approve ? t.approved : t.denied, { icon: "/icon-192.png", badge: "/icon-192.png", tag: pane, data: { pane } });
+  await self.registration.showNotification(t.failed, { icon: "/icon-192.png", badge: "/icon-192.png", tag: pane, data: { pane } });
+  return openApp(pane);
+}
 
 self.addEventListener("notificationclick", e => {
   e.notification.close();
-  const pane = (e.notification.data && e.notification.data.pane) || "";
-  const url = pane ? "/#agent-" + pane.replace(/:/g, "-") : "/";
-  e.waitUntil((async () => {
-    const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const c of all) {
-      if ("focus" in c) { c.postMessage({ type: "open", pane }); return c.focus(); }
-    }
-    return self.clients.openWindow(url);
-  })());
+  const data = e.notification.data || {};
+  const pane = data.pane || "";
+  if ((e.action === "approve" || e.action === "deny") && pane && data.hash) {
+    e.waitUntil(answerFromNotification(pane, data.hash, e.action === "approve"));
+    return;
+  }
+  e.waitUntil(openApp(pane));
 });
