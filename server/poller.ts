@@ -30,6 +30,8 @@ export class Poller extends EventTarget {
 
   // Sitzung, wenn die herdr-Integration keine meldet (Codex mit Hintergrunddienst, siehe agentlogs.ts)
   sessionFallback: ((a: Agent, all: Agent[]) => string | null) | null = null;
+  // Gemeldete Sitzung prüfen (Codex: Auftragssitzungen und fremde Ordner verwerfen, dann greift die Ersatzsuche)
+  sessionCheck: ((a: Agent) => boolean) | null = null;
 
   constructor(private callFn: CallFn = herdrCall) { super(); }
 
@@ -49,6 +51,7 @@ export class Poller extends EventTarget {
       try {
         const [p, w] = await Promise.all([this.callFn("pane.list", {}), this.callFn("workspace.list", {})]);
         next = this.withHeld(buildSnapshot(p.panes || [], w.workspaces || [], this.lastOk ?? undefined));
+        if (this.sessionCheck) for (const a of next.agents) if (a.sessionId) { try { if (!this.sessionCheck(a)) a.sessionId = null; } catch {} }
         if (this.sessionFallback) for (const a of next.agents) if (!a.sessionId) { try { a.sessionId = this.sessionFallback(a, next.agents); } catch {} }
       } catch {
         next = { ...this.snapshot, ok: false, error: "herdr nicht erreichbar" };

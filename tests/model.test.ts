@@ -106,3 +106,15 @@ test("homeOf: Git und Warteschlange arbeiten im festen Ordner, nicht dort, wo ge
   expect(homeOf({ cwd: "/home/a/src/app" })).toBe("/home/a/src/app");
   expect(homeOf(null)).toBeUndefined();
 });
+
+test("Poller verwirft eine gemeldete Sitzung, die nicht zum Fenster passt, und sucht über die Ersatzsuche", async () => {
+  const fake = async (m: string) => m === "pane.list" ? { panes: [(panes as any[])[0]] } : { workspaces };
+  const p = new Poller(fake as any);
+  p.sessionCheck = a => a.sessionId !== "88b41975-b299-4bd4-b86a-551c9756486e";
+  p.sessionFallback = () => "richtige-sitzung";
+  await p.tick();
+  expect(p.snapshot.agents[0].sessionId).toBe("richtige-sitzung");
+  p.sessionCheck = () => true;
+  await p.tick();
+  expect(p.snapshot.agents[0].sessionId).toBe("88b41975-b299-4bd4-b86a-551c9756486e");
+});

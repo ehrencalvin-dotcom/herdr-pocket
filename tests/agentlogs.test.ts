@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { parseCodex, codexPath, readCodexFile, codexParseCount, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists, guessCodexSession, parseCodexLimits } from "../server/agentlogs.ts";
+import { parseCodex, codexPath, readCodexFile, codexParseCount, readOpencode, opencodeMtime, diffItem, searchCodex, searchOpencode, agentSessionExists, guessCodexSession, codexSessionFits, parseCodexLimits } from "../server/agentlogs.ts";
 
 const L = (o: any) => JSON.stringify(o);
 const ev = (item: any, ts = "2026-12-03T10:00:00.000Z") => L({ timestamp: ts, type: "event_msg", payload: { type: "item_completed", item } });
@@ -195,4 +195,26 @@ test("Codex: Verlauf wird fortlaufend gelesen, alte Zeilen nicht neu geparst", a
   expect((await readCodexFile(f, ""))!.feed.length).toBe(3);
   appendFileSync(f, tail.subarray(20));
   expect((await readCodexFile(f, ""))!.feed.map(x => (x as any).v).at(-1)).toBe("Schön");
+});
+
+// erna 2026-12-04: Ein geplanter Auftrag (codex exec, Ordner A) wurde über den gemeinsamen Codex-Hintergrunddienst dem
+// Fenster in Ordner B gemeldet. Beim Modellwechsel setzte die App dann die Auftragssitzung in B fort.
+test("Codex: Auftragssitzungen (codex exec) und Sitzungen aus anderem Ordner gehören nie zu einem Fenster", () => {
+  const home = mkdtempSync(join(tmpdir(), "codex-"));
+  const day = join(home, "sessions", "2026", "12", "04");
+  mkdirSync(day, { recursive: true });
+  const mk = (sid: string, ts: string, cwd: string, exec = false) => writeFileSync(join(day, "rollout-2026-12-04T08-00-00-" + sid + ".jsonl"),
+    L({ timestamp: ts, type: "session_meta", payload: { id: sid, cwd, originator: exec ? "codex_exec" : "codex-tui", source: exec ? "exec" : "cli" } }) + "\n");
+  const TUI = "eeeeeeee-1111-2222-3333-444444444444", JOB = "ffffffff-1111-2222-3333-444444444444", FREMD = "abababab-1111-2222-3333-444444444444";
+  mk(TUI, "2026-12-04T07:00:05.000Z", "/w/infra");
+  mk(JOB, "2026-12-04T07:00:28.000Z", "/w/infra", true);
+  mk(FREMD, "2026-12-04T07:00:30.000Z", "/w/auftrag");
+  expect(codexSessionFits(TUI, "/w/infra", home)).toBe(true);
+  expect(codexSessionFits(JOB, "/w/infra", home)).toBe(false);
+  expect(codexSessionFits(FREMD, "/w/infra", home)).toBe(false);
+  // Unbekannte Sitzung (Datei noch nicht geschrieben): nicht verwerfen
+  expect(codexSessionFits("12121212-1111-2222-3333-444444444444", "/w/infra", home)).toBe(true);
+  // Ersatzsuche nimmt die neuere Auftragssitzung im selben Ordner nicht
+  const start = Date.parse("2026-12-04T07:00:00.000Z"), now = Date.parse("2026-12-04T07:05:00.000Z");
+  expect(guessCodexSession(start, "/w/infra", new Set(), home, now)).toBe(TUI);
 });
