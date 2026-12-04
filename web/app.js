@@ -1033,9 +1033,15 @@
     $("#sheetHost").innerHTML = '<div class="pview" role="dialog" aria-label="Vorschau"><div class="pvhead gutter">' +
       '<div class="t"><b>Vorschau</b><small data-noi18n>' + esc((p ? p.cwd.split("/").pop() + " · " + p.name + " · " : "") + T("Port {port}", { port: String(port) })) + '</small></div>' +
       '<button type="button" class="iconbtn" data-pv-reload title="Neu laden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>' +
-      '<a class="iconbtn" href="/preview/' + port + '/" target="_blank" rel="noopener" title="In neuem Tab öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>' +
+      '<a class="iconbtn" href="' + esc((S.previewOrigin || "") + "/preview/" + port + "/") + '" target="_blank" rel="noopener" title="In neuem Tab öffnen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>' +
       '<button type="button" class="iconbtn" data-pv-close title="Schließen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>' +
-      '<iframe src="/preview/' + port + '/" title="' + esc(T("Vorschau Port {port}", { port: String(port) })) + '" data-noi18n></iframe></div>';
+      '<iframe src="' + (S.previewOrigin ? "about:blank" : "/preview/" + port + "/") + '" data-port="' + Number(port) + '" title="' + esc(T("Vorschau Port {port}", { port: String(port) })) + '" data-noi18n></iframe></div>';
+    if (S.previewOrigin) previewLogin($(".pview iframe"));
+  }
+  // Eigener Vorschau-Host: der Rahmen meldet sich dort mit einem Einmal-Link aus der App an
+  async function previewLogin(f) {
+    try { const r = await API.post("/api/preview/ticket", { port: Number(f.dataset.port) }); if (f.isConnected) f.src = r.url; }
+    catch (e) { toast(e.message || T("Vorschau nicht erreichbar")); }
   }
   function closePreview() { closeSheet(); API.del("/api/preview").catch(() => {}); }
 
@@ -2961,7 +2967,7 @@
     if (t.dataset.shareTo) { shareTo(t.dataset.shareTo); return; }
     if (window.HerdrJobs && window.HerdrJobs.click(t)) return;
     if (t.hasAttribute("data-pv-close")) { closePreview(); return; }
-    if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) f.src = f.src; return; }
+    if (t.hasAttribute("data-pv-reload")) { const f = $(".pview iframe"); if (f) { if (S.previewOrigin) previewLogin(f); else f.src = f.src; } return; }
     if (t.dataset.quote) { quoteInto(t.dataset.quote); return; }
     if (t.dataset.speak) { if (speaking === t.dataset.speak) stopSpeak(); else speak(speakTexts[t.dataset.speak] || "", t.dataset.speak); return; }
     if (t.hasAttribute("data-autoread")) {

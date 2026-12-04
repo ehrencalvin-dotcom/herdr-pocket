@@ -48,8 +48,8 @@ export function checkCsrf(req: Request, origin: string, allowed: Set<string>): b
 }
 
 // Seiten der App: nur eigene Skripte, Stile mit style-Attributen (die Oberfläche setzt sie), Bilder auch als data:/blob:,
-// Frames nur aus der App selbst (Vorschau und Browser laufen unter /preview und /browser).
-export function pageHeaders(): Record<string, string> {
+// Frames nur aus der App selbst (Vorschau und Browser laufen unter /preview und /browser), dazu der eigene Vorschau-Host.
+export function pageHeaders(previewOrigin = ""): Record<string, string> {
   const csp = [
     "default-src 'self'",
     "script-src 'self'",
@@ -59,7 +59,7 @@ export function pageHeaders(): Record<string, string> {
     "font-src 'self' data:",
     "connect-src 'self' ws: wss:",
     "worker-src 'self'",
-    "frame-src 'self'",
+    "frame-src 'self'" + (previewOrigin ? " " + previewOrigin : ""),
     "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",

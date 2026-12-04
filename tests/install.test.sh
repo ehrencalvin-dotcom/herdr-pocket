@@ -94,6 +94,9 @@ for h in 127.0.0.1 192.168.1.20 herdr.lan my-host; do check "HOST gültig [$h]" 
 for h in ::1 '' 256.1.1.1 'a b' 'x;y' http://x; do check "HOST ungültig [$h]" not valid_host "$h"; done
 for o in https://herdr.example.com http://10.0.0.2:7683; do check "ORIGIN gültig [$o]" valid_origin "$o"; done
 for o in '' herdr.example.com https://x/pfad 'https://a b' ftp://x; do check "ORIGIN ungültig [$o]" not valid_origin "$o"; done
+ORIGIN=https://herdr.example.com
+for o in '' https://preview.example.com; do check "Vorschau-Adresse gültig [$o]" valid_preview "$o"; done
+for o in https://herdr.example.com https://x/pfad herdr; do check "Vorschau-Adresse ungültig [$o]" not valid_preview "$o"; done
 check "json_str escapt" test "$(json_str 'a"b\c')" = '"a\"b\\c"'
 check "json_str lehnt Steuerzeichen ab" not json_str $'a\nb'
 check "Port gültig" valid_port 7683
@@ -245,6 +248,16 @@ check "cloudflared: Hinweis" out "cloudflared service uninstall"
 inst --yes; c=$?
 check "eigener Tunnel-Container: Lauf endet mit 0" test $c = 0
 check "eigener Tunnel-Container: App glaubt cf-connecting-ip" grep -qx 'HERDR_APP_TRUST_CF_IP=1' "$D/app.env"
+check "ohne Vorschau-Adresse: keine eigene Vorschau" not grep -q 'HERDR_APP_PREVIEW_ORIGIN' "$D/app.env"
+echo "PREVIEW=https://preview.example.com" >> "$S/install.conf"
+inst --yes; c=$?
+check "Vorschau-Adresse: Lauf endet mit 0" test $c = 0
+check "Vorschau-Adresse an die App" grep -qx 'HERDR_APP_PREVIEW_ORIGIN=https://preview.example.com' "$D/app.env"
+check "Vorschau-Adresse: Hinweis auf den Hostnamen im Tunnel" out "preview.example.com"
+sed -i 's|^PREVIEW=.*|PREVIEW=https://herdr.example.com|' "$S/install.conf"
+inst --yes; c=$?
+check "Vorschau-Adresse gleich der App: Abbruch" test $c != 0
+sed -i '/^PREVIEW=/d' "$S/install.conf"
 rm -f "$D/cloudflared.token"; write_conf
 inst --yes
 check "ohne eigenen Tunnel: App glaubt cf-connecting-ip nicht" not grep -q 'HERDR_APP_TRUST_CF_IP' "$D/app.env"

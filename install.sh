@@ -16,7 +16,7 @@
 
 # Antworten in install.conf: nur diese Schlüssel, nie als Shell-Code ausgeführt (die Datei liegt im Heimatordner,
 # den die Agents im Container schreiben können). Dieselbe Liste steht in docker/pocket-setup.sh.
-CONF_KEYS="AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER"
+CONF_KEYS="AG_CLAUDE AG_CODEX AG_OPENCODE LOCAL_MODEL ACCESS LOGIN PROJECTS PORT HOST ORIGIN PREVIEW CF_TEAM CF_EMAIL BROWSER VOICE TELEGRAM MAIL ANSWERS TIPS AGENT_TIPS USAGE GH SEARCH AI_BASE AI_MODEL SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER"
 CONF_BAD=()
 
 # Wert aus install.conf lesen wie die Shell, aber ohne sie: 'a'\''b', a\ b, '' und einfache Zeichen; alles andere ist ungültig
@@ -87,6 +87,13 @@ port_busy() {
 
 # Adresse im Browser wie server/config.ts sie verlangt; HOST als IPv4-Adresse oder Name (IPv6 bräuchte eckige Klammern in URLs)
 valid_origin() { [[ "$1" =~ ^https?://[^/[:space:]]+$ ]]; }
+# Eigene Adresse für die Vorschau der Dev-Server: leer oder eine Adresse mit anderem Hostnamen als die App
+valid_preview() {
+  [ -z "$1" ] && return 0
+  valid_origin "$1" || return 1
+  local a=${ORIGIN#*://} b=${1#*://}
+  [ "${a%%:*}" != "${b%%:*}" ]
+}
 valid_host() {
   if [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     local IFS=. o; for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done; return 0
@@ -423,13 +430,16 @@ case "$ACCESS" in
     ask_valid ORIGIN valid_origin "Die Adresse muss die Form http://name:port oder https://name haben, ohne Pfad" "Adresse, die im Browser steht (z. B. http://$HOST:$PORT oder https://name.tailnet.ts.net)" "http://$HOST:$PORT"
     echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, keine = jeder im Netz kommt rein"
     [ -z "${LOGIN:-}" ] && { [ -f "$CONF" ] && LOGIN=keine || LOGIN=passwort; }
-    choose LOGIN "Anmeldung" passwort keine ;;
+    choose LOGIN "Anmeldung" passwort keine
+    ask_valid PREVIEW valid_preview "Die Vorschau braucht eine eigene Adresse der Form https://name, nicht die der App" "Eigene Adresse für die Vorschau von Dev-Servern (empfohlen, z. B. https://preview-herdr.example.com; leer = unter der App)" ""
+    ;;
   cloudflare)
     ask_valid HOST valid_host "Keine gültige IPv4-Adresse und kein Rechnername" "Adresse, an die die App bindet (cloudflared muss sie erreichen)" 127.0.0.1
     ask_valid ORIGIN valid_origin "Die Adresse muss die Form https://name haben, ohne Pfad" "Öffentliche Adresse, z. B. https://herdr.example.com" ""
     echo "   Anmeldung: passwort = eigenes Passwort plus Authenticator-App oder Passkey, access = Cloudflare Access (Zero Trust)"
     [ -z "${LOGIN:-}" ] && { { [ -f "$CONF" ] || [ -n "${CF_TEAM:-}" ]; } && LOGIN=access || LOGIN=passwort; }
     choose LOGIN "Anmeldung" passwort access
+    ask_valid PREVIEW valid_preview "Die Vorschau braucht eine eigene Adresse der Form https://name, nicht die der App" "Eigene Adresse für die Vorschau von Dev-Servern (empfohlen, z. B. https://preview-herdr.example.com; leer = unter der App)" ""
     if [ "$LOGIN" = access ]; then
       ask CF_TEAM "Cloudflare-Access-Team, z. B. meinteam.cloudflareaccess.com" ""
       ask CF_EMAIL "Erlaubte E-Mail-Adresse(n), mehrere mit Komma" ""
@@ -443,6 +453,9 @@ case "$ACCESS" in
     ;;
 esac
 ORIGIN=${ORIGIN%/}
+PREVIEW=${PREVIEW:-}; PREVIEW=${PREVIEW%/}
+[ "$ACCESS" = lokal ] && PREVIEW=
+valid_preview "$PREVIEW" || die "Die Vorschau braucht eine eigene Adresse der Form https://name, nicht die der App: $PREVIEW (in $CONF ändern oder install.sh ohne --yes starten)"
 [ "$ACCESS" = lokal ] && LOGIN=keine
 case "$HOST" in 127.*|10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.*|localhost) ;; *) warn "Die App bindet an $HOST. Ist das eine öffentliche Adresse, ist sie aus dem Internet erreichbar: lieber eine private oder VPN-Adresse nehmen (install.sh richtet keine Firewall ein)" ;; esac
 if [ "${LOGIN:-}" = passwort ]; then
@@ -503,6 +516,10 @@ step "Einstellungen"
 PROJ_DIR=${PROJECTS/#\~/$PH}
 mkdir -p "$PROJ_DIR" && ok "Projektordner $PROJ_DIR"
 APP_ENV=("HOST=$HOST" "PORT=$PORT" "HERDR_APP_ORIGIN=$ORIGIN" "HERDR_APP_PROJECTS=$PROJ_DIR")
+if [ -n "$PREVIEW" ]; then
+  APP_ENV+=("HERDR_APP_PREVIEW_ORIGIN=$PREVIEW")
+  TODO+=("Vorschau: ${PREVIEW#*://} mit demselben Ziel wie die App eintragen (Tunnel oder Proxy) und mit derselben Access-Regel schützen")
+fi
 case "$ACCESS:${LOGIN:-}" in
   lokal:*) APP_ENV+=("HERDR_APP_DEV=1") ;;
   *:passwort) APP_ENV+=("HERDR_APP_AUTH=local"); TODO+=("In der App unter Einstellungen, Anmeldung eine Authenticator-App oder einen Passkey einrichten") ;;

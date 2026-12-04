@@ -48,6 +48,7 @@ import { PushHub, setupVapid, shouldNotify, pushPayload as basePayload, waitingC
 import { addWorktree, dropWorktree, WorktreeError } from "./worktree.ts";
 import { handoffCommand } from "./handoff.ts";
 import { gitInfo, fileDiff, push as gitPush, commit as gitCommit, discard as gitDiscard, GitError, type Exec } from "./git.ts";
+import { PreviewGate, previewOrigin, previewHostRoute } from "./previewhost.ts";
 import { parseSs, matchPreviews, procCwd, parsePath as previewPath, cookiePort, previewCookie, proxyPreview, upstreamOf, type Preview } from "./preview.ts";
 import { activitySince, commitsSince, briefSince, summarize, summaryKey, cachedSummary, mapLimit, type BriefItem, type BriefSource } from "./brief.ts";
 import { searchTranscripts, SearchError } from "./search.ts";
@@ -85,6 +86,12 @@ const ORIGIN = CFG.origin;
 // Host-Header, unter denen die App antwortet (gegen DNS Rebinding), und Origin-Prüfung auch im lokalen Betrieb ohne ORIGIN
 const ALLOWED_HOSTS = allowedHosts({ origin: ORIGIN, host: HOST, port: PORT, extra: process.env.HERDR_APP_ALLOWED_HOSTS });
 const sameOrigin = (req: Request) => originOk(req, ORIGIN, ALLOWED_HOSTS);
+// Vorschau der Dev-Server auf eigenem Host (empfohlen): dann nie im Origin der App
+let PREVIEW_ORIGIN = "";
+try { PREVIEW_ORIGIN = previewOrigin(process.env.HERDR_APP_PREVIEW_ORIGIN, ORIGIN); }
+catch (e) { console.error("Konfiguration: " + (e as Error).message); process.exit(1); }
+const PREVIEW_HOST = PREVIEW_ORIGIN ? new URL(PREVIEW_ORIGIN).host.toLowerCase() : "";
+const PV_GATE = new PreviewGate();
 const checkCsrf = (req: Request) => csrfOk(req, ORIGIN, ALLOWED_HOSTS);
 const IMG_DIR = CFG.imageDir;
 const BROWSER = CFG.browser;
@@ -431,7 +438,7 @@ async function stateJson() {
     const usage = tp ? await sessionUsage(tp, tp.replace(/\.jsonl$/, "") + "/subagents").catch(() => null) : null;
     return { ...a, title: plainTitle(a.title), welcome, usage, pinned: isPinned(pins, a), muted: isPinned(mutes, a), seen: isSeen(seen, { ...a, lastActive }), dialog, tip, lastActive, browserAt: i?.browserAt ?? 0, ctx: i?.ctx ?? 0, model: cfgOf(a.sessionId, i, "model") ?? i?.model ?? welcome?.modelId ?? null, effort: cfgOf(a.sessionId, i, "effort") ?? i?.effort ?? welcome?.effort ?? null, mode: i?.mode ?? null, plan: i?.plan ?? [], subs: i?.subs ?? 0, queue: queue.list(a.id), hasHistory: !!i, handoff: handoffCommand(a.kind, homeOf(a) || a.cwd, a.sessionId) };
   }));
-  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
+  return { ...s, agents, sleeping: sleeping.map(x => ({ ...x, pinned: pins.includes(x.sessionId) })), browser: !!BROWSER && FEATURES.browser, features: FEATURES, ai: { provider: aiProvider(), jobs: canRunJobs(FEATURES.kinds || []) }, previews, previewOrigin: PREVIEW_ORIGIN, voice: !!voiceProvider(STATE_DIR, GROQ_KEY_FILE), usage: usageView(readJson("usage.json", null)), usageCodex: (FEATURES.kinds || []).includes("codex") ? codexUsage() : null };
 }
 
 // WebSocket-Verteilung
@@ -1262,6 +1269,13 @@ async function route(req: Request, url: URL): Promise<Response> {
     activity.add({ s: "commit", pane: a.id, project: a.project, w: LABEL.commit, d: subject.slice(0, 200) });
     return json({ ok: true, subject });
   }
+  // Vorschau auf eigenem Host: Einmal-Link, mit dem sich der iframe dort anmeldet
+  if (req.method === "POST" && p === "/api/preview/ticket") {
+    if (!PREVIEW_ORIGIN) return fail(404, "Keine eigene Vorschau-Adresse eingerichtet");
+    const port = Number((await req.json().catch(() => ({}))).port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return fail(400, "Port fehlt");
+    return json({ url: PREVIEW_ORIGIN + "/__herdr/auth?t=" + encodeURIComponent(PV_GATE.ticket()) + "&to=" + encodeURIComponent("/preview/" + port + "/") });
+  }
   // Vorschau schließen: Cookie für absolute Pfade des Dev-Servers löschen
   if (req.method === "DELETE" && p === "/api/preview") return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "set-cookie": previewCookie(null, ORIGIN.startsWith("https:")) } });
   // Zusammenfassung über alle Agents
@@ -1392,7 +1406,7 @@ async function serveStatic(p: string): Promise<Response> {
   if (!rel.startsWith("/") || !(await f.exists())) return new Response("Nicht gefunden", { status: 404 });
   if (rel.endsWith(".html")) {
     const html = versionPage(await f.text(), WEB);
-    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...pageHeaders() } });
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...pageHeaders(PREVIEW_ORIGIN) } });
   }
   return new Response(f, { headers: { "content-type": MIME[extname(rel)] || "application/octet-stream", "cache-control": rel.startsWith("/fonts/") ? "public, max-age=31536000, immutable" : "no-cache", "x-content-type-options": "nosniff" } });
 }
@@ -1414,6 +1428,20 @@ export const server = Bun.serve({
     if (url.pathname.startsWith("/api/agent/")) {
       if (!hostOk(req, ALLOWED_HOSTS) || !agentAuthOk(req, AGENT_TOKEN, srv.requestIP(req)?.address, [HOST])) return fail(401, "Nicht angemeldet");
       return agentRoute(req, url);
+    }
+    // Eigener Vorschau-Host: nur Dev-Server, nie Seiten oder API der App
+    if (PREVIEW_HOST && (req.headers.get("host") || "").toLowerCase() === PREVIEW_HOST) {
+      srv.timeout(req, 0);
+      return (await previewHostRoute(req, url, {
+        gate: PV_GATE, origin: PREVIEW_ORIGIN, appOrigin: ORIGIN, secure: PREVIEW_ORIGIN.startsWith("https:"),
+        find: previewOf,
+        proxy: (r, t, path, via) => proxyPreview(r, t, path, via, PREVIEW_ORIGIN.startsWith("https:")),
+        upgrade: (r, t, path) => {
+          const protocols = protocolsOf(r);
+          const ok = srv.upgrade(r, { data: { browser: upstreamOf(t).replace(/^http/, "ws") + path, origin: upstreamOf(t), protocols }, headers: protocols.length ? { "Sec-WebSocket-Protocol": protocols[0] } : undefined });
+          return ok ? undefined : fail(400, "WebSocket erwartet");
+        },
+      })) as any;
     }
     // Fremder Host-Header: DNS Rebinding oder falsch eingerichteter Proxy (HERDR_APP_ALLOWED_HOSTS ergänzt die Liste)
     if (!hostOk(req, ALLOWED_HOSTS)) return fail(421, "Unbekannter Host. Zusätzliche Adressen in HERDR_APP_ALLOWED_HOSTS eintragen");
@@ -1441,8 +1469,9 @@ export const server = Bun.serve({
       return proxyHttp(req, url, BROWSER);
     }
     // Vorschau eines Dev-Servers: /preview/<port>/..., absolute Pfade des Dev-Servers über das Cookie
-    const pv = previewPath(url.pathname);
-    const cport = pv ? null : cookiePort(req);
+    // Mit eigenem Vorschau-Host gibt es unter der App keine Vorschau
+    const pv = PREVIEW_ORIGIN ? null : previewPath(url.pathname);
+    const cport = pv || PREVIEW_ORIGIN ? null : cookiePort(req);
     // WebSockets der Dev-Server (Vite-HMR verbindet sich auf "/"): alles außer /ws und /browser
     const toDev = !!cport && (isUpgrade(req) ? url.pathname !== "/ws" && subPath(url.pathname) === null : !(await isAppPath(url.pathname)));
     if (pv || toDev) {

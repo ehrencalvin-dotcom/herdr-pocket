@@ -53,6 +53,7 @@ beforeAll(() => {
         { engine: "codex", name: "Codex", hint: "", model: CODEX_MODELS.model, models: CODEX_MODELS.models.map(m => ({ id: m.slug, name: m.name, desc: m.desc, efforts: m.efforts, effort: m.effort })) },
         { engine: "opencode", name: "opencode", hint: "", model: "litellm/qwen", models: [{ id: "litellm/qwen", name: "Qwen lokal", desc: "litellm", efforts: [], effort: null }, { id: "ollama/llama", name: "Llama", desc: "ollama", efforts: [], effort: null }] }] });
       if (u.pathname === "/api/agents" && req.method === "POST") return body && body.worktree === "dup" ? Response.json({ error: "Den Ordner idlegame-dup gibt es schon" }, { status: 409 }) : J({ pane: "w1:p9", ...(body && body.worktree ? { worktree: "idlegame-" + body.worktree.replace(/\//g, "-") } : {}) });
+      if (u.pathname === "/api/preview/ticket") return J({ url: "https://pv.example/__herdr/auth?t=tk&to=%2Fpreview%2F" + body.port + "%2F" });
       if (u.pathname === "/api/report/preview") return J({ repo: "o/r", title: "Titel", body: "Text\n<details><summary>Diagnose</summary>", via: "gh" });
       if (u.pathname === "/api/report") return J({ repo: "o/r", title: "Titel", body: "x", via: "gh", created: true, url: "https://github.com/o/r/issues/9" });
       if (u.pathname === "/api/update/apply") return J({ ok: true, restarting: true });
@@ -1789,6 +1790,25 @@ test("Vorschau: Knopf an Karte und im Chat, öffnet den Dev-Server im Rahmen, Sc
   (d.querySelector('[data-agent="w1:p2"]') as any).click();
   await new Promise(r => setTimeout(r, 60));
   expect(d.querySelector('.cfgrow [data-preview="5173"]')).not.toBeNull();
+  await w.happyDOM.abort(); w.close();
+});
+
+test("Vorschau auf eigenem Host: iframe meldet sich per Einmal-Link an, Tab öffnet den Vorschau-Host", async () => {
+  const w = await boot();
+  const d = w.document;
+  FakeWS.last!.push({ type: "state", data: { ...STATE, previewOrigin: "https://pv.example", previews: [{ port: 5173, host: "127.0.0.1", name: "node", cwd: "/home/alex/src/idlegame" }] } });
+  await new Promise(r => setTimeout(r, 20));
+  calls.length = 0;
+  (d.querySelector('[data-card="w1:p2"] .pmark') as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  expect(calls.find(c => c.p === "/api/preview/ticket")!.body).toEqual({ port: 5173 });
+  expect(d.querySelector(".pview iframe")!.getAttribute("src")).toBe("https://pv.example/__herdr/auth?t=tk&to=%2Fpreview%2F5173%2F");
+  expect(d.querySelector(".pview a.iconbtn")!.getAttribute("href")).toBe("https://pv.example/preview/5173/");
+  // Neu laden holt einen frischen Link (das Ticket gilt nur einmal)
+  calls.length = 0;
+  (d.querySelector("[data-pv-reload]") as any).click();
+  await new Promise(r => setTimeout(r, 40));
+  expect(calls.some(c => c.p === "/api/preview/ticket")).toBe(true);
   await w.happyDOM.abort(); w.close();
 });
 
