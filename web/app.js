@@ -849,7 +849,7 @@
     const g = gits[a.id];
     if (!g) return '<div class="gitcard"><div class="loading">Lade Git …</div></div>';
     if (g.error) return '<div class="gitcard"><div class="hint" data-noi18n>' + esc(T(g.error)) + '</div></div>';
-    if (!g.repo) return '<div class="gitcard"><div class="hint" data-noi18n>' + esc(T("Kein Git-Repository in {ordner}.", { ordner: home(a.cwd) })) + '</div></div>';
+    if (!g.repo) return '<div class="gitcard"><div class="hint" data-noi18n>' + esc(T("Kein Git-Repository in {ordner}.", { ordner: home(paneHome(a)) })) + '</div></div>';
     const s = g.status, pr = g.pr, ck = pr ? pr.checks : [];
     const canPush = !!s.branch && !s.behind && (s.upstream ? s.ahead > 0 : g.commits.length > 0);
     const cnt = st => ck.filter(c => c.state === st).length;

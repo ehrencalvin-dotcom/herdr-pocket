@@ -26,13 +26,15 @@ export function limitAlerts(u: Usage | null, sent: string[]): { alerts: LimitAle
   for (const win of ["five", "week"] as const) {
     const w = u?.[win];
     if (!w) continue;
-    const mine = sent.filter(k => k.startsWith(`${win}:${w.resetsAt}:`));
+    // Codex meldet den Zeitpunkt je Ereignis mit ein paar Sekunden Abweichung: bis 10 Minuten gilt als dasselbe Fenster
+    const mine = sent.filter(k => { const [kw, ts] = k.split(":"); return kw === win && Math.abs(Number(ts) - w.resetsAt) < 10 * 60_000; });
     keep.push(...mine);
+    const done = new Set(mine.map(k => Number(k.split(":")[2])));
     const hit = LIMIT_THRESHOLDS.filter(t => w.pct >= t);
     const top = hit[hit.length - 1];
-    if (top === undefined || mine.includes(`${win}:${w.resetsAt}:${top}`)) continue;
+    if (top === undefined || done.has(top)) continue;
     alerts.push({ win, pct: w.pct, threshold: top, resetsAt: w.resetsAt });
-    for (const t of hit) { const k = `${win}:${w.resetsAt}:${t}`; if (!keep.includes(k)) keep.push(k); }
+    for (const t of hit) if (!done.has(t)) keep.push(`${win}:${w.resetsAt}:${t}`);
   }
   return { alerts, sent: keep };
 }

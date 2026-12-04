@@ -16,7 +16,8 @@ test("abgelaufenes Fenster fällt weg, fehlende Daten ergeben null", () => {
 
 test("limitAlerts: je Fenster und Schwelle (80, 95 Prozent) genau eine Meldung bis zum Zurücksetzen", async () => {
   const { limitAlerts } = await import("../server/usage.ts");
-  const u = (p5: number, pw: number) => ({ at: 0, five: { pct: p5, resetsAt: 1000 }, week: { pct: pw, resetsAt: 9000 } });
+  const T = 1_800_000_000_000, NEXT = T + 5 * 3600_000;
+  const u = (p5: number, pw: number) => ({ at: 0, five: { pct: p5, resetsAt: T }, week: { pct: pw, resetsAt: T + 7 * 86_400_000 } });
   let r = limitAlerts(u(50, 10), []);
   expect(r.alerts).toEqual([]);
   r = limitAlerts(u(82, 10), r.sent);
@@ -26,9 +27,9 @@ test("limitAlerts: je Fenster und Schwelle (80, 95 Prozent) genau eine Meldung b
   r = limitAlerts(u(97, 96), r.sent);
   expect(r.alerts.map(a => [a.win, a.threshold])).toEqual([["five", 95], ["week", 95]]);
   // neues Fenster (anderes resetsAt): wieder melden, alte Einträge fallen weg
-  r = limitAlerts({ at: 0, five: { pct: 81, resetsAt: 2000 }, week: null }, r.sent);
+  r = limitAlerts({ at: 0, five: { pct: 81, resetsAt: NEXT }, week: null }, r.sent);
   expect(r.alerts.map(a => a.threshold)).toEqual([80]);
-  expect(r.sent.every(k => k.includes("2000"))).toBe(true);
+  expect(r.sent.every(k => k.includes(String(NEXT)))).toBe(true);
 });
 
 test("sendAt: fester Zeitpunkt, nach dem Zurücksetzen eines Fensters, sonst sofort", () => {
@@ -57,4 +58,18 @@ test("usageFor: jede Agent-Art ihr eigenes Abo, Senden nach dem Zurücksetzen au
   expect(sendAt({ afterReset: "five" }, usageFor("codex", src), now)).toBe(now + 7200_000 + 60_000);
   expect(sendAt({ afterReset: "week" }, usageFor("codex", src), now)).toBe(now + 86_400_000 + 60_000);
   expect(() => sendAt({ afterReset: "five" }, usageFor("opencode", src), now)).toThrow();
+});
+
+test("limitAlerts: schwankender Zeitpunkt des Zurücksetzens (Codex, ein paar Sekunden) ist dasselbe Fenster, keine zweite Warnung", async () => {
+  const { limitAlerts } = await import("../server/usage.ts");
+  const t = 1_796_309_580_000;
+  const r1 = limitAlerts({ at: 0, five: { pct: 85, resetsAt: t }, week: null }, []);
+  expect(r1.alerts.length).toBe(1);
+  const r2 = limitAlerts({ at: 0, five: { pct: 86, resetsAt: t + 3000 }, week: null }, r1.sent);
+  expect(r2.alerts.length).toBe(0);
+  const r3 = limitAlerts({ at: 0, five: { pct: 96, resetsAt: t + 4000 }, week: null }, r2.sent);
+  expect(r3.alerts.map(a => a.threshold)).toEqual([95]);
+  // Nächstes Fenster (5 Stunden später): wieder eine Warnung
+  const r4 = limitAlerts({ at: 0, five: { pct: 85, resetsAt: t + 5 * 3600_000 }, week: null }, r3.sent);
+  expect(r4.alerts.length).toBe(1);
 });

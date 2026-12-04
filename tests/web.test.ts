@@ -4684,3 +4684,19 @@ test("Login bei Sperre: ohne TOTP kein Code-Feld; Passwort oder Code falsch füh
   expect(d.getElementById("err")!.textContent).toBe("Passwort oder Code stimmt nicht");
   await w.happyDOM.abort(); w.close();
 });
+
+test("Git ohne Repository: Hinweis nennt den festen Ordner des Agents, nicht den Ordner des laufenden Befehls", async () => {
+  const G = GIT as any, wasRepo = G.repo, a2 = STATE.agents[1] as any, was = { cwd: a2.cwd, home: a2.home };
+  G.repo = false; a2.home = "/home/alex/src/idlegame"; a2.cwd = "/tmp/build-xyz";
+  try {
+    const w = await boot(); const d = w.document;
+    (d.querySelector('[data-agent="w1:p2"]') as any).click();
+    await tick(60);
+    (d.querySelector('[data-view="changes"]') as any).click();
+    await tick(80);
+    const t = d.querySelector(".gitcard")!.textContent!;
+    expect(t).toContain("idlegame");
+    expect(t).not.toContain("build-xyz");
+    await w.happyDOM.abort(); w.close();
+  } finally { G.repo = wasRepo; a2.cwd = was.cwd; a2.home = was.home; }
+});
